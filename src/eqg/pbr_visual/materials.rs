@@ -7,7 +7,7 @@ const N: (&str, u32) = ("e_TextureNormal0", 2);
 const C: (&str, u32) = ("e_TextureCoverage0", 2);
 const S: (&str, u32) = ("e_fShininess0", 0);
 const CS: (&str, u32) = ("e_fCoverageScale0", 0);
-pub(super) fn schema(shader: &str) -> Result<&'static [(&'static str, u32)]> {
+fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str, u32)]> {
     Ok(match shader {
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
         "Opaque_MPLBump.fx" => &[C, D, N, CS],
@@ -22,6 +22,17 @@ pub(super) fn schema(shader: &str) -> Result<&'static [(&'static str, u32)]> {
             S,
         ],
         "Opaque_MaxCBSG1.fx" | "Opaque_MaxCBS1.fx" => &[D, N, S],
+        "Opaque_MaxWater.fx" if property_count == 9 => &[
+            D,
+            N,
+            ("e_TextureEnvironment0", 2),
+            ("e_fFresnelBias", 0),
+            ("e_fFresnelPower", 0),
+            ("e_fReflectionAmount", 0),
+            ("e_fReflectionColor", 3),
+            ("e_fWaterColor1", 3),
+            ("e_fWaterColor2", 3),
+        ],
         "Opaque_MaxWater.fx" => &[
             D,
             N,
@@ -40,7 +51,7 @@ pub(super) fn schema(shader: &str) -> Result<&'static [(&'static str, u32)]> {
     })
 }
 pub(super) fn validate(shader: &str, props: &[report::PropertyReport]) -> Result<()> {
-    let schema = schema(shader)?;
+    let schema = schema(shader, props.len())?;
     ensure!(
         props.len() == schema.len(),
         "mandatory property set cardinality mismatch for {shader}"

@@ -115,17 +115,31 @@ fn png() -> Vec<u8> {
     out.into_inner()
 }
 fn model(shader: &str, props: &[(&str, u32)], terrain: bool) -> Vec<u8> {
+    model_with_images(shader, props, terrain, |_| "Asymmetric.PNG")
+}
+fn model_with_images(
+    shader: &str,
+    props: &[(&str, u32)],
+    terrain: bool,
+    image: impl Fn(&str) -> &'static str,
+) -> Vec<u8> {
     let mut strings = Vec::new();
     let name = string(&mut strings, "material");
     let sh = string(&mut strings, shader);
-    let texture = string(&mut strings, "Asymmetric.PNG");
+    let default_texture = string(&mut strings, "Asymmetric.PNG");
     let properties: Vec<_> = props
         .iter()
         .map(|(n, k)| {
             (
                 string(&mut strings, n),
                 *k,
-                if *k == 2 { texture } else { 0x7fc01234 },
+                if *k != 2 {
+                    0x7fc01234
+                } else if image(n) == "Asymmetric.PNG" {
+                    default_texture
+                } else {
+                    string(&mut strings, image(n))
+                },
             )
         })
         .collect();
@@ -1451,3 +1465,5 @@ fn selected_source_assembly_checks_identity_caps_before_member_reads() {
         );
     }
 }
+
+mod environment_cube;

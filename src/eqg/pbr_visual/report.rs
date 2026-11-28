@@ -55,6 +55,18 @@ pub struct ResourceReport {
     pub width: u32,
     pub height: u32,
     pub normalized_png_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_cube: Option<EnvironmentCubeReport>,
+}
+/// The CPU digest covers framed, cropped RGBA8 rows in DDS face/mip order.
+#[derive(Debug, Serialize)]
+pub struct EnvironmentCubeReport {
+    pub state: &'static str,
+    pub face_count: u8,
+    pub mip_levels: u32,
+    pub validated_subresources: u32,
+    pub validation_work_bytes: usize,
+    pub validation_rgba8_blake3: String,
 }
 #[derive(Debug, Serialize)]
 pub struct LightingReport {

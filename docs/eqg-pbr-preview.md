@@ -32,7 +32,10 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxC1.fx`, `Opaque_MaxCBSG1.fx`,
 `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`, and
-`Opaque_MaxWater.fx`. Each has a mandatory exact typed property set. Missing,
+`Opaque_MaxWater.fx`. Water accepts two exact typed property sets. Both include diffuse, normal,
+Fresnel bias and power, reflection amount and color, and two water colors. The
+twelve-property set adds four slide scalars. The nine-property set adds the
+environment texture. Other families each have one exact typed set. Missing,
 extra, duplicate, wrong-kind, and unknown required shader/property semantics
 refuse. Unknown unused material semantics remain retained and uninterpreted;
 structural source validity is still required globally.
@@ -47,9 +50,13 @@ Fresnel, refraction, and environment arithmetic are omitted.
 
 All required diffuse, normal, coverage, and environment resources resolve only
 against the selected archive, using ASCII case folding with ambiguous member
-names refused. Selected path-bearing names and missing resources refuse. Every
-unique required image passes the existing static RGBA decoder; only normalized
-diffuse PNG enters the scene. Source RGBA sample depth, row orientation, and UV0
+names refused. Selected path-bearing names and missing resources refuse. Each unique required 2D image passes the static RGBA decoder. A legacy
+BC1/DXT1 DDS cube with all six square faces is accepted for environment-only
+uses. Every declared mip of each face passes the same CPU decoder. The report
+records face extent, completed subresources, work and a digest of the decoded
+virtual RGBA8 rows. The resolver retains the complete original image bytes in
+`preserved_resources`; the report carries their hashes and source references.
+Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth, row orientation, and UV0
 are preserved. Packed vertex RGB/alpha, secondary UVs, source parameters, raw
 auxiliary bytes, lights, regions, and prelighting remain separately retained and
 unapplied. No `COLOR_0` or native RGB bake is emitted. A prelighting count match
@@ -60,9 +67,11 @@ descriptor bytes, directory metadata, member count/name bytes, and every archive
 member's advertised uncompressed bytes are checked before the existing source
 assembler. Unused archive members count too. Logical source-record caps apply
 immediately after assembly, not before its vector allocations. Required raw image
-bytes are charged before retaining them. Decode work and normalized PNG bytes
-are charged sequentially after one bounded static-decoder scratch image at a
-time; auxiliary normalized images are discarded. These logical limits do not
+bytes are charged before retaining them. For 2D images, decode work and normalized PNG bytes are charged after each
+decode and auxiliary normalized images are discarded. Cube validation checks the
+complete face-major payload length and total work against the remaining budget
+before decoding. Work counts eight bytes per block-aligned physical pixel on
+each face and mip. Validation uses one level at a time and produces no cube PNG. These logical limits do not
 bound peak process memory. In particular the pinned PFS dependency still inflates
 a block before checking its final size, so this entry point requires trusted,
 stable local files.

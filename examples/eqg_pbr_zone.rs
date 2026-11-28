@@ -347,11 +347,29 @@ mod tests {
         let output = tmp.path().join("out.glb");
         let policy = StaticMaterialPolicy::default();
         let report = serde_json::json!({"static":true});
+        let revision = "0".repeat(64);
+        let envelope = publish(
+            &scene,
+            &policy,
+            &report,
+            &revision,
+            &EqgPbrLimits::default(),
+            &output,
+        )
+        .unwrap();
+        let exact = EqgPbrLimits {
+            max_report_json_bytes: envelope.len(),
+            ..Default::default()
+        };
+        assert_eq!(
+            publish(&scene, &policy, &report, &revision, &exact, &output).unwrap(),
+            envelope
+        );
         for report_cap in [false, true] {
             std::fs::write(&output, b"prior").unwrap();
             let mut l = EqgPbrLimits::default();
             if report_cap {
-                l.max_report_json_bytes = 1;
+                l.max_report_json_bytes = envelope.len() - 1;
             } else {
                 l.max_glb_bytes = 1;
             }
