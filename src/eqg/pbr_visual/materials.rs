@@ -15,7 +15,7 @@ pub(super) fn schema(shader: &str) -> Result<&'static [(&'static str, u32)]> {
         "Opaque_MPLSB.fx" => &[C, D, N, CS, S],
         "Opaque_MaxCB1.fx" | "Chroma_MaxCB1.fx" | "Opaque_OpaqueSModelCB1Max.fx" => &[D, N],
         "Opaque_OpaqueSModelCBGG1Max.fx" => &[D, N, ("e_fBumpiness0", 0), S],
-        "Opaque_MaxCBSGE1.fx" => &[
+        "Opaque_MaxCBSGE1.fx" | "Opaque_MaxCBSE1.fx" => &[
             D,
             ("e_TextureEnvironment0", 2),
             N,
