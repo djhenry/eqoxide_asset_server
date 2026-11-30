@@ -1,10 +1,9 @@
 # Binary EQG static PBR preview
 
-The explicit offline `eqg_pbr_zone` example resolves a binary descriptor version 2
-and its selected EQG archive into the common editable glTF PBR profile. It includes
-terrain and selected static placements, diffuse alpha cutouts, and a static water
-approximation. It does not publish an asset-server route or certify gameplay,
-dynamic actors, animated effects, or native appearance parity.
+The explicit offline `eqg_pbr_zone` example resolves a binary descriptor version 1
+or 2 and its selected EQG archive into the common editable glTF PBR profile.
+It previews terrain, selected static placements, diffuse alpha cutouts, and an
+editable water approximation for supported source inputs.
 
 ```sh
 cargo run --locked --offline --example eqg_pbr_zone -- \
@@ -24,9 +23,12 @@ The library entry point is `eqg::pbr_visual::load_eqg_pbr_preview`. Its owned re
 contains the scene, recommended scalar material policy, conversion report,
 unchanged parsed source, and unique referenced raw texture resources. Materials
 are keyed by source mesh and material table ordinal, independently of declared
-IDs. All selected nonsentinel geometry uses the existing geometry bridge; record
-zero supplies terrain lighting metadata, while unassigned and repeated terrain
-placements are reported as exclusions.
+IDs. Both versions use the same geometry bridge and emit terrain once at
+identity. V1 processes placements starting with record zero and also supports a
+terrain-only descriptor with zero placements. V2 reserves record zero for terrain
+lighting metadata and requires it even for a terrain-only preview. Unassigned and
+repeated terrain placements are reported as exclusions. A placement that points
+to a null model-table slot refuses.
 
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
@@ -56,11 +58,26 @@ uses. Every declared mip of each face passes the same CPU decoder. The report
 records face extent, completed subresources, work and a digest of the decoded
 virtual RGBA8 rows. The resolver retains the complete original image bytes in
 `preserved_resources`; the report carries their hashes and source references.
-Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth, row orientation, and UV0
-are preserved. Packed vertex RGB/alpha, secondary UVs, source parameters, raw
-auxiliary bytes, lights, regions, and prelighting remain separately retained and
-unapplied. No `COLOR_0` or native RGB bake is emitted. A prelighting count match
-only describes the current vertex pool; it does not identify a native consumer.
+Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
+row orientation, and UV0 are preserved. The resolver retains packed vertex
+RGB/alpha, secondary UVs, source parameters, raw auxiliary image bytes, and parsed
+light and region records as unapplied inputs. The GLB uses shared runtime
+illumination without native prelighting or `COLOR_0`.
+
+For v2, `lighting` reports the retained inline records and `source_lighting` is
+omitted. Terrain and included placements require nonempty inline word arrays
+matching their current vertex pools. A count match describes only the current
+pool shape. Exclusion rows describe their actual inline slices, including empty
+slices.
+
+For v1, `lighting` is empty and `source_lighting` reports
+`descriptor_version: 1` with handling `external-not-inspected-unapplied`. The
+preview performs no external prelighting discovery or diagnostics. The report
+makes no claim about the presence, shape, or validity of external prelighting.
+The selected archive and descriptor remain intact as original rebake inputs.
+Retain those originals to recover archive members. The returned parsed records
+and selected raw images cover only their documented inputs. Loose lighting
+sidecars are outside that retained data and outside preview identity.
 
 `EqgPbrLimits` allows reducing fixed implementation maxima. Regular archive and
 descriptor bytes, directory metadata, member count/name bytes, and every archive
@@ -87,8 +104,9 @@ or a GLB requires a future identity normalization/reimport contract.
 
 Report record and string counters are conservative projection work units, including
 generated decisions, lighting/geometry rows, and duplicated resource-use projections.
-The JSON report owns bounded raw-word projections, resource hashes/uses, lighting
-record hashes/counts, geometry accounting, actual scalar choices, and omissions.
+The JSON report owns bounded raw-word projections, resource hashes/uses,
+v2 inline lighting record hashes/counts or the fixed v1 lighting status,
+geometry accounting, actual scalar choices, and omissions.
 Raw nonfinite scalar bits serialize as integers. The CLI stages the real common
 writer output through an outer closed temporary pathname, checks encoded GLB and
 complete report sizes, reopens and syncs the resulting file, and only then
@@ -137,8 +155,8 @@ triangle material references and geometry completeness are not checked.
 **Readiness is always not evaluated.** Schema compatibility and advertised member
 presence do not validate texture decoding, geometry, lighting, conversion, or
 native appearance. No texture bytes are decoded, no geometry is bridged, and no
-lighting is evaluated. In particular, v1 inventory does not admit v1 into the
-existing v2-only preview.
+lighting is evaluated. Preview admission is determined separately for each
+selected source by the conversion path.
 
 The inventory uses the preview's archive/snapshot guards and reduced-only
 `EqgPbrLimits`. Every advertised archive member counts before assembly, including
@@ -167,5 +185,7 @@ it. Selected source files are hashed verbatim, including comments and inline
 `cfg(test)` code. The CLI example and separate `pbr_visual/tests.rs` source do not
 contribute to the library report fingerprint. The standard Cargo package includes the lockfile and CLI
 example; manually pruned source distributions are not a supported packaging path.
-The existing v2 preview continues to refuse multiple distinct terrain meshes,
-as its geometry bridge already required.
+The static preview for both descriptor versions requires exactly one distinct
+terrain mesh and supported geometry and resources. A converted source establishes
+only the offline static preview scope. Whole-zone compatibility, gameplay,
+dynamic actors, and native appearance parity require separate validation.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::eqg::lighting::{Candidate, LightingDiagnostics};
 use serde::Serialize;
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind")]
@@ -176,6 +177,12 @@ pub struct BudgetReport {
     pub report_records: usize,
     pub report_string_bytes: usize,
 }
+/// Handling of external prelighting for a binary descriptor v1 preview.
+#[derive(Debug, Serialize)]
+pub struct SourceLightingReport {
+    pub descriptor_version: u32,
+    pub handling: &'static str,
+}
 #[derive(Debug, Serialize)]
 pub struct EqgPbrReport {
     pub schema: &'static str,
@@ -188,7 +195,11 @@ pub struct EqgPbrReport {
     pub models: Vec<SourceModelIdentity>,
     pub materials: Vec<MaterialReport>,
     pub resources: Vec<ResourceReport>,
+    /// Diagnostics of actual v2 inline records. Empty for v1.
     pub lighting: Vec<LightingReport>,
+    /// Present for v1. V2 retains its inline diagnostics and omits this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_lighting: Option<SourceLightingReport>,
     pub geometry: GeometryReport,
     pub budget: BudgetReport,
     pub limitations: Vec<&'static str>,
@@ -219,15 +230,22 @@ pub fn bounded_json(value: &impl Serialize, cap: usize) -> Result<Vec<u8>> {
     serde_json::to_writer_pretty(&mut sink, value)?;
     Ok(sink.bytes)
 }
-pub(super) fn lighting(d: &super::super::lighting::LightingDiagnostics<'_>) -> Vec<LightingReport> {
+pub(super) fn lighting_v2_inline(d: &LightingDiagnostics<'_>) -> Result<Vec<LightingReport>> {
+    ensure!(
+        d.source_version == 2,
+        "inline lighting report requires descriptor v2"
+    );
     d.targets
         .iter()
         .map(|t| {
-            let bytes = match &t.candidate {
-                super::super::lighting::Candidate::Inline { packed_bytes, .. } => *packed_bytes,
-                _ => &[],
+            let Candidate::Inline {
+                packed_bytes: bytes,
+                ..
+            } = t.candidate
+            else {
+                bail!("inline lighting report requires an inline candidate");
             };
-            LightingReport {
+            Ok(LightingReport {
                 record_ordinal: t.placement_ordinal,
                 raw_byte_count: bytes.len(),
                 word_count: bytes.len() / 4,
@@ -239,7 +257,7 @@ pub(super) fn lighting(d: &super::super::lighting::LightingDiagnostics<'_>) -> V
                 target_mesh_index: t.target_mesh_index,
                 current_pool_count: t.current_pool_count,
                 applied: false,
-            }
+            })
         })
         .collect()
 }

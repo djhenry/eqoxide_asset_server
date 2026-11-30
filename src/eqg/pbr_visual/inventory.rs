@@ -204,7 +204,7 @@ pub fn inspect_eqg_pbr_materials(
         models, model_slots: source.model_slots, required_materials: required.len(), unsupported_required_materials: unsupported,
         materials: rows, budget, limitations: vec![
             "Readiness not evaluated: schema compatibility and archive-member presence do not validate textures, geometry or lighting.",
-            "Descriptor v1 is not admitted to the existing v2-only PBR preview.",
+            "Inventory does not establish static preview admission for either descriptor version.",
             "Unused materials and unknown/null shader records remain uninterpreted; kind-2 lookup facts assign no shader semantics.",
             "No resources decoded, no geometry bridged, no lighting evaluated, no visual artifact produced.",
             "Unselected triangle material references and geometry completeness are not checked.",

@@ -1,4 +1,5 @@
 use super::*;
+mod descriptor_versions;
 use crate::{
     eqg::DescriptorSource,
     static_scene::{StaticAlphaMode, StaticSurfaceModel},
@@ -232,6 +233,16 @@ fn sole_object_descriptor(version: u32) -> Vec<u8> {
     }
     b
 }
+#[test]
+fn v1_loads_terrain_and_first_object_through_the_preview_resolver() {
+    let f = Fixture::new(FAMILIES[2].0, FAMILIES[2].1);
+    std::fs::write(&f.descriptor, sole_object_descriptor(1)).unwrap();
+    let preview = f.load().expect("valid v1 preview");
+    assert_eq!(preview.scene.instances.len(), 2);
+    assert_eq!(preview.scene.meshes.len(), 2);
+    assert_eq!(preview.report.geometry.instance_sources.len(), 2);
+}
+
 #[test]
 fn inventory_selection_includes_v1_sole_placement_zero_but_excludes_v2_metadata() {
     let f = Fixture::new(FAMILIES[2].0, FAMILIES[2].1);
@@ -982,9 +993,7 @@ fn inventory_identity_is_deterministic_path_independent_and_content_bound() {
         .unwrap();
     assert_ne!(a.inventory_revision, c.inventory_revision);
     assert_eq!(c.required_materials, 2);
-    assert!(
-        load_eqg_pbr_preview(&p, DescriptorSource::Loose(&d), &EqgPbrLimits::default()).is_err()
-    );
+    assert_eq!(c.readiness, "not-evaluated");
     let public =
         String::from_utf8(bounded_json(&c, EqgPbrLimits::default().max_report_json_bytes).unwrap())
             .unwrap();
