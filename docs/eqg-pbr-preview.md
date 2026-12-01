@@ -32,15 +32,18 @@ to a null model-table slot refuses.
 
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
-`Opaque_MaxCBSGE1.fx`, `Opaque_MaxC1.fx`, `Opaque_MaxCBSG1.fx`,
-`Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`, and
-`Opaque_MaxWater.fx`. Water accepts two exact typed property sets. Both include diffuse, normal,
+`Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
+`Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
+`Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
+`Opaque_OpaqueSModelCBGG1Max.fx`.
+
+Water accepts two exact typed property sets. Both include diffuse, normal,
 Fresnel bias and power, reflection amount and color, and two water colors. The
 twelve-property set adds four slide scalars. The nine-property set adds the
 environment texture. Other families each have one exact typed set. Missing,
 extra, duplicate, wrong-kind, and unknown required shader/property semantics
-refuse. Unknown unused material semantics remain retained and uninterpreted;
-structural source validity is still required globally.
+refuse. Unknown unused material semantics remain retained and uninterpreted.
+Structural source validity is required globally.
 
 Ordinary materials use white RGBA factors, metallic 0, roughness 1, OPAQUE, and
 single sided rendering. The two Chroma families use MASK at 192/255 with static
@@ -50,14 +53,36 @@ These editable water scalars are authored appearance defaults, not physical
 measurements or a claim of 55 percent effective pixel opacity. Water motion,
 Fresnel, refraction, and environment arithmetic are omitted.
 
+The two additional opaque spellings use the existing opaque scalar PBR defaults,
+with source interpretation verified against the native RoF2 client. The CB1
+spelling requires diffuse and normal texture properties; the CBGG1 spelling also
+requires kind-0 bumpiness and shininess. Those scalar words stay raw and unapplied.
+
+After validating a known used material's exact typed schema, the exact
+case-sensitive string `None` on `e_TextureNormal0` means an absent optional normal
+resource. Its raw source string/value remains unchanged, `resource_index` stays
+null, and `normal_source_absence: "ExactNone"` plus a decision records why no image
+is requested. Even a present archive member named `None` is ignored for that
+normal property. Other strings (including `none`, `NONE`, and `NoneExtra.PNG`)
+remain ordinary required image names. Diffuse, coverage, and environment
+properties receive no absence exemption. Unknown unused materials remain
+uninterpreted.
+
 All required diffuse, normal, coverage, and environment resources resolve only
 against the selected archive, using ASCII case folding with ambiguous member
-names refused. Selected path-bearing names and missing resources refuse. Each unique required 2D image passes the static RGBA decoder. A legacy
-BC1/DXT1 DDS cube with all six square faces is accepted for environment-only
-uses. Every declared mip of each face passes the same CPU decoder. The report
-records face extent, completed subresources, work and a digest of the decoded
-virtual RGBA8 rows. The resolver retains the complete original image bytes in
-`preserved_resources`; the report carries their hashes and source references.
+names refused. Selected path-bearing names and missing resources refuse. Each
+unique required 2D image passes the static RGBA decoder.
+
+A legacy BC1/DXT1 DDS cube with all six square faces is accepted for
+environment-only uses. Any cube or cube-face bit in the complete 128-byte DDS
+header prefix (including the magic) selects strict cube validation. A marked DDS
+with incomplete faces or any diffuse, normal, or coverage use is refused without
+a single-image decode. Every declared mip of each face passes the same CPU
+decoder. The report records face extent, completed subresources, work, and a
+digest of the decoded virtual RGBA8 rows. The resolver retains the complete
+original image bytes in `preserved_resources`. The report carries their hashes
+and source references.
+
 Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
 row orientation, and UV0 are preserved. The resolver retains packed vertex
 RGB/alpha, secondary UVs, source parameters, raw auxiliary image bytes, and parsed
@@ -72,26 +97,40 @@ slices.
 
 For v1, `lighting` is empty and `source_lighting` reports
 `descriptor_version: 1` with handling `external-not-inspected-unapplied`. The
-preview performs no external prelighting discovery or diagnostics. The report
-makes no claim about the presence, shape, or validity of external prelighting.
-The selected archive and descriptor remain intact as original rebake inputs.
-Retain those originals to recover archive members. The returned parsed records
-and selected raw images cover only their documented inputs. Loose lighting
-sidecars are outside that retained data and outside preview identity.
+preview performs no external prelighting discovery or diagnostics. The status
+leaves external prelighting presence, shape, and validity unknown. The selected
+archive and descriptor remain intact as original rebake inputs. Retain those
+originals to recover archive members. The returned parsed records and selected
+raw images cover only their documented inputs. Loose lighting sidecars are
+outside that retained data and outside preview identity.
 
-`EqgPbrLimits` allows reducing fixed implementation maxima. Regular archive and
-descriptor bytes, directory metadata, member count/name bytes, and every archive
-member's advertised uncompressed bytes are checked before the existing source
-assembler. Unused archive members count too. Logical source-record caps apply
-immediately after assembly, not before its vector allocations. Required raw image
-bytes are charged before retaining them. For 2D images, decode work and normalized PNG bytes are charged after each
-decode and auxiliary normalized images are discarded. Cube validation checks the
-complete face-major payload length and total work against the remaining budget
-before decoding. Work counts eight bytes per block-aligned physical pixel on
-each face and mip. Validation uses one level at a time and produces no cube PNG. These logical limits do not
-bound peak process memory. In particular the pinned PFS dependency still inflates
-a block before checking its final size, so this entry point requires trusted,
-stable local files.
+Every `EqgPbrLimits` maximum can only be lowered. The loader rejects values
+above the implementation maximum before opening the archive and names the limit
+in the error. This includes `max_member_bytes` and `max_decoded_pixel_bytes`
+for both 2D images and cubes. The standalone `CubeValidationLimits` maxima are
+also reduce-only and produce field-specific errors when raised.
+
+The `EqgPbrLimits.lighting` budgets govern v2 inline diagnostic work. A v1
+preview does no lighting diagnostic work and accepts zero values for those
+budgets. The loader checks all lighting maxima before I/O for both versions, so
+raised values still refuse. The v1 status consumes report budget under the
+rules below.
+
+Regular archive and descriptor bytes, directory metadata, member count/name
+bytes, and every archive member's advertised uncompressed bytes are checked
+before the existing source assembler. Unused archive members count too. Logical
+source-record caps apply after assembly, which has already allocated its
+vectors. Required raw image bytes are charged before retaining them. For 2D
+images, decode work and normalized PNG bytes are charged after each decode and
+auxiliary normalized images are discarded. Cube validation uses
+`max_member_bytes` as its encoded byte limit and the remaining
+`max_decoded_pixel_bytes` as its work limit. It checks the complete face-major
+payload length and total work before decoding. Work counts eight bytes per
+block-aligned physical pixel on each face and mip. Validation uses one level at
+a time and produces no cube PNG. These logical limits do not bound peak process
+memory. In particular the pinned PFS dependency still inflates a block before
+checking its final size, so this entry point requires trusted, stable local
+files.
 
 Before/after content digests cover original file handles and reopened paths, with
 observed changes refused. Identity binds actual archive/descriptor/model/resource
@@ -103,7 +142,12 @@ separate. The CLI owns its load-to-write scope; editing the returned public scen
 or a GLB requires a future identity normalization/reimport contract.
 
 Report record and string counters are conservative projection work units, including
-generated decisions, lighting/geometry rows, and duplicated resource-use projections.
+generated decisions (including optional-normal absence), lighting/geometry
+rows, and duplicated resource-use projections. V1's mandatory `source_lighting`
+object adds one `max_report_records` unit and 32 `max_total_name_bytes` bytes for
+its handling string. Both charges occur once, after the ordinary source/report
+projection preflight. The separate `max_report_json_bytes` cap still bounds the
+complete formatted report, including the metadata object's JSON syntax and keys.
 The JSON report owns bounded raw-word projections, resource hashes/uses,
 v2 inline lighting record hashes/counts or the fixed v1 lighting status,
 geometry accounting, actual scalar choices, and omissions.
@@ -189,3 +233,14 @@ The static preview for both descriptor versions requires exactly one distinct
 terrain mesh and supported geometry and resources. A converted source establishes
 only the offline static preview scope. Whole-zone compatibility, gameplay,
 dynamic actors, and native appearance parity require separate validation.
+
+The exact `Opaque_MaxCBSE1.fx` name also uses the existing opaque source profile,
+with the same five typed properties as `Opaque_MaxCBSGE1.fx`. Verified against
+the native RoF2 client, its source interpretation supports ordinary opaque
+coverage; this does not establish identical native shader appearance. Diffuse
+RGBA is emitted with white factors, metallic 0, roughness 1, and single sided
+rendering. Referenced normal and environment images must still validate and
+remain preserved with source property order and scalar words; their sampling
+and source arithmetic remain unapplied and are reported as omissions. Schema
+compatibility in inventory does not establish image, conversion, or rendering
+readiness.

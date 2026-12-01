@@ -205,8 +205,6 @@ fn v1_exclusions_and_unused_material_scope_keep_strict_geometry() {
         "unresolved descriptor suffix",
     );
 
-    let versions = descriptor_with_placements(3, &[]);
-    require_error(fixture(&versions, object(), vec![]).load(), "version");
     let mut bad_transform = descriptor_with_placements(1, &[(2, &[])]);
     let scale = bad_transform.len() - 4;
     bad_transform[scale..].copy_from_slice(&0.0f32.to_le_bytes());
@@ -214,6 +212,23 @@ fn v1_exclusions_and_unused_material_scope_keep_strict_geometry() {
         fixture(&bad_transform, object(), vec![]).load(),
         "positive scale",
     );
+}
+
+#[test]
+fn unsupported_descriptor_version_refuses_otherwise_valid_input() {
+    for (version, placements) in [(1, V1_PLACEMENTS), (2, V2_PLACEMENTS)] {
+        let mut descriptor = descriptor_with_placements(version, placements);
+        assert_eq!(
+            fixture(&descriptor, object(), vec![])
+                .load()
+                .unwrap()
+                .source
+                .version,
+            version
+        );
+        descriptor[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert!(fixture(&descriptor, object(), vec![]).load().is_err());
+    }
 }
 
 #[test]
@@ -329,14 +344,24 @@ fn v1_exact_report_geometry_limits_and_zero_lighting_work() {
     );
     let default = EqgPbrLimits::default();
     let r = f.load().unwrap();
-    let preflight = source_budget(&r.source, &default).unwrap();
+    // Match the ordinary source counts and resource uses, with a real v2
+    // metadata row in place of the last excluded v1 placement.
+    let v2 = fixture(
+        &descriptor_with_placements(2, &V2_PLACEMENTS[..V1_PLACEMENTS.len()]),
+        object(),
+        vec![],
+    );
+    let v2_preview = v2.load().unwrap();
     let budget = &r.report.budget;
-    let texture_name = "Asymmetric.PNG";
-    // One raw texture row, two resource uses at two records each and the v1 status row.
-    assert_eq!(budget.report_records, preflight.report_records + 1 + 4 + 1);
+    let v2_budget = &v2_preview.report.budget;
+    assert_eq!(
+        v2_budget.source_records,
+        budget.source_records + 2 * VALID_WORDS.len()
+    );
+    assert_eq!(budget.report_records, v2_budget.report_records + 1);
     assert_eq!(
         budget.report_string_bytes,
-        preflight.report_string_bytes + texture_name.len() * 4 + 256 + 32
+        v2_budget.report_string_bytes + 32
     );
     let json_bytes = bounded_json(&r.report, default.max_report_json_bytes)
         .unwrap()
@@ -385,10 +410,19 @@ fn v1_exact_report_geometry_limits_and_zero_lighting_work() {
     require_error(load(&exact), "transform visit budget exceeded");
     let mut raised = default;
     raised.lighting.max_words += 1;
-    require_error(
-        load(&raised),
-        "limit max_words exceeds implementation maximum",
-    );
+    for fixture in [&f, &v2] {
+        let missing = fixture._tmp.path().join("missing.eqg");
+        for archive in [&fixture.archive, &missing] {
+            require_error(
+                load_eqg_pbr_preview(
+                    archive,
+                    DescriptorSource::Loose(&fixture.descriptor),
+                    &raised,
+                ),
+                "limit max_words exceeds implementation maximum",
+            );
+        }
+    }
 }
 
 #[test]

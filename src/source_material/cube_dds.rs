@@ -90,10 +90,16 @@ pub fn validate_static_bc1_cube(
     limits: &CubeValidationLimits,
 ) -> Result<Bc1CubeValidation> {
     ensure!(
-        limits.max_encoded_bytes <= MAX_TEXTURE_BYTES
-            && limits.max_face_dimension <= MAX_TEXTURE_DIMENSION
-            && limits.max_validation_work_bytes <= MAX_VALIDATION_WORK_BYTES,
-        "cube validation limit exceeds implementation maximum"
+        limits.max_encoded_bytes <= MAX_TEXTURE_BYTES,
+        "cube validation limit max_encoded_bytes exceeds implementation maximum"
+    );
+    ensure!(
+        limits.max_face_dimension <= MAX_TEXTURE_DIMENSION,
+        "cube validation limit max_face_dimension exceeds implementation maximum"
+    );
+    ensure!(
+        limits.max_validation_work_bytes <= MAX_VALIDATION_WORK_BYTES,
+        "cube validation limit max_validation_work_bytes exceeds implementation maximum"
     );
     ensure!(
         data.len() <= limits.max_encoded_bytes,
