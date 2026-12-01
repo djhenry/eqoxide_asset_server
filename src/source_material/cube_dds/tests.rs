@@ -154,20 +154,39 @@ fn complete_cube_header_shape_codec_and_payload_are_required() {
         let r = validate_static_bc1_cube(&partial, &l).unwrap();
         assert_eq!(r.mip_levels(), mips.max(1));
     }
-    for raised in [
-        CubeValidationLimits {
-            max_encoded_bytes: l.max_encoded_bytes + 1,
-            ..l
-        },
-        CubeValidationLimits {
-            max_face_dimension: l.max_face_dimension + 1,
-            ..l
-        },
-        CubeValidationLimits {
-            max_validation_work_bytes: l.max_validation_work_bytes + 1,
-            ..l
-        },
+}
+
+#[test]
+fn raised_cube_validation_limits_name_each_field() {
+    let (b, _) = fixture();
+    let l = CubeValidationLimits::default();
+    for (field, raised) in [
+        (
+            "max_encoded_bytes",
+            CubeValidationLimits {
+                max_encoded_bytes: l.max_encoded_bytes + 1,
+                ..l
+            },
+        ),
+        (
+            "max_face_dimension",
+            CubeValidationLimits {
+                max_face_dimension: l.max_face_dimension + 1,
+                ..l
+            },
+        ),
+        (
+            "max_validation_work_bytes",
+            CubeValidationLimits {
+                max_validation_work_bytes: l.max_validation_work_bytes + 1,
+                ..l
+            },
+        ),
     ] {
-        assert!(validate_static_bc1_cube(&b, &raised).is_err());
+        let err = validate_static_bc1_cube(&b, &raised).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("cube validation limit {field} exceeds implementation maximum")
+        );
     }
 }

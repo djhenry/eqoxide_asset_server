@@ -32,7 +32,7 @@ fn tiny_cube() -> Vec<u8> {
     b
 }
 
-fn with_cube(shader: &str, props: &[(&str, u32)], mixed: Option<bool>) -> Fixture {
+fn with_dds(shader: &str, props: &[(&str, u32)], mixed: Option<bool>, dds: Vec<u8>) -> Fixture {
     let mesh = |ter| {
         model_with_images(shader, props, ter, |name| {
             if name == ENV || (mixed == Some(ter) && name == "e_TextureNormal0") {
@@ -49,9 +49,102 @@ fn with_cube(shader: &str, props: &[(&str, u32)], mixed: Option<bool>) -> Fixtur
     Fixture::members(vec![
         ("terrain.ter".into(), mesh(true)),
         ("object.mod".into(), mesh(false)),
-        ("Sky.DDS".into(), tiny_cube()),
+        ("Sky.DDS".into(), dds),
         ("Asymmetric.PNG".into(), png()),
     ])
+}
+
+fn with_cube(shader: &str, props: &[(&str, u32)], mixed: Option<bool>) -> Fixture {
+    with_dds(shader, props, mixed, tiny_cube())
+}
+
+fn tiny_2d_bc1() -> Vec<u8> {
+    let mut dds = tiny_cube();
+    dds.truncate(128 + 8);
+    for (offset, value) in [
+        (8, 0x81007u32),
+        (12, 4),
+        (16, 4),
+        (20, 8),
+        (108, 0x1000),
+        (112, 0),
+    ] {
+        dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    dds
+}
+
+fn assert_preview_limits_refuse_before_archive_open(dds: Vec<u8>) {
+    let f = with_dds(WATER, NINE, None, dds);
+    f.load().unwrap();
+    let defaults = EqgPbrLimits::default();
+    let missing = f._tmp.path().join("missing.eqg");
+    for (field, limits) in [
+        (
+            "max_member_bytes",
+            EqgPbrLimits {
+                max_member_bytes: defaults.max_member_bytes + 1,
+                ..defaults.clone()
+            },
+        ),
+        (
+            "max_decoded_pixel_bytes",
+            EqgPbrLimits {
+                max_decoded_pixel_bytes: defaults.max_decoded_pixel_bytes + 1,
+                ..defaults
+            },
+        ),
+    ] {
+        for archive in [&f.archive, &missing] {
+            let err =
+                load_eqg_pbr_preview(archive, DescriptorSource::Loose(&f.descriptor), &limits)
+                    .err()
+                    .expect("raised preview limits must refuse");
+            assert_eq!(
+                err.to_string(),
+                format!("limit {field} exceeds implementation maximum")
+            );
+        }
+    }
+}
+
+#[test]
+fn raised_preview_limits_refuse_2d_before_archive_open() {
+    assert_preview_limits_refuse_before_archive_open(tiny_2d_bc1());
+}
+
+#[test]
+fn raised_preview_limits_refuse_cube_before_archive_open() {
+    assert_preview_limits_refuse_before_archive_open(tiny_cube());
+}
+
+#[test]
+fn cube_marked_2d_dds_has_no_single_image_fallback() {
+    let dds = tiny_2d_bc1();
+    with_dds(WATER, NINE, Some(false), dds.clone())
+        .load()
+        .unwrap();
+    for marker in [0x200u32, 0x400] {
+        let mut marked = dds.clone();
+        marked[112..116].copy_from_slice(&marker.to_le_bytes());
+        let err = decode_static_texture("marked", &marked, TextureDecodePolicy::PreserveRgba)
+            .err()
+            .unwrap();
+        assert!(
+            format!("{err:#}").contains("DDS cube or volume requires a separate representation")
+        );
+
+        let mixed = with_dds(WATER, NINE, Some(false), marked.clone())
+            .load()
+            .err()
+            .unwrap();
+        let message = format!("{mixed:#}");
+        assert!(message.contains("DDS cube requires environment-only uses"));
+        assert!(message.contains("cube marker excludes single-image DDS decoding"));
+
+        let environment = with_dds(WATER, NINE, None, marked).load().err().unwrap();
+        assert!(format!("{environment:#}").contains("six complete faces"));
+    }
 }
 
 #[test]
