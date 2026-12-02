@@ -322,9 +322,59 @@ impl AudioSources {
     }
 }
 
+/// Parse `soundassets.txt` (`number^name.wav`, one per line) into number → base name
+/// (lowercased, extension stripped). `Unknown` placeholders and blank/garbled lines are
+/// skipped. This is the table spell/combat records index into by sound number.
+pub fn parse_soundassets(text: &str) -> std::collections::BTreeMap<u32, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((num, name)) = line.trim().split_once('^') else { continue };
+        let Ok(num) = num.trim().parse::<u32>() else { continue };
+        let name = name.trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("unknown") {
+            continue;
+        }
+        out.insert(num, base_name(name));
+    }
+    out
+}
+
+/// Parse `animationsounds.txt` (`ANIM_CODE^soundnumber`) into animation code → sound number.
+pub fn parse_animationsounds(text: &str) -> std::collections::BTreeMap<String, u32> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((code, num)) = line.trim().split_once('^') else { continue };
+        let Ok(num) = num.trim().parse::<u32>() else { continue };
+        if !code.trim().is_empty() {
+            out.insert(code.trim().to_string(), num);
+        }
+    }
+    out
+}
+
+/// Lowercased file name without its extension (`WaterIn.WAV` → `waterin`).
+pub fn base_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    match lower.rsplit_once('.') {
+        Some((stem, ext)) if matches!(ext, "wav" | "mp3" | "ogg") => stem.to_string(),
+        _ => lower,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soundassets_and_animationsounds_parse() {
+        let t = parse_soundassets("1^Unknown\n100^WaterIn.WAV\n1000^val_atk.wav\nbad line\n7^\n");
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[&100], "waterin");
+        assert_eq!(t[&1000], "val_atk");
+        let a = parse_animationsounds("SLPR_BA_1_CHM^1301\nIDLE^x\n");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a["SLPR_BA_1_CHM"], 1301);
+    }
 
     #[test]
     fn parse_sndbnk_splits_emit_and_loop() {

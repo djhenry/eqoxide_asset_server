@@ -518,80 +518,176 @@ pub fn build_gamedata_from_raw(
     store.build_and_write(cas, "gamedata", &files, crate::compatibility::ReaderRequirements::legacy())
 }
 
-/// Build the zone-audio sets (issue #32):
-///   * `sound/<zone>` — the resolved emitter manifest (`emitters.json`) plus every
-///     `.wav` the zone's sndbnk references (extracted from `sounds/` or `snd*.pfs`).
-///   * `music/<name>` — the zone/background music track(s): `<name>.xmi` and/or
-///     `<name>.mp3`, grouped by basename. (Zone→track selection is the client's job;
-///     TYPE-1 emitter records carry the selector.)
-///
-/// The global exe-baked SFX table (TYPE-1 negative ids) is NOT shipped — it lives in
-/// the client binary, not the assets; emitters surface those as `global_sfx` indices.
-/// Returns (sound_sets_built, music_sets_built).
+/// What `build_audio_from_raw` produced.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AudioReport {
+    /// `sound/<zone>` sets built.
+    pub sound_sets: usize,
+    /// `music/<name>` sets built.
+    pub music_sets: usize,
+    /// Files in the `sound/common` set (number table + global SFX oggs).
+    pub common_files: usize,
+    /// Sources that could not be decoded/encoded (skipped, logged).
+    pub failed: usize,
+    /// `.xmi` MIDI tracks left out (no open-format equivalent without a soundfont).
+    pub xmi_skipped: usize,
+}
+
+/// Transcode every key to Ogg Vorbis in parallel on `pool`; `read` yields the source
+/// bytes and extension hint. Returns key → ogg bytes plus the failure count (failures
+/// are logged and omitted).
+fn transcode_all<F>(
+    pool: &rayon::ThreadPool,
+    keys: &[String],
+    read: F,
+) -> (std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>, usize)
+where
+    F: Fn(&str) -> Option<(Vec<u8>, &'static str)> + Sync,
+{
+    use rayon::prelude::*;
+    let results: Vec<(String, Option<Vec<u8>>)> = pool.install(|| {
+        keys.par_iter()
+            .map(|k| {
+                let Some((bytes, ext)) = read(k) else { return (k.clone(), None) };
+                match crate::audio_encode::transcode_to_ogg(bytes, ext) {
+                    Ok(ogg) => (k.clone(), Some(ogg)),
+                    Err(e) => {
+                        tracing::warn!("audio: {k}: transcode failed: {e:#}");
+                        (k.clone(), None)
+                    }
+                }
+            })
+            .collect()
+    });
+    let mut failed = 0;
+    let mut map = std::collections::HashMap::new();
+    for (k, v) in results {
+        match v {
+            Some(b) => {
+                map.insert(k, std::sync::Arc::new(b));
+            }
+            None => failed += 1,
+        }
+    }
+    (map, failed)
+}
+
+/// Build the audio sets (issue #32, djhenry/eqoxide#226). Everything is transcoded to
+/// Ogg Vorbis so clients decode one open format:
+///   * `sound/<zone>` — the resolved emitter manifest (`emitters.json`) plus
+///     `ogg/<name>.ogg` for every sound the zone's sndbnk references.
+///   * `sound/common` — `sounds.json` (the `soundassets.txt` number → name table and
+///     the `animationsounds.txt` animation → number table) plus `ogg/<name>.ogg` for
+///     every numbered sound (spell, combat, UI, class/race SFX).
+///   * `music/<name>` — `<name>.ogg` transcoded from the zone's `.mp3`. `.xmi` (MIDI)
+///     is skipped: it needs a soundfont to render, which no open asset provides.
 pub fn build_audio_from_raw(
     cas: &Cas,
     store: &ManifestStore,
     raw_dir: &Path,
-) -> anyhow::Result<(usize, usize)> {
+    pool: &rayon::ThreadPool,
+) -> anyhow::Result<AudioReport> {
     use crate::audio;
-
+    let legacy = crate::compatibility::ReaderRequirements::legacy;
+    let mut report = AudioReport::default();
     let sources = audio::AudioSources::index(raw_dir);
 
-    // --- sound/<zone> ---
-    let mut sound_sets = 0usize;
-    let mut sndbnks: Vec<(String, PathBuf)> = Vec::new();
+    // Parse every zone bank first so each distinct wav is transcoded exactly once.
+    let mut zones: Vec<(String, audio::SoundBank, Vec<audio::RawEmitter>)> = Vec::new();
     for entry in std::fs::read_dir(raw_dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if let Some(zone) = name.strip_suffix("_sndbnk.eff") {
-            sndbnks.push((zone.to_string(), entry.path()));
-        }
-    }
-    sndbnks.sort();
-    for (zone, sndbnk_path) in sndbnks {
-        let sounds_path = raw_dir.join(format!("{zone}_sounds.eff"));
-        let bank = audio::parse_sndbnk(&std::fs::read(&sndbnk_path)?);
-        let raw = match std::fs::read(&sounds_path) {
+        let Some(zone) = name.strip_suffix("_sndbnk.eff") else { continue };
+        let bank = audio::parse_sndbnk(&std::fs::read(entry.path())?);
+        let raw = match std::fs::read(raw_dir.join(format!("{zone}_sounds.eff"))) {
             Ok(b) => audio::parse_sounds_eff(&b),
-            Err(_) => Vec::new(), // sndbnk with no placements — still ship the (empty) manifest + wavs
+            Err(_) => Vec::new(), // sndbnk with no placements — still ship the (empty) manifest + sounds
         };
-        let manifest = audio::resolve_emitters(&zone, &bank, &raw);
-        let json = serde_json::to_vec_pretty(&manifest)?;
+        zones.push((zone.to_string(), bank, raw));
+    }
+    zones.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let mut files: Vec<(String, Vec<u8>)> = vec![("emitters.json".to_string(), json)];
+    let soundassets = std::fs::read_to_string(raw_dir.join("soundassets.txt"))
+        .map(|t| audio::parse_soundassets(&t))
+        .unwrap_or_default();
+    let animsounds = std::fs::read_to_string(raw_dir.join("animationsounds.txt"))
+        .map(|t| audio::parse_animationsounds(&t))
+        .unwrap_or_default();
+
+    let mut wanted: std::collections::BTreeSet<String> = soundassets.values().cloned().collect();
+    for (_, bank, _) in &zones {
+        wanted.extend(audio::bank_wav_names(bank));
+    }
+    let wanted: Vec<String> = wanted.into_iter().collect();
+    let (oggs, failed) = transcode_all(pool, &wanted, |k| sources.read_wav(k).map(|b| (b, "wav")));
+    report.failed += failed;
+
+    // --- sound/<zone> ---
+    for (zone, bank, raw) in &zones {
+        let manifest = audio::resolve_emitters(zone, bank, raw);
+        let mut files: Vec<(String, Vec<u8>)> =
+            vec![("emitters.json".to_string(), serde_json::to_vec_pretty(&manifest)?)];
         let mut missing = 0usize;
-        for base in audio::bank_wav_names(&bank) {
-            match sources.read_wav(&base) {
-                Some(bytes) => files.push((format!("wav/{base}.wav"), bytes)),
+        for base in audio::bank_wav_names(bank) {
+            match oggs.get(&base) {
+                Some(b) => files.push((format!("ogg/{base}.ogg"), b.as_ref().clone())),
                 None => missing += 1,
             }
         }
         if missing > 0 {
-            tracing::warn!("sound/{zone}: {missing} referenced wav(s) not found in sounds/ or snd*.pfs");
+            tracing::warn!("sound/{zone}: {missing} referenced sound(s) missing or undecodable");
         }
-        store.build_and_write(cas, &format!("sound/{zone}"), &files, crate::compatibility::ReaderRequirements::legacy())?;
-        sound_sets += 1;
+        store.build_and_write(cas, &format!("sound/{zone}"), &files, legacy())?;
+        report.sound_sets += 1;
     }
 
-    // --- music/<name> --- group .xmi + .mp3 by basename.
-    let mut music: std::collections::BTreeMap<String, Vec<(String, Vec<u8>)>> = Default::default();
+    // --- sound/common ---
+    if !soundassets.is_empty() {
+        #[derive(serde::Serialize)]
+        struct Common<'a> {
+            /// sound number → base name (file at `ogg/<name>.ogg`); only entries that shipped.
+            sounds: std::collections::BTreeMap<u32, &'a str>,
+            /// animation code → sound number.
+            animations: &'a std::collections::BTreeMap<String, u32>,
+        }
+        let shipped: std::collections::BTreeMap<u32, &str> = soundassets
+            .iter()
+            .filter(|(_, n)| oggs.contains_key(*n))
+            .map(|(k, n)| (*k, n.as_str()))
+            .collect();
+        let table = Common { sounds: shipped, animations: &animsounds };
+        let mut files: Vec<(String, Vec<u8>)> =
+            vec![("sounds.json".to_string(), serde_json::to_vec_pretty(&table)?)];
+        let names: std::collections::BTreeSet<&str> = table.sounds.values().copied().collect();
+        for n in names {
+            files.push((format!("ogg/{n}.ogg"), oggs[n].as_ref().clone()));
+        }
+        report.common_files = files.len();
+        store.build_and_write(cas, "sound/common", &files, legacy())?;
+    }
+
+    // --- music/<name> --- mp3 → ogg; xmi has no open-format path.
+    let mut mp3s: std::collections::BTreeMap<String, PathBuf> = Default::default();
     for entry in std::fs::read_dir(raw_dir)?.flatten() {
         let path = entry.path();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if ext != "xmi" && ext != "mp3" {
-            continue;
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_lowercase) else { continue };
+        match ext.as_str() {
+            "mp3" => {
+                mp3s.insert(stem, path);
+            }
+            "xmi" => report.xmi_skipped += 1,
+            _ => {}
         }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-        let fname = path.file_name().unwrap().to_string_lossy().to_string();
-        music.entry(stem.to_lowercase()).or_default().push((fname, std::fs::read(&path)?));
     }
-    let mut music_sets = 0usize;
-    for (name, mut files) in music {
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        store.build_and_write(cas, &format!("music/{name}"), &files, crate::compatibility::ReaderRequirements::legacy())?;
-        music_sets += 1;
+    let keys: Vec<String> = mp3s.keys().cloned().collect();
+    let (tracks, failed) = transcode_all(pool, &keys, |k| std::fs::read(&mp3s[k]).ok().map(|b| (b, "mp3")));
+    report.failed += failed;
+    for (name, ogg) in &tracks {
+        let files = vec![(format!("{name}.ogg"), ogg.as_ref().clone())];
+        store.build_and_write(cas, &format!("music/{name}"), &files, legacy())?;
+        report.music_sets += 1;
     }
-
-    Ok((sound_sets, music_sets))
+    Ok(report)
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {

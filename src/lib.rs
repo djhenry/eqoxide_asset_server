@@ -1,6 +1,7 @@
 //! eqoxide_asset_server — derived-asset delivery for EQEmu.
 
 pub mod audio;
+pub mod audio_encode;
 #[cfg(feature = "editable-visual")]
 pub mod editable_visual;
 #[cfg(feature = "editable-visual")]
