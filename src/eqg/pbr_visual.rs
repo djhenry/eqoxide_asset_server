@@ -182,7 +182,20 @@ fn text(table: &[u8], offset: u32, l: &EqgPbrLimits) -> Result<String> {
     ensure!(end <= l.max_name_bytes, "string byte limit exceeded");
     Ok(std::str::from_utf8(&b[..end])?.to_owned())
 }
+enum MaterialProjection {
+    Preview,
+    Inventory,
+}
+
 fn source_budget(s: &BinaryZoneScene, l: &EqgPbrLimits) -> Result<report::BudgetReport> {
+    source_budget_for_projection(s, l, MaterialProjection::Preview)
+}
+
+fn source_budget_for_projection(
+    s: &BinaryZoneScene,
+    l: &EqgPbrLimits,
+    material_projection: MaterialProjection,
+) -> Result<report::BudgetReport> {
     let mut b = report::BudgetReport::default();
     for n in [
         s.meshes.len(),
@@ -259,18 +272,20 @@ fn source_budget(s: &BinaryZoneScene, l: &EqgPbrLimits) -> Result<report::Budget
             "report/source string",
         )?;
         for mat in &m.materials {
-            charge(
-                &mut b.report_records,
-                8,
-                l.max_report_records,
-                "material projection record",
-            )?;
-            charge(
-                &mut b.report_string_bytes,
-                1024,
-                l.max_total_name_bytes,
-                "material projection string",
-            )?;
+            if matches!(material_projection, MaterialProjection::Preview) {
+                charge(
+                    &mut b.report_records,
+                    8,
+                    l.max_report_records,
+                    "material projection record",
+                )?;
+                charge(
+                    &mut b.report_string_bytes,
+                    1024,
+                    l.max_total_name_bytes,
+                    "material projection string",
+                )?;
+            }
             charge(
                 &mut b.source_records,
                 mat.properties.len(),

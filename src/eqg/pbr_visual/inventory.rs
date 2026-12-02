@@ -86,7 +86,7 @@ pub fn inspect_eqg_pbr_materials(
         &mut archive,
         l,
     )?;
-    let mut budget = source_budget(&source, l)?;
+    let mut budget = source_budget_for_projection(&source, l, MaterialProjection::Inventory)?;
     budget.archive_bytes = std::fs::metadata(path)?.len();
     budget.archive_advertised_bytes = archive.advertised_bytes;
     budget.descriptor_bytes = bytes.len();
