@@ -1,10 +1,9 @@
 # Binary EQG static PBR preview
 
-The explicit offline `eqg_pbr_zone` example resolves a binary descriptor version 2
-and its selected EQG archive into the common editable glTF PBR profile. It includes
-terrain and selected static placements, diffuse alpha cutouts, and a static water
-approximation. It does not publish an asset-server route or certify gameplay,
-dynamic actors, animated effects, or native appearance parity.
+The explicit offline `eqg_pbr_zone` example resolves a binary descriptor version 1
+or 2 and its selected EQG archive into the common editable glTF PBR profile.
+It previews terrain, selected static placements, diffuse alpha cutouts, and an
+editable water approximation for supported source inputs.
 
 ```sh
 cargo run --locked --offline --example eqg_pbr_zone -- \
@@ -24,9 +23,12 @@ The library entry point is `eqg::pbr_visual::load_eqg_pbr_preview`. Its owned re
 contains the scene, recommended scalar material policy, conversion report,
 unchanged parsed source, and unique referenced raw texture resources. Materials
 are keyed by source mesh and material table ordinal, independently of declared
-IDs. All selected nonsentinel geometry uses the existing geometry bridge; record
-zero supplies terrain lighting metadata, while unassigned and repeated terrain
-placements are reported as exclusions.
+IDs. Both versions use the same geometry bridge and emit terrain once at
+identity. V1 processes placements starting with record zero and also supports a
+terrain-only descriptor with zero placements. V2 reserves record zero for terrain
+lighting metadata and requires it even for a terrain-only preview. Unassigned and
+repeated terrain placements are reported as exclusions. A placement that points
+to a null model-table slot refuses.
 
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
@@ -64,8 +66,7 @@ is requested. Even a present archive member named `None` is ignored for that
 normal property. Other strings (including `none`, `NONE`, and `NoneExtra.PNG`)
 remain ordinary required image names. Diffuse, coverage, and environment
 properties receive no absence exemption. Unknown unused materials remain
-uninterpreted. This policy adds no descriptor-v1 admission or native appearance
-claim.
+uninterpreted.
 
 All required diffuse, normal, coverage, and environment resources resolve only
 against the selected archive, using ASCII case folding with ambiguous member
@@ -83,16 +84,37 @@ original image bytes in `preserved_resources`. The report carries their hashes
 and source references.
 
 Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
-row orientation, and UV0 are preserved. Packed vertex RGB/alpha, secondary UVs,
-source parameters, raw auxiliary bytes, lights, regions, and prelighting remain
-separately retained and unapplied. No `COLOR_0` or native RGB bake is emitted. A
-prelighting count match describes only the current vertex pool.
+row orientation, and UV0 are preserved. The resolver retains packed vertex
+RGB/alpha, secondary UVs, source parameters, raw auxiliary image bytes, and parsed
+light and region records as unapplied inputs. The GLB uses shared runtime
+illumination without native prelighting or `COLOR_0`.
+
+For v2, `lighting` reports the retained inline records and `source_lighting` is
+omitted. Terrain and included placements require nonempty inline word arrays
+matching their current vertex pools. A count match describes only the current
+pool shape. Exclusion rows describe their actual inline slices, including empty
+slices.
+
+For v1, `lighting` is empty and `source_lighting` reports
+`descriptor_version: 1` with handling `external-not-inspected-unapplied`. The
+preview performs no external prelighting discovery or diagnostics. The status
+leaves external prelighting presence, shape, and validity unknown. The selected
+archive and descriptor remain intact as original rebake inputs. Retain those
+originals to recover archive members. The returned parsed records and selected
+raw images cover only their documented inputs. Loose lighting sidecars are
+outside that retained data and outside preview identity.
 
 Every `EqgPbrLimits` maximum can only be lowered. The loader rejects values
 above the implementation maximum before opening the archive and names the limit
 in the error. This includes `max_member_bytes` and `max_decoded_pixel_bytes`
 for both 2D images and cubes. The standalone `CubeValidationLimits` maxima are
 also reduce-only and produce field-specific errors when raised.
+
+The `EqgPbrLimits.lighting` budgets govern v2 inline diagnostic work. A v1
+preview does no lighting diagnostic work and accepts zero values for those
+budgets. The loader checks all lighting maxima before I/O for both versions, so
+raised values still refuse. The v1 status consumes report budget under the
+rules below.
 
 Regular archive and descriptor bytes, directory metadata, member count/name
 bytes, and every archive member's advertised uncompressed bytes are checked
@@ -120,10 +142,15 @@ separate. The CLI owns its load-to-write scope; editing the returned public scen
 or a GLB requires a future identity normalization/reimport contract.
 
 Report record and string counters are conservative projection work units, including
-generated decisions (including optional-normal absence), lighting/geometry rows,
-and duplicated resource-use projections.
-The JSON report owns bounded raw-word projections, resource hashes/uses, lighting
-record hashes/counts, geometry accounting, actual scalar choices, and omissions.
+generated decisions (including optional-normal absence), lighting/geometry
+rows, and duplicated resource-use projections. V1's mandatory `source_lighting`
+object adds one `max_report_records` unit and 32 `max_total_name_bytes` bytes for
+its handling string. Both charges occur once, after the ordinary source/report
+projection preflight. The separate `max_report_json_bytes` cap still bounds the
+complete formatted report, including the metadata object's JSON syntax and keys.
+The JSON report owns bounded raw-word projections, resource hashes/uses,
+v2 inline lighting record hashes/counts or the fixed v1 lighting status,
+geometry accounting, actual scalar choices, and omissions.
 Raw nonfinite scalar bits serialize as integers. The CLI stages the real common
 writer output through an outer closed temporary pathname, checks encoded GLB and
 complete report sizes, reopens and syncs the resulting file, and only then
@@ -172,8 +199,8 @@ triangle material references and geometry completeness are not checked.
 **Readiness is always not evaluated.** Schema compatibility and advertised member
 presence do not validate texture decoding, geometry, lighting, conversion, or
 native appearance. No texture bytes are decoded, no geometry is bridged, and no
-lighting is evaluated. In particular, v1 inventory does not admit v1 into the
-existing v2-only preview.
+lighting is evaluated. Preview admission is determined separately for each
+selected source by the conversion path.
 
 The inventory uses the preview's archive/snapshot guards and reduced-only
 `EqgPbrLimits`. Every advertised archive member counts before assembly, including
@@ -202,8 +229,10 @@ it. Selected source files are hashed verbatim, including comments and inline
 `cfg(test)` code. The CLI example and separate `pbr_visual/tests.rs` source do not
 contribute to the library report fingerprint. The standard Cargo package includes the lockfile and CLI
 example; manually pruned source distributions are not a supported packaging path.
-The existing v2 preview continues to refuse multiple distinct terrain meshes,
-as its geometry bridge already required.
+The static preview for both descriptor versions requires exactly one distinct
+terrain mesh and supported geometry and resources. A converted source establishes
+only the offline static preview scope. Whole-zone compatibility, gameplay,
+dynamic actors, and native appearance parity require separate validation.
 
 The exact `Opaque_MaxCBSE1.fx` name also uses the existing opaque source profile,
 with the same five typed properties as `Opaque_MaxCBSGE1.fx`. Verified against
@@ -214,4 +243,4 @@ rendering. Referenced normal and environment images must still validate and
 remain preserved with source property order and scalar words; their sampling
 and source arithmetic remain unapplied and are reported as omissions. Schema
 compatibility in inventory does not establish image, conversion, or rendering
-readiness, and the preview still requires descriptor version 2.
+readiness.

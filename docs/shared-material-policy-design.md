@@ -18,7 +18,7 @@ The [static visual contract](static-visual-contract.md) now has explicit modern 
 | --- | --- |
 | Standard materials | [Scalar PBR materials](static-pbr-materials.md): base-color factors/textures, optional vertex RGBA, mesh normals, scalar metallic/roughness, coverage and sidedness. Explicit `KHR_materials_unlit` is emitted and declared when selected. |
 | Shared reference lighting | The [HDR transparency profile](static-pbr-materials.md#explicit-hdr-transparency-profile) adds lit PBR BLEND, linear HDR compositing and shared exposure/display mapping in the supporting inspector. Its HDR requirement remains meaningful for opaque-only and all-unlit scenes. This is reference illumination, not a calibrated world environment. |
-| Source previews | [WLD static conversion and explicit snapshots](wld-static-visual.md) and [binary EQG descriptor-v2 previews](eqg-pbr-preview.md) resolve supported source inputs into the common profile. Unsupported required inputs still refuse; snapshot effects and water approximations remain explicit. |
+| Source previews | [WLD static conversion and explicit snapshots](wld-static-visual.md) and [binary EQG descriptor v1 and v2 previews](eqg-pbr-preview.md) resolve supported source inputs into the common profile. Unsupported required inputs still refuse; snapshot effects and water approximations remain explicit. |
 | Portable textures | [Explicit PNG8 preparation](portable-textures.md) reports quantization and keeps source files unchanged. The portable authoring workflow admits eight-bit PNGs; high-precision source inputs remain separate from its delivery-derived bundle. The compatibility inspection path has not been silently downgraded. |
 | Editable packaging | [Editable visual export](editable-visual.md) produces ordinary glTF with external resources plus an immutable reference and sidecar. The tested editor target is Blender 5.2.2 LTS; the complete edited-scene round trip remains unqualified. |
 | Selected edits | [Material and texture reimport](material-edit-reimport.md) applies explicit reference-scoped material selections to original geometry. Editor meshes, normals, UVs, colors, transforms and assignments are ignored. Supported factors and base-color PNG edits receive a new visual revision; package pairing and activation are separate. |
@@ -95,6 +95,8 @@ The importer owns associations: terrain lighting uses the terrain basename, bina
 Other `.lit` files have an apparently headerless shape. Their consumer and association remain unverified; extension alone must not select a raw word-array parser. Preserve/report them as unsupported rather than claiming universal LIT support.
 
 Per-instance lighting can differ while geometry remains shared. The current global mesh/material binding is not sufficient for that input. Future normalized lighting records need explicit instance/mesh/vertex associations and independent budgets; forcing them into material tint would lose both meaning and correct operation order.
+
+The binary EQG static preview retains v2 inline records as unapplied source data. It leaves v1 external prelighting uninspected and unapplied. The selected archive and descriptor remain the original inputs for rebaking. External loose lighting sidecars are outside the preview's retention and identity.
 
 ## Implementation and acceptance order
 

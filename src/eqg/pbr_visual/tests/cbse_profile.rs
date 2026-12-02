@@ -165,7 +165,7 @@ fn cbse_retains_distinct_unapplied_resources_and_raw_scalar_order() {
 }
 
 #[test]
-fn cbse_inventory_compatibility_never_bypasses_image_or_version_guards() {
+fn cbse_inventory_compatibility_keeps_image_guards_in_both_versions() {
     for (normal, environment, diagnostic) in [
         (None, Some(png()), "normal.png"),
         (Some(png()), None, "environment.png"),
@@ -186,14 +186,24 @@ fn cbse_inventory_compatibility_never_bypasses_image_or_version_guards() {
         assert_eq!(inventory.readiness, "not-evaluated");
         let error = format!("{:#}", f.load().unwrap_err());
         assert!(error.contains(diagnostic), "{error}");
+        std::fs::write(&f.descriptor, sole_object_descriptor(1)).unwrap();
+        let error = format!("{:#}", f.load().unwrap_err());
+        assert!(error.contains(diagnostic), "{error}");
     }
     let f = valid(CBSE, PROPERTIES);
-    std::fs::write(&f.descriptor, sole_object_descriptor(1)).unwrap();
-    let inventory = inventory(&f);
-    assert_eq!(inventory.required_materials, 2);
-    assert_eq!(inventory.unsupported_required_materials, 0);
-    assert_eq!(inventory.readiness, "not-evaluated");
-    assert!(format!("{:#}", f.load().unwrap_err()).contains("requires descriptor v2"));
+    for version in [2, 1] {
+        if version == 1 {
+            std::fs::write(&f.descriptor, sole_object_descriptor(version)).unwrap();
+        }
+        let inventory = inventory(&f);
+        assert_eq!(inventory.required_materials, 2);
+        assert_eq!(inventory.unsupported_required_materials, 0);
+        assert_eq!(inventory.readiness, "not-evaluated");
+        let preview = f.load().unwrap();
+        assert_eq!(preview.source.version, version);
+        assert_eq!(preview.report.geometry.used_materials, 2);
+        assert_eq!(preview.scene.textures.len(), 1);
+    }
 }
 
 #[test]

@@ -29,7 +29,9 @@ pub use inventory::{
     MaterialPropertyInventory, MaterialSchemaAssessment,
 };
 use libeq_eqg::mesh::MeshKind;
-pub use report::{bounded_json, DescriptorIdentity, EqgPbrReport, NormalSourceAbsence};
+pub use report::{
+    bounded_json, DescriptorIdentity, EqgPbrReport, NormalSourceAbsence, SourceLightingReport,
+};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -379,7 +381,7 @@ fn read_descriptor(
         }
     }
 }
-/// Load only an explicitly selected descriptor/archive under the static preview policy.
+/// Load an explicitly selected binary descriptor v1 or v2 and its archive under the static preview policy.
 /// The original parsed records and selected raw texture bytes remain owned and unchanged.
 pub fn load_eqg_pbr_preview(
     path: &Path,
@@ -392,8 +394,8 @@ pub fn load_eqg_pbr_preview(
         read_descriptor(&mut archive, descriptor, l)?;
     let parsed = libeq_eqg::zone::parse(&descriptor_bytes)?;
     ensure!(
-        parsed.version == 2,
-        "static PBR preview requires descriptor v2"
+        matches!(parsed.version, 1 | 2),
+        "static PBR preview requires descriptor version 1 or 2"
     );
     for o in parsed.models.iter().flatten() {
         archive::safe_name(std::str::from_utf8(parsed.string(*o)?)?, l)?;
@@ -405,7 +407,32 @@ pub fn load_eqg_pbr_preview(
             DescriptorSource::Archive(_) => DescriptorSource::Archive(selected.as_deref().unwrap()),
         },
     )?;
+    ensure!(
+        source.version == parsed.version,
+        "assembled descriptor version differs from selected descriptor"
+    );
     let mut budget = source_budget(&source, l)?;
+    let source_lighting = if source.version == 1 {
+        const HANDLING: &str = "external-not-inspected-unapplied";
+        charge(
+            &mut budget.report_records,
+            1,
+            l.max_report_records,
+            "source lighting report record",
+        )?;
+        charge(
+            &mut budget.report_string_bytes,
+            HANDLING.len(),
+            l.max_total_name_bytes,
+            "source lighting report string",
+        )?;
+        Some(SourceLightingReport {
+            descriptor_version: 1,
+            handling: HANDLING,
+        })
+    } else {
+        None
+    };
     budget.archive_bytes = std::fs::metadata(path)?.len();
     budget.archive_advertised_bytes = archive.advertised_bytes;
     budget.descriptor_bytes = descriptor_bytes.len();
@@ -668,7 +695,17 @@ pub fn load_eqg_pbr_preview(
         row.base_color_factor = Some(mat.base_color);
         row.double_sided = Some(mat.double_sided);
         row.surface = Some(surface);
-        row.decisions=vec!["direct: preserved diffuse RGBA and UV0".into(),"default: editable scalar nonmetal PBR".into(),"omitted: packed vertex RGB/alpha, source prelighting and UV1".into(),"omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into()];
+        let vertex_omission = if source.version == 1 {
+            "omitted: packed vertex RGB/alpha and UV1"
+        } else {
+            "omitted: packed vertex RGB/alpha, source prelighting and UV1"
+        };
+        row.decisions = vec![
+            "direct: preserved diffuse RGBA and UV0".into(),
+            "default: editable scalar nonmetal PBR".into(),
+            vertex_omission.into(),
+            "omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into(),
+        ];
         if row.normal_source_absence.is_some() {
             row.decisions.push(NORMAL_ABSENCE_DECISION.into());
         }
@@ -688,16 +725,25 @@ pub fn load_eqg_pbr_preview(
             },
         );
     }
-    let bridged = static_scene::build_static_scene_with_unapplied_v2_lighting(
-        &source,
-        resolved,
-        &l.bridge,
-        &l.lighting,
-    )?;
-    let lighting = report::lighting(&bridged.lighting);
-    let geometry = report::geometry(&source, &bridged.geometry, used.len())?;
-    drop(bridged.lighting);
-    let scene = bridged.geometry.scene;
+    let (bridged, lighting) = match source.version {
+        1 => (
+            static_scene::build_static_scene(&source, resolved, &l.bridge)?,
+            Vec::new(),
+        ),
+        2 => {
+            let bridged = static_scene::build_static_scene_with_unapplied_v2_lighting(
+                &source,
+                resolved,
+                &l.bridge,
+                &l.lighting,
+            )?;
+            let lighting = report::lighting_v2_inline(&bridged.lighting)?;
+            (bridged.geometry, lighting)
+        }
+        _ => bail!("static PBR preview requires descriptor version 1 or 2"),
+    };
+    let geometry = report::geometry(&source, &bridged, used.len())?;
+    let scene = bridged.scene;
     let mut models = Vec::new();
     for (i, m) in source.meshes.iter().enumerate() {
         let bytes = archive.read(&m.source_name, l.max_member_bytes)?;
@@ -711,7 +757,34 @@ pub fn load_eqg_pbr_preview(
     if let Some(s) = &mut loose {
         s.verify()?;
     }
-    let mut report=EqgPbrReport{schema:"eqg-static-pbr-preview-v1",profile:"scalar-pbr-hdr-blend-v1",scope:"static-source-geometry-preview",conversion_revision:String::new(),implementation_revision:implementation_revision(),archive_blake3:archive.snapshot.hash.clone(),descriptor:identity,models,materials:material_rows,resources:resource_rows,lighting,geometry,budget,limitations:vec!["Static source geometry only; not gameplay, dynamic actor or full native-effect readiness.","Water is an editable static approximation; waves, refraction, Fresnel and environment arithmetic are omitted.","Raw packed colors, secondary UVs, source parameters and prelighting are preserved and unapplied; count equality does not certify a native lighting consumer.","Trusted stable local inputs with before/after content checks; no authentication or hostile concurrent ABA guarantee.","All advertised archive bytes preflighted; logical records bounded after assembly. Existing PFS inflation and single-image decoder scratch do not establish peak RAM bounds."]};
+    let lighting_limitation = if source.version == 1 {
+        "Raw packed colors, secondary UVs and source parameters are preserved and unapplied. External prelighting is uninspected and unapplied."
+    } else {
+        "Raw packed colors, secondary UVs, source parameters and prelighting are preserved and unapplied; count equality does not certify a native lighting consumer."
+    };
+    let mut report = EqgPbrReport {
+        schema: "eqg-static-pbr-preview-v1",
+        profile: "scalar-pbr-hdr-blend-v1",
+        scope: "static-source-geometry-preview",
+        conversion_revision: String::new(),
+        implementation_revision: implementation_revision(),
+        archive_blake3: archive.snapshot.hash.clone(),
+        descriptor: identity,
+        models,
+        materials: material_rows,
+        resources: resource_rows,
+        lighting,
+        source_lighting,
+        geometry,
+        budget,
+        limitations: vec![
+            "Static source geometry only; not gameplay, dynamic actor or full native-effect readiness.",
+            "Water is an editable static approximation; waves, refraction, Fresnel and environment arithmetic are omitted.",
+            lighting_limitation,
+            "Trusted stable local inputs with before/after content checks; no authentication or hostile concurrent ABA guarantee.",
+            "All advertised archive bytes preflighted; logical records bounded after assembly. Existing PFS inflation and single-image decoder scratch do not establish peak RAM bounds.",
+        ],
+    };
     let bytes = bounded_json(&report, l.max_report_json_bytes)?;
     report.conversion_revision = hash(&bytes);
     bounded_json(&report, l.max_report_json_bytes)?;
