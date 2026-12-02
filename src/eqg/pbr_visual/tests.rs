@@ -802,6 +802,8 @@ fn world_bounds_use_indexed_vertices_and_actual_instances() {
     assert_eq!(b.max, [14., 25., 36.]);
 }
 
+mod inventory_budget;
+
 fn inventory(f: &Fixture) -> EqgPbrMaterialInventory {
     inspect_eqg_pbr_materials(
         &f.archive,

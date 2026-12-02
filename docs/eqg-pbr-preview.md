@@ -206,11 +206,15 @@ The inventory uses the preview's archive/snapshot guards and reduced-only
 `EqgPbrLimits`. Every advertised archive member counts before assembly, including
 unused members. Source-record limits apply after assembler allocations; report
 projection rows/strings and final formatted JSON are bounded. Before projecting
-material rows, the shared source budget charges every material/property record,
-material name, shader, property name and kind-2 string, plus conservative projection
-reserves. `max_total_name_bytes` independently bounds archive directory names and
-source/report strings; repeated output strings incur repeated charges. Texture
-decoding, retained image, geometry bridge, and GLB budgets perform no work in this API.
+material rows, the shared source budget charges every material and property
+record, material name, shader, property name, and kind-2 string. Inventory
+retains the shared projection allowances for meshes, placements, and the
+report. The preview's per-material allowance for generated decisions applies
+only to previews. Inventory charges its own lookup rows, copied archive names,
+and schema diagnostic strings as it builds them. `max_total_name_bytes`
+independently bounds archive directory names and source/report strings.
+Repeated output strings incur repeated charges. Texture decoding, retained
+image, geometry bridge, and GLB budgets perform no work in this API.
 These logical bounds do not establish peak RAM limits or remove the existing PFS
 inflation ceiling; trusted stable regular files are required. Inventory assembles
 from the already-selected descriptor bytes and retained bounded archive reader,
