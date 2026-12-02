@@ -55,14 +55,14 @@ fn audio_sets_are_ogg_with_a_common_number_table() {
     let zone = store.load_latest("sound/qeynos").unwrap();
     let mut paths: Vec<_> = zone.files.iter().map(|f| f.path.as_str()).collect();
     paths.sort();
-    assert_eq!(paths, vec!["emitters.json", "ogg/torch3d.ogg"]);
+    assert_eq!(paths, vec!["sound/ogg/torch3d.ogg", "sound/qeynos/emitters.json"]);
 
     let common = store.load_latest("sound/common").unwrap();
     let mut paths: Vec<_> = common.files.iter().map(|f| f.path.as_str()).collect();
     paths.sort();
-    assert_eq!(paths, vec!["ogg/waterin.ogg", "sounds.json"]);
+    assert_eq!(paths, vec!["sound/common/sounds.json", "sound/ogg/waterin.ogg"]);
 
-    let table = common.files.iter().find(|f| f.path == "sounds.json").unwrap();
+    let table = common.files.iter().find(|f| f.path == "sound/common/sounds.json").unwrap();
     let mut bytes = Vec::new();
     for c in &table.chunks {
         bytes.extend(cas.get(c).unwrap());

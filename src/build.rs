@@ -574,13 +574,17 @@ where
 
 /// Build the audio sets (issue #32, djhenry/eqoxide#226). Everything is transcoded to
 /// Ogg Vorbis so clients decode one open format:
-///   * `sound/<zone>` — the resolved emitter manifest (`emitters.json`) plus
-///     `ogg/<name>.ogg` for every sound the zone's sndbnk references.
-///   * `sound/common` — `sounds.json` (the `soundassets.txt` number → name table and
-///     the `animationsounds.txt` animation → number table) plus `ogg/<name>.ogg` for
-///     every numbered sound (spell, combat, UI, class/race SFX).
-///   * `music/<name>` — `<name>.ogg` transcoded from the zone's `.mp3`. `.xmi` (MIDI)
-///     is skipped: it needs a soundfont to render, which no open asset provides.
+///   * `sound/<zone>` — `sound/<zone>/emitters.json` (the resolved emitter manifest) plus
+///     `sound/ogg/<name>.ogg` for every sound the zone's sndbnk references.
+///   * `sound/common` — `sound/common/sounds.json` (the `soundassets.txt` number → name
+///     table and the `animationsounds.txt` animation → number table) plus
+///     `sound/ogg/<name>.ogg` for every numbered sound (spell, combat, UI, class/race SFX).
+///   * `music/<name>` — `music/<name>.ogg` transcoded from the zone's `.mp3`. `.xmi`
+///     (MIDI) is skipped: it needs a soundfont to render, which no open asset provides.
+///
+/// File paths are namespaced because clients assemble every set into one shared tree.
+/// The shared `sound/ogg/` directory is safe: the encoding is deterministic, so the same
+/// sound has identical bytes in every set that carries it.
 pub fn build_audio_from_raw(
     cas: &Cas,
     store: &ManifestStore,
@@ -625,11 +629,11 @@ pub fn build_audio_from_raw(
     for (zone, bank, raw) in &zones {
         let manifest = audio::resolve_emitters(zone, bank, raw);
         let mut files: Vec<(String, Vec<u8>)> =
-            vec![("emitters.json".to_string(), serde_json::to_vec_pretty(&manifest)?)];
+            vec![(format!("sound/{zone}/emitters.json"), serde_json::to_vec_pretty(&manifest)?)];
         let mut missing = 0usize;
         for base in audio::bank_wav_names(bank) {
             match oggs.get(&base) {
-                Some(b) => files.push((format!("ogg/{base}.ogg"), b.as_ref().clone())),
+                Some(b) => files.push((format!("sound/ogg/{base}.ogg"), b.as_ref().clone())),
                 None => missing += 1,
             }
         }
@@ -644,7 +648,7 @@ pub fn build_audio_from_raw(
     if !soundassets.is_empty() {
         #[derive(serde::Serialize)]
         struct Common<'a> {
-            /// sound number → base name (file at `ogg/<name>.ogg`); only entries that shipped.
+            /// sound number → base name (file at `sound/ogg/<name>.ogg`); only entries that shipped.
             sounds: std::collections::BTreeMap<u32, &'a str>,
             /// animation code → sound number.
             animations: &'a std::collections::BTreeMap<String, u32>,
@@ -656,10 +660,10 @@ pub fn build_audio_from_raw(
             .collect();
         let table = Common { sounds: shipped, animations: &animsounds };
         let mut files: Vec<(String, Vec<u8>)> =
-            vec![("sounds.json".to_string(), serde_json::to_vec_pretty(&table)?)];
+            vec![("sound/common/sounds.json".to_string(), serde_json::to_vec_pretty(&table)?)];
         let names: std::collections::BTreeSet<&str> = table.sounds.values().copied().collect();
         for n in names {
-            files.push((format!("ogg/{n}.ogg"), oggs[n].as_ref().clone()));
+            files.push((format!("sound/ogg/{n}.ogg"), oggs[n].as_ref().clone()));
         }
         report.common_files = files.len();
         store.build_and_write(cas, "sound/common", &files, legacy())?;
@@ -683,7 +687,7 @@ pub fn build_audio_from_raw(
     let (tracks, failed) = transcode_all(pool, &keys, |k| std::fs::read(&mp3s[k]).ok().map(|b| (b, "mp3")));
     report.failed += failed;
     for (name, ogg) in &tracks {
-        let files = vec![(format!("{name}.ogg"), ogg.as_ref().clone())];
+        let files = vec![(format!("music/{name}.ogg"), ogg.as_ref().clone())];
         store.build_and_write(cas, &format!("music/{name}"), &files, legacy())?;
         report.music_sets += 1;
     }
