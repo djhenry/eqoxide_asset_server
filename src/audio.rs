@@ -352,6 +352,29 @@ pub fn parse_animationsounds(text: &str) -> std::collections::BTreeMap<String, u
     out
 }
 
+/// Size of one `spellsnew.eff` record.
+const SPELL_EFFECT_RECORD: usize = 268;
+/// Words per stage of a record: a sound number, then four emitter slots (4 words each).
+const SPELL_EFFECT_STAGE_WORDS: usize = 17;
+
+/// Parse the sound numbers out of `spellsnew.eff`, the client's spell-effect file: fixed 268-byte
+/// records (a 64-byte name, then stages). The first word of stage 0 is the sound heard while the
+/// spell is cast and the first word of stage 2 the sound heard where it lands; each is a
+/// `soundassets.txt` number, 0 for none. Returns record index → `[cast, land]`, leaving out records
+/// with neither. A spell names its record by the index in field 145 of `spells_us.txt`.
+pub fn parse_spell_effect_sounds(bytes: &[u8]) -> std::collections::BTreeMap<u32, [u32; 2]> {
+    let word = |rec: &[u8], at: usize| u32::from_le_bytes([rec[at], rec[at + 1], rec[at + 2], rec[at + 3]]);
+    let stage = |index: usize| 64 + index * SPELL_EFFECT_STAGE_WORDS * 4;
+    bytes
+        .chunks_exact(SPELL_EFFECT_RECORD)
+        .enumerate()
+        .filter_map(|(i, rec)| {
+            let sounds = [word(rec, stage(0)), word(rec, stage(2))];
+            (sounds != [0, 0]).then_some((i as u32, sounds))
+        })
+        .collect()
+}
+
 /// Lowercased file name without its extension (`WaterIn.WAV` → `waterin`).
 pub fn base_name(name: &str) -> String {
     let lower = name.to_lowercase();
@@ -364,6 +387,23 @@ pub fn base_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spell_effect_sounds_come_from_the_first_and_third_stage() {
+        let mut bytes = vec![0u8; SPELL_EFFECT_RECORD * 4 + 30]; // a short tail is ignored
+        let put = |bytes: &mut Vec<u8>, rec: usize, stage: usize, n: u32| {
+            let at = rec * SPELL_EFFECT_RECORD + 64 + stage * SPELL_EFFECT_STAGE_WORDS * 4;
+            bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        };
+        put(&mut bytes, 1, 0, 108);
+        put(&mut bytes, 1, 2, 109);
+        put(&mut bytes, 2, 0, 104); // cast only
+        put(&mut bytes, 3, 1, 999); // the middle stage is not a sound we use
+        let t = parse_spell_effect_sounds(&bytes);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[&1], [108, 109]);
+        assert_eq!(t[&2], [104, 0]);
+    }
 
     #[test]
     fn soundassets_and_animationsounds_parse() {

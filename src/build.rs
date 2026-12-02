@@ -577,7 +577,8 @@ where
 ///   * `sound/<zone>` — `sound/<zone>/emitters.json` (the resolved emitter manifest) plus
 ///     `sound/ogg/<name>.ogg` for every sound the zone's sndbnk references.
 ///   * `sound/common` — `sound/common/sounds.json` (the `soundassets.txt` number → name
-///     table and the `animationsounds.txt` animation → number table) plus
+///     table, the `animationsounds.txt` animation → number table and the `spellsnew.eff`
+///     spell-effect → cast/land sound numbers) plus
 ///     `sound/ogg/<name>.ogg` for every numbered sound (spell, combat, UI, class/race SFX).
 ///   * `music/<name>` — `music/<name>.ogg` transcoded from the zone's `.mp3`. `.xmi`
 ///     (MIDI) is skipped: it needs a soundfont to render, which no open asset provides.
@@ -617,6 +618,10 @@ pub fn build_audio_from_raw(
         .map(|t| audio::parse_animationsounds(&t))
         .unwrap_or_default();
 
+    let spell_effects = std::fs::read(raw_dir.join("spellsnew.eff"))
+        .map(|b| audio::parse_spell_effect_sounds(&b))
+        .unwrap_or_default();
+
     let mut wanted: std::collections::BTreeSet<String> = soundassets.values().cloned().collect();
     for (_, bank, _) in &zones {
         wanted.extend(audio::bank_wav_names(bank));
@@ -652,13 +657,24 @@ pub fn build_audio_from_raw(
             sounds: std::collections::BTreeMap<u32, &'a str>,
             /// animation code → sound number.
             animations: &'a std::collections::BTreeMap<String, u32>,
+            /// spell-effect record (field 145 of `spells_us.txt`) → `[cast, land]` sound numbers;
+            /// 0 for none, and only numbers present in `sounds`.
+            spell_effects: std::collections::BTreeMap<u32, [u32; 2]>,
         }
         let shipped: std::collections::BTreeMap<u32, &str> = soundassets
             .iter()
             .filter(|(_, n)| oggs.contains_key(*n))
             .map(|(k, n)| (*k, n.as_str()))
             .collect();
-        let table = Common { sounds: shipped, animations: &animsounds };
+        let spell_effects = spell_effects
+            .iter()
+            .filter_map(|(&i, &[cast, land])| {
+                let keep = |n: u32| if shipped.contains_key(&n) { n } else { 0 };
+                let pair = [keep(cast), keep(land)];
+                (pair != [0, 0]).then_some((i, pair))
+            })
+            .collect();
+        let table = Common { sounds: shipped, animations: &animsounds, spell_effects };
         let mut files: Vec<(String, Vec<u8>)> =
             vec![("sound/common/sounds.json".to_string(), serde_json::to_vec_pretty(&table)?)];
         let names: std::collections::BTreeSet<&str> = table.sounds.values().copied().collect();
