@@ -618,6 +618,9 @@ pub fn build_audio_from_raw(
         .map(|t| audio::parse_animationsounds(&t))
         .unwrap_or_default();
 
+    let creatures = std::fs::read_to_string(raw_dir.join("racedata.txt"))
+        .map(|t| audio::parse_racedata(&t))
+        .unwrap_or_default();
     let spell_effects = std::fs::read(raw_dir.join("spellsnew.eff"))
         .map(|b| audio::parse_spell_effect_sounds(&b))
         .unwrap_or_default();
@@ -660,6 +663,9 @@ pub fn build_audio_from_raw(
             /// spell-effect record (field 145 of `spells_us.txt`) → `[cast, land]` sound numbers;
             /// 0 for none, and only numbers present in `sounds`.
             spell_effects: std::collections::BTreeMap<u32, [u32; 2]>,
+            /// race → `[male, female]` sound numbers by slot (see `audio::parse_racedata`); a number
+            /// that did not ship is 0.
+            creatures: std::collections::BTreeMap<u32, [[u32; audio::CREATURE_SLOTS]; 2]>,
         }
         let shipped: std::collections::BTreeMap<u32, &str> = soundassets
             .iter()
@@ -674,7 +680,19 @@ pub fn build_audio_from_raw(
                 (pair != [0, 0]).then_some((i, pair))
             })
             .collect();
-        let table = Common { sounds: shipped, animations: &animsounds, spell_effects };
+        let creatures = creatures
+            .iter()
+            .filter_map(|(&race, sets)| {
+                let mut sets = *sets;
+                for n in sets.iter_mut().flatten() {
+                    if !shipped.contains_key(n) {
+                        *n = 0;
+                    }
+                }
+                sets.iter().flatten().any(|&n| n != 0).then_some((race, sets))
+            })
+            .collect();
+        let table = Common { sounds: shipped, animations: &animsounds, spell_effects, creatures };
         let mut files: Vec<(String, Vec<u8>)> =
             vec![("sound/common/sounds.json".to_string(), serde_json::to_vec_pretty(&table)?)];
         let names: std::collections::BTreeSet<&str> = table.sounds.values().copied().collect();
