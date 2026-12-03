@@ -182,20 +182,7 @@ fn text(table: &[u8], offset: u32, l: &EqgPbrLimits) -> Result<String> {
     ensure!(end <= l.max_name_bytes, "string byte limit exceeded");
     Ok(std::str::from_utf8(&b[..end])?.to_owned())
 }
-enum MaterialProjection {
-    Preview,
-    Inventory,
-}
-
 fn source_budget(s: &BinaryZoneScene, l: &EqgPbrLimits) -> Result<report::BudgetReport> {
-    source_budget_for_projection(s, l, MaterialProjection::Preview)
-}
-
-fn source_budget_for_projection(
-    s: &BinaryZoneScene,
-    l: &EqgPbrLimits,
-    material_projection: MaterialProjection,
-) -> Result<report::BudgetReport> {
     let mut b = report::BudgetReport::default();
     for n in [
         s.meshes.len(),
@@ -224,8 +211,8 @@ fn source_budget_for_projection(
         l.max_total_name_bytes,
         "report/source string",
     )?;
-    // Conservative projection work units reserve generated rows/decision entries
-    // and bounded strings before the owned report/resource-use projections.
+    // Reserve shared mesh, placement, and report projection work before creating
+    // the owned report rows.
     for (count, factor) in [(s.meshes.len(), 3usize), (s.placements.len(), 4), (1, 1)] {
         charge(
             &mut b.report_records,
@@ -272,20 +259,6 @@ fn source_budget_for_projection(
             "report/source string",
         )?;
         for mat in &m.materials {
-            if matches!(material_projection, MaterialProjection::Preview) {
-                charge(
-                    &mut b.report_records,
-                    8,
-                    l.max_report_records,
-                    "material projection record",
-                )?;
-                charge(
-                    &mut b.report_string_bytes,
-                    1024,
-                    l.max_total_name_bytes,
-                    "material projection string",
-                )?;
-            }
             charge(
                 &mut b.source_records,
                 mat.properties.len(),
@@ -452,6 +425,22 @@ pub fn load_eqg_pbr_preview(
     budget.archive_advertised_bytes = archive.advertised_bytes;
     budget.descriptor_bytes = descriptor_bytes.len();
     let used = used_materials(&source)?;
+    charge(
+        &mut budget.report_records,
+        used.len()
+            .checked_mul(8)
+            .context("material projection record overflow")?,
+        l.max_report_records,
+        "material projection record",
+    )?;
+    charge(
+        &mut budget.report_string_bytes,
+        used.len()
+            .checked_mul(1024)
+            .context("material projection string overflow")?,
+        l.max_total_name_bytes,
+        "material projection string",
+    )?;
     let mut material_rows = Vec::new();
     let mut resources: Vec<PreservedResource> = Vec::new();
     let mut resource_index = BTreeMap::new();

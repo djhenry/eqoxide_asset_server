@@ -143,10 +143,13 @@ or a GLB requires a future identity normalization/reimport contract.
 
 Report record and string counters are conservative projection work units, including
 generated decisions (including optional-normal absence), lighting/geometry
-rows, and duplicated resource-use projections. V1's mandatory `source_lighting`
-object adds one `max_report_records` unit and 32 `max_total_name_bytes` bytes for
-its handling string. Both charges occur once, after the ordinary source/report
-projection preflight. The separate `max_report_json_bytes` cap still bounds the
+rows, and duplicated resource-use projections. The preview reserves generated
+material decision space only for materials referenced by included geometry. All
+material and property rows, including unused rows, still count toward the raw
+source and report budgets. V1's mandatory `source_lighting` object adds one
+`max_report_records` unit and 32 `max_total_name_bytes` bytes for its handling
+string. Both charges occur once, after the ordinary source/report projection
+preflight. The separate `max_report_json_bytes` cap still bounds the
 complete formatted report, including the metadata object's JSON syntax and keys.
 The JSON report owns bounded raw-word projections, resource hashes/uses,
 v2 inline lighting record hashes/counts or the fixed v1 lighting status,
