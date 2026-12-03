@@ -1,8 +1,8 @@
-//! Bounded RGB32 DDS support and static A4R4G4B4 decoding / BC1 alpha recovery.
-use anyhow::{ensure, Result};
+//! Bounded RGB32 DDS and static RGB24, A4R4G4B4, and BC1 alpha support.
+use anyhow::{ensure, Context, Result};
 use image::RgbaImage;
 
-/// Static decoding adds only the exact A4R4G4B4 source format to RGB32 support.
+/// Decode the supported legacy RGB layouts for the static profile.
 pub(super) fn decode_static_with_limits(
     data: &[u8],
     limits: &image::Limits,
@@ -13,7 +13,10 @@ pub(super) fn decode_static_with_limits(
     ensure!(data.len() >= 128, "truncated DDS header");
     let word = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
     ensure!(word(4) == 124 && word(76) == 32, "invalid DDS header size");
-    // RGBBitCount is unused by FourCC formats, even if its stored value is 16.
+    // FourCC formats do not use RGBBitCount.
+    if word(88) == 24 && word(80) & 4 == 0 {
+        return decode_static_bgr24(&data[128..], word, limits).map(Some);
+    }
     if word(88) != 16 || word(80) & 4 != 0 || word(84) != 0 {
         return decode_with_limits(data, Some(limits));
     }
@@ -96,6 +99,52 @@ pub(super) fn decode_static_with_limits(
         RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| anyhow::anyhow!("invalid DDS image dimensions"))?,
     ))
+}
+
+fn decode_static_bgr24(
+    body: &[u8],
+    word: impl Fn(usize) -> u32,
+    limits: &image::Limits,
+) -> Result<RgbaImage> {
+    ensure!(
+        word(80) == 0x40
+            && word(84) == 0
+            && [word(92), word(96), word(100), word(104)] == [0xff0000, 0xff00, 0xff, 0],
+        "unsupported RGB24 DDS pixel metadata"
+    );
+    ensure!(
+        word(8) == 0x81007
+            && word(24) == 0
+            && word(28) == 0
+            && word(108) == 0x1000
+            && [word(112), word(116), word(120)] == [0, 0, 0],
+        "unsupported RGB24 DDS layout; expected one tightly packed 2D level with LINEARSIZE"
+    );
+    let (width, height) = (word(16), word(12));
+    super::texture::check_dimensions(width, height, 4, Some(limits))?;
+    let pixel_count = usize::try_from(width)?
+        .checked_mul(usize::try_from(height)?)
+        .context("RGB24 DDS dimensions overflow")?;
+    let source_size = pixel_count
+        .checked_mul(3)
+        .context("RGB24 DDS payload size overflow")?;
+    ensure!(
+        usize::try_from(word(20))? == source_size,
+        "RGB24 DDS linear size does not match the dimensions"
+    );
+    ensure!(
+        body.len() == source_size,
+        "RGB24 DDS payload length does not match the declared linear size"
+    );
+    let output_size = pixel_count
+        .checked_mul(4)
+        .context("RGB24 DDS output size overflow")?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(output_size)?;
+    for &[blue, green, red] in body.as_chunks::<3>().0 {
+        pixels.extend_from_slice(&[red, green, blue, 255]);
+    }
+    RgbaImage::from_raw(width, height, pixels).context("invalid RGB24 DDS image dimensions")
 }
 
 /// Decode legacy RGB32 DDS data; leave other encodings to the general decoder.

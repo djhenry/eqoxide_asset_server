@@ -16,6 +16,12 @@ Common decoding checks encoded size, dimensions and decoded payload before exces
 
 Static source decoding additionally supports exactly the legacy 2D A4R4G4B4 DDS form: pixel flags `0x41`, FourCC zero, 16 bits and R/G/B/A masks `0x0f00/0x00f0/0x000f/0xf000`. Little-endian words expand each channel by `nibble * 17` into RGBA8 PNG, preserving alpha and source row order without color or normal transforms. The complete declared mip payload must match exactly before pixel allocation; zero mip count means one level, and a positive count cannot exceed the geometric chain. Both `DDSD_WIDTH` and `DDSD_HEIGHT` header flags are required for this packed format. The advisory caps, pixel-format and mip-count header flags may be absent when reading; they do not suppress the declared mip count. One-level DDS honors an explicit row pitch; multiple levels require tight rows at every level, and padded mip chains, truncated levels and trailing bytes fail. Only the base level becomes PNG; callers retain original source bytes. Cube/volume resources and depth declarations remain unsupported. Other 16-bit layouts and the legacy texture wrapper gain no support. See Microsoft's [DDS header](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header), [pixel format](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-pixelformat) and [D3DFORMAT ordering](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dformat) specifications. These mip checks apply specifically to this packed format.
 
+Static source decoding also accepts the tightly packed, single-level RGB24 DDS
+form with BGR byte order and no alpha mask. It requires texture-only caps, zero
+depth and mip count, and a `LINEARSIZE` field that exactly matches the complete
+pixel payload. The RGBA8 PNG preserves source row order and uses alpha 255.
+The existing static byte and dimension limits apply.
+
 This preparation seam does not interpret source shader names, build zone geometry or placements, or enable package publication. Source adapters still need to resolve those facts and unsupported features explicitly.
 
 The [EQG geometry bridge](eqg-static-geometry.md) consumes raw assembled geometry with explicit caller-resolved material, color and UV-use bindings. It produces this same `StaticScene` interface and reports omitted source roles. Shader interpretation, component conversion and package activation remain separate gates.
