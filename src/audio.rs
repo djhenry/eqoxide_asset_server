@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use serde::Serialize;
 
 /// A parsed `_sndbnk.eff` sound bank: two ordered name lists the emitter records
@@ -304,16 +305,25 @@ impl AudioSources {
 
     /// Read the wav bytes for a base name (loose first, then the containing `snd*.pfs`).
     pub fn read_wav(&self, base: &str) -> Option<Vec<u8>> {
+        self.try_read_wav(base).ok().flatten()
+    }
+
+    /// `None` means the source was absent from the index. Indexed sources must read successfully.
+    pub(crate) fn try_read_wav(&self, base: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let k = base.to_lowercase();
         if let Some(p) = self.loose.get(&k) {
-            return std::fs::read(p).ok();
+            return std::fs::read(p)
+                .map(Some)
+                .with_context(|| format!("read {}", p.display()));
         }
         if let Some((arch, entry)) = self.archived.get(&k) {
-            let f = std::fs::File::open(arch).ok()?;
-            let mut pfs = libeq_pfs::PfsReader::open(f).ok()?;
-            return pfs.get(entry).ok().flatten();
+            let read = || -> anyhow::Result<Vec<u8>> {
+                let mut pfs = libeq_pfs::PfsReader::open(std::fs::File::open(arch)?)?;
+                pfs.get(entry)?.context("indexed sound member disappeared")
+            };
+            return read().map(Some).with_context(|| format!("read {entry:?} from {}", arch.display()));
         }
-        None
+        Ok(None)
     }
 
     /// The raw client dir this index was built over (for locating `<zone>.mp3`, etc.).
@@ -322,9 +332,8 @@ impl AudioSources {
     }
 }
 
-/// Parse `soundassets.txt` (`number^name.wav`, one per line) into number → base name
-/// (lowercased, extension stripped). `Unknown` placeholders and blank/garbled lines are
-/// skipped. This is the table spell/combat records index into by sound number.
+/// Parse `soundassets.txt` (`number^name.wav` or a bare name) into number → WAV base name.
+/// Skip `Unknown`, malformed lines, and explicit MP3 or Ogg names.
 pub fn parse_soundassets(text: &str) -> std::collections::BTreeMap<u32, String> {
     let mut out = std::collections::BTreeMap::new();
     for line in text.lines() {
@@ -334,7 +343,15 @@ pub fn parse_soundassets(text: &str) -> std::collections::BTreeMap<u32, String> 
         if name.is_empty() || name.eq_ignore_ascii_case("unknown") {
             continue;
         }
-        out.insert(num, base_name(name));
+        if name.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("mp3") || ext.eq_ignore_ascii_case("ogg")
+        }) {
+            continue;
+        }
+        let base = base_name(name);
+        if !base.is_empty() {
+            out.insert(num, base);
+        }
     }
     out
 }
@@ -403,11 +420,11 @@ pub fn parse_spell_effect_sounds(bytes: &[u8]) -> std::collections::BTreeMap<u32
         .collect()
 }
 
-/// Lowercased file name without its extension (`WaterIn.WAV` → `waterin`).
+/// Lowercased WAV base name (`WaterIn.WAV` → `waterin`).
 pub fn base_name(name: &str) -> String {
     let lower = name.to_lowercase();
     match lower.rsplit_once('.') {
-        Some((stem, ext)) if matches!(ext, "wav" | "mp3" | "ogg") => stem.to_string(),
+        Some((stem, "wav")) => stem.to_string(),
         _ => lower,
     }
 }

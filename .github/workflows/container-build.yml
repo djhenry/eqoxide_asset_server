@@ -1,0 +1,21 @@
+name: container-build
+
+on:
+  pull_request:
+    paths:
+      - Containerfile
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/container-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  bookworm-builder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the server in the Bookworm builder stage
+        run: docker build --target build --file Containerfile .

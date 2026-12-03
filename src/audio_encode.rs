@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::num::{NonZeroU32, NonZeroU8};
 
-use anyhow::{anyhow, bail, Context};
+use anyhow::{anyhow, bail, ensure, Context};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymError;
@@ -29,6 +29,7 @@ pub struct Pcm {
 
 /// Decode a `.wav` or `.mp3` (hinted by `ext`, lowercase, no dot) into planar f32 PCM.
 pub fn decode(bytes: Vec<u8>, ext: &str) -> anyhow::Result<Pcm> {
+    let is_wave = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE");
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
@@ -38,6 +39,7 @@ pub fn decode(bytes: Vec<u8>, ext: &str) -> anyhow::Result<Pcm> {
     let mut format = probed.format;
     let track = format.default_track().ok_or_else(|| anyhow!("no audio track"))?;
     let track_id = track.id;
+    let declared_frames = track.codec_params.n_frames;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .context("codec")?;
@@ -48,17 +50,12 @@ pub fn decode(bytes: Vec<u8>, ext: &str) -> anyhow::Result<Pcm> {
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(SymError::ResetRequired) => break,
             Err(e) => return Err(e).context("read packet"),
         };
         if packet.track_id() != track_id {
             continue;
         }
-        let decoded = match decoder.decode(&packet) {
-            Ok(d) => d,
-            Err(SymError::DecodeError(_)) => continue, // skip a corrupt frame, keep the rest
-            Err(e) => return Err(e).context("decode"),
-        };
+        let decoded = decoder.decode(&packet).context("decode audio packet")?;
         let spec = *decoded.spec();
         sample_rate = spec.rate;
         let n = spec.channels.count();
@@ -77,6 +74,17 @@ pub fn decode(bytes: Vec<u8>, ext: &str) -> anyhow::Result<Pcm> {
     }
     if channels.is_empty() || channels[0].is_empty() || sample_rate == 0 {
         bail!("no decodable audio");
+    }
+    // The RIFF reader reports normal EOF and a short read with the same error.
+    // WAV data declares a frame count. MP3 duration may be estimated instead.
+    if is_wave {
+        if let Some(expected) = declared_frames {
+            ensure!(
+                channels[0].len() as u64 >= expected,
+                "truncated WAV: decoded {} of {expected} declared frame(s)",
+                channels[0].len(),
+            );
+        }
     }
     Ok(Pcm { sample_rate, channels })
 }
@@ -161,6 +169,16 @@ mod tests {
         let a = transcode_to_ogg(wav(11025, 1, 8000), "wav").unwrap();
         let b = transcode_to_ogg(wav(11025, 1, 8000), "wav").unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn wav_declaring_more_audio_than_the_stream_contains_refuses() {
+        let mut source = wav(22050, 1, 10_000);
+        source.truncate(44 + 6_000 * 2);
+        let Err(error) = transcode_to_ogg(source, "wav") else {
+            panic!("a shortened WAV must not be encoded");
+        };
+        assert!(format!("{error:#}").contains("truncated WAV"));
     }
 
     #[test]

@@ -10,6 +10,21 @@ eq_client_lite client over HTTP, authenticated against EQEmu's MariaDB.
     cargo run --release -- build --raw ~/eq_assets/EQ_Files --out ./data
     head -c 32 /dev/urandom > ./data/secret   # token signing secret
 
+### Updating the audio store
+
+Rebuild all `sound/*` and `music/*` sets from the same asset-server build and
+source tree. Several sets share `sound/ogg/` paths, and different encoder builds
+can write different bytes to the same path. These sets require reader version 1
+with `legacy-assets-v1` and `audio-ogg-v1`.
+
+Stage a complete store and switch clients to it after validation. WAV references
+with no indexed source are counted by unique name. A read failure from an indexed
+source or a transcode failure aborts the audio build before it publishes any audio
+manifests. The build summary lists XMI-only music sets because no Ogg track is
+generated for them. When reusing a store, remove the stale `latest` pointers for
+the listed sets during rollout after checking the list. The builder leaves
+existing sets in place.
+
 ## Run the server (standalone)
     EQEMU_DB_URL=mysql://peq:peqpass@127.0.0.1:3306/peq \
       cargo run --release -- serve --data ./data --addr 0.0.0.0:8088 --secret-file ./data/secret
