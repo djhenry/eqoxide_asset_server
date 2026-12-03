@@ -352,6 +352,34 @@ pub fn parse_animationsounds(text: &str) -> std::collections::BTreeMap<String, u
     out
 }
 
+/// Sound slots per sex in a `racedata.txt` row that this reads: idle, jump, hit, gasp, die, attack...
+pub const CREATURE_SLOTS: usize = 18;
+
+/// Parse the creature sounds out of `racedata.txt`: `^`-separated rows of a race id, then
+/// [`CREATURE_SLOTS`] sound numbers for males and as many for females (further fields are not
+/// sounds). Each is a `soundassets.txt` number, 0 for none. Returns race → `[male, female]`, leaving
+/// out races with no sound at all and rows too short to hold both sets.
+pub fn parse_racedata(text: &str) -> std::collections::BTreeMap<u32, [[u32; CREATURE_SLOTS]; 2]> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.trim().split('^').collect();
+        if f.len() < 1 + 2 * CREATURE_SLOTS {
+            continue;
+        }
+        let Ok(race) = f[0].trim().parse::<u32>() else { continue };
+        let mut sets = [[0u32; CREATURE_SLOTS]; 2];
+        for (sex, set) in sets.iter_mut().enumerate() {
+            for (slot, n) in set.iter_mut().enumerate() {
+                *n = f[1 + sex * CREATURE_SLOTS + slot].trim().parse().unwrap_or(0);
+            }
+        }
+        if sets.iter().flatten().any(|&n| n != 0) {
+            out.insert(race, sets);
+        }
+    }
+    out
+}
+
 /// Size of one `spellsnew.eff` record.
 const SPELL_EFFECT_RECORD: usize = 268;
 /// Words per stage of a record: a sound number, then four emitter slots (4 words each).
@@ -387,6 +415,18 @@ pub fn base_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn racedata_gives_male_and_female_slots() {
+        let mut m: Vec<String> = vec!["0".into(); 1 + 2 * CREATURE_SLOTS + 3];
+        m[0] = "40".into();
+        m[1 + 4] = "271".into(); // male slot 4
+        m[1 + CREATURE_SLOTS + 10] = "270".into(); // female slot 10
+        let t = parse_racedata(&format!("{}\n41^0^0\n7^{}\nbad", m.join("^"), vec!["0"; 2 * CREATURE_SLOTS].join("^")));
+        assert_eq!(t.len(), 1, "short, silent and garbled rows are dropped");
+        assert_eq!(t[&40][0][4], 271);
+        assert_eq!(t[&40][1][10], 270);
+    }
 
     #[test]
     fn spell_effect_sounds_come_from_the_first_and_third_stage() {
