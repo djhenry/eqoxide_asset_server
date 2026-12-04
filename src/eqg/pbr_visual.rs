@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     source_material::{
-        decode_static_texture, has_cube_marker, validate_static_bc1_cube, CubeValidationLimits,
+        decode_static_texture, has_cube_marker, validate_environment_cube, CubeValidationLimits,
         TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
     },
     static_scene::{StaticMaterialPolicy, StaticScene},
@@ -608,7 +608,7 @@ pub fn load_eqg_pbr_preview(
                     .context("decoded pixel work already exceeds limit")?,
                 ..Default::default()
             };
-            let cube = validate_static_bc1_cube(&r.bytes, &limits).with_context(|| {
+            let cube = validate_environment_cube(&r.bytes, &limits).with_context(|| {
                 format!("validate required environment cube {:?}", r.exact_name)
             })?;
             charge(
