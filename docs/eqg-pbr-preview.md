@@ -34,6 +34,7 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
+`Chroma_MPLBasicAT.fx`,
 `Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
 
@@ -46,12 +47,20 @@ refuse. Unknown unused material semantics remain retained and uninterpreted.
 Structural source validity is required globally.
 
 Ordinary materials use white RGBA factors, metallic 0, roughness 1, OPAQUE, and
-single sided rendering. The two Chroma families use MASK at 192/255 with static
-tint alpha 1. Water uses preserved diffuse alpha multiplied once by a material
-alpha factor of 0.55, metallic 0, roughness 0.2, BLEND, and double sided rendering.
+single sided rendering. `Chroma_MaxC1.fx` and `Chroma_MaxCB1.fx` use MASK at
+192/255 with static tint alpha 1. Water uses preserved diffuse alpha multiplied
+once by a material alpha factor of 0.55, metallic 0, roughness 0.2, BLEND, and
+double sided rendering.
 These editable water scalars are authored appearance defaults, not physical
 measurements or a claim of 55 percent effective pixel opacity. Water motion,
 Fresnel, refraction, and environment arithmetic are omitted.
+
+`Chroma_MPLBasicAT.fx` requires exactly one kind-2 `e_TextureDiffuse0`
+property and version-3 mesh vertices with packed colors. Its single-sided
+static MASK uses 96/255 with unity tint and diffuse RGBA on UV0. Only its
+primitives emit `COLOR_0` with white RGB and normalized source mesh alpha.
+The cutoff expresses the doubled-alpha test with static tint alpha 1. Packed
+RGB, secondary UVs and descriptor prelighting remain unapplied.
 
 The two additional opaque spellings use the existing opaque scalar PBR defaults,
 with source interpretation verified against the native RoF2 client. The CB1
@@ -86,8 +95,8 @@ and source references.
 Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
 row orientation, and UV0 are preserved. The resolver retains packed vertex
 RGB/alpha, secondary UVs, source parameters, raw auxiliary image bytes, and parsed
-light and region records as unapplied inputs. The GLB uses shared runtime
-illumination without native prelighting or `COLOR_0`.
+light and region records. The GLB uses shared runtime illumination. Only the
+`Chroma_MPLBasicAT.fx` cutouts apply packed mesh alpha through `COLOR_0`.
 
 For v2, `lighting` reports the retained inline records and `source_lighting` is
 omitted. Terrain and included placements require nonempty inline word arrays

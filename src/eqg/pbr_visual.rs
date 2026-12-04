@@ -682,6 +682,7 @@ pub fn load_eqg_pbr_preview(
         });
     }
     let mut policy = StaticMaterialPolicy::default();
+    let mut applies_mesh_vertex_alpha = false;
     for row in material_rows.iter_mut().filter(|m| m.used) {
         let diffuse = row
             .properties
@@ -710,15 +711,18 @@ pub fn load_eqg_pbr_preview(
         row.base_color_factor = Some(mat.base_color);
         row.double_sided = Some(mat.double_sided);
         row.surface = Some(surface);
-        let vertex_omission = if source.version == 1 {
-            "omitted: packed vertex RGB/alpha and UV1"
-        } else {
-            "omitted: packed vertex RGB/alpha, source prelighting and UV1"
+        let mesh_vertex_alpha = row.shader == materials::CHROMA_MPL_BASIC_AT;
+        applies_mesh_vertex_alpha |= mesh_vertex_alpha;
+        let vertex_decision = match (mesh_vertex_alpha, source.version) {
+            (true, 1) => "direct: v3 packed mesh alpha in white COLOR_0; packed RGB and UV1 omitted",
+            (true, _) => "direct: v3 packed mesh alpha in white COLOR_0; packed RGB, source prelighting and UV1 omitted",
+            (false, 1) => "omitted: packed vertex RGB/alpha and UV1",
+            (false, _) => "omitted: packed vertex RGB/alpha, source prelighting and UV1",
         };
         row.decisions = vec![
             "direct: preserved diffuse RGBA and UV0".into(),
             "default: editable scalar nonmetal PBR".into(),
-            vertex_omission.into(),
+            vertex_decision.into(),
             "omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into(),
         ];
         if row.normal_source_absence.is_some() {
@@ -735,7 +739,11 @@ pub fn load_eqg_pbr_preview(
             (row.source_mesh_index, row.source_material_ordinal),
             MaterialBinding {
                 material_index: i,
-                colors: ResolvedColors::Unused,
+                colors: if mesh_vertex_alpha {
+                    ResolvedColors::MeshVertexAlpha
+                } else {
+                    ResolvedColors::Unused
+                },
                 secondary_uv: SecondaryUvUse::Unused,
             },
         );
@@ -772,10 +780,11 @@ pub fn load_eqg_pbr_preview(
     if let Some(s) = &mut loose {
         s.verify()?;
     }
-    let lighting_limitation = if source.version == 1 {
-        "Raw packed colors, secondary UVs and source parameters are preserved and unapplied. External prelighting is uninspected and unapplied."
-    } else {
-        "Raw packed colors, secondary UVs, source parameters and prelighting are preserved and unapplied; count equality does not certify a native lighting consumer."
+    let lighting_limitation = match (applies_mesh_vertex_alpha, source.version) {
+        (true, 1) => "Selected cutouts apply mesh alpha only. Packed RGB, secondary UVs and source parameters remain unapplied. External prelighting is uninspected and unapplied.",
+        (true, _) => "Selected cutouts apply mesh alpha only. Packed RGB, secondary UVs, source parameters and prelighting remain unapplied; count equality does not certify a native lighting consumer.",
+        (false, 1) => "Raw packed colors, secondary UVs and source parameters are preserved and unapplied. External prelighting is uninspected and unapplied.",
+        (false, _) => "Raw packed colors, secondary UVs, source parameters and prelighting are preserved and unapplied; count equality does not certify a native lighting consumer.",
     };
     let mut report = EqgPbrReport {
         schema: "eqg-static-pbr-preview-v1",
