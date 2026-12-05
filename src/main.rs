@@ -212,8 +212,14 @@ async fn main() -> anyhow::Result<()> {
                 println!("built 'gamedata' set {} ({} files)", gd.digest, gd.files.len());
                 let ge = eqoxide_asset_server::build::build_gameequip_from_raw(&cas, &store, &raw_dir)?;
                 println!("built 'gameequip' set {} ({} files)", ge.digest, ge.files.len());
-                let (snd, mus) = eqoxide_asset_server::build::build_audio_from_raw(&cas, &store, &raw_dir)?;
-                println!("built {snd} 'sound/<zone>' + {mus} 'music/<name>' audio set(s)");
+                let au = eqoxide_asset_server::build::build_audio_from_raw(&cas, &store, &raw_dir, &pool)?;
+                println!(
+                    "built {} Ogg Vorbis 'sound/<zone>' set(s) and {} 'music/<name>' set(s). Published {} 'sound/common' file(s). {} unique WAV source(s) missing, {} .xmi file(s) skipped",
+                    au.sound_sets, au.music_sets, au.common_files, au.missing_wavs, au.xmi_skipped,
+                );
+                if !au.xmi_only_music_sets.is_empty() {
+                    println!("XMI-only music sets omitted: {}", au.xmi_only_music_sets.join(", "));
+                }
             } else {
                 let set = set.expect("--set required without --raw");
                 let from = from.expect("--from required without --raw");

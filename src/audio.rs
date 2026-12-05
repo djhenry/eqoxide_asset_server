@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use serde::Serialize;
 
 /// A parsed `_sndbnk.eff` sound bank: two ordered name lists the emitter records
@@ -304,16 +305,25 @@ impl AudioSources {
 
     /// Read the wav bytes for a base name (loose first, then the containing `snd*.pfs`).
     pub fn read_wav(&self, base: &str) -> Option<Vec<u8>> {
+        self.try_read_wav(base).ok().flatten()
+    }
+
+    /// `None` means the source was absent from the index. Indexed sources must read successfully.
+    pub(crate) fn try_read_wav(&self, base: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let k = base.to_lowercase();
         if let Some(p) = self.loose.get(&k) {
-            return std::fs::read(p).ok();
+            return std::fs::read(p)
+                .map(Some)
+                .with_context(|| format!("read {}", p.display()));
         }
         if let Some((arch, entry)) = self.archived.get(&k) {
-            let f = std::fs::File::open(arch).ok()?;
-            let mut pfs = libeq_pfs::PfsReader::open(f).ok()?;
-            return pfs.get(entry).ok().flatten();
+            let read = || -> anyhow::Result<Vec<u8>> {
+                let mut pfs = libeq_pfs::PfsReader::open(std::fs::File::open(arch)?)?;
+                pfs.get(entry)?.context("indexed sound member disappeared")
+            };
+            return read().map(Some).with_context(|| format!("read {entry:?} from {}", arch.display()));
         }
-        None
+        Ok(None)
     }
 
     /// The raw client dir this index was built over (for locating `<zone>.mp3`, etc.).
@@ -322,9 +332,163 @@ impl AudioSources {
     }
 }
 
+/// Parse `soundassets.txt` (`number^name.wav` or a bare name) into number → WAV base name.
+/// Skip `Unknown`, malformed lines, and explicit MP3 or Ogg names.
+pub fn parse_soundassets(text: &str) -> std::collections::BTreeMap<u32, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((num, name)) = line.trim().split_once('^') else { continue };
+        let Ok(num) = num.trim().parse::<u32>() else { continue };
+        let name = name.trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("unknown") {
+            continue;
+        }
+        if name.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("mp3") || ext.eq_ignore_ascii_case("ogg")
+        }) {
+            continue;
+        }
+        let base = base_name(name);
+        if !base.is_empty() {
+            out.insert(num, base);
+        }
+    }
+    out
+}
+
+/// Parse `animationsounds.txt` (`ANIM_CODE^soundnumber`) into animation code → sound number.
+pub fn parse_animationsounds(text: &str) -> std::collections::BTreeMap<String, u32> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((code, num)) = line.trim().split_once('^') else { continue };
+        let Ok(num) = num.trim().parse::<u32>() else { continue };
+        if !code.trim().is_empty() {
+            out.insert(code.trim().to_string(), num);
+        }
+    }
+    out
+}
+
+/// Sound slots per sex in a creature's row.
+pub const CREATURE_SLOTS: usize = 44;
+/// The first block of slots, which every row has; the rest follow in a second block.
+const BASE_SLOTS: usize = 18;
+const EXTRA_SLOTS: usize = CREATURE_SLOTS - BASE_SLOTS;
+
+/// Column of a sex's (0 male, 1 female) sound `slot` in `racedata.txt`. Column 0 is the race id;
+/// then the first [`BASE_SLOTS`] slots for each sex, then the remaining slots for each sex.
+fn creature_column(sex: usize, slot: usize) -> usize {
+    if slot < BASE_SLOTS {
+        1 + sex * BASE_SLOTS + slot
+    } else {
+        1 + 2 * BASE_SLOTS + sex * EXTRA_SLOTS + (slot - BASE_SLOTS)
+    }
+}
+
+/// Parse the creature sounds out of `racedata.txt`: `^`-separated rows of a race id and
+/// [`CREATURE_SLOTS`] sound numbers per sex (further fields are not sounds). Each is a
+/// `soundassets.txt` number, 0 for none; a missing later column is 0. Returns race →
+/// `[male, female]`, leaving out races with no sound at all and rows too short for the first block.
+pub fn parse_racedata(text: &str) -> std::collections::BTreeMap<u32, [Vec<u32>; 2]> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.trim().split('^').collect();
+        if f.len() < 1 + 2 * BASE_SLOTS {
+            continue;
+        }
+        let Ok(race) = f[0].trim().parse::<u32>() else { continue };
+        let sets = [0, 1].map(|sex| {
+            (0..CREATURE_SLOTS)
+                .map(|slot| f.get(creature_column(sex, slot)).and_then(|c| c.trim().parse().ok()).unwrap_or(0))
+                .collect::<Vec<u32>>()
+        });
+        if sets.iter().flatten().any(|&n| n != 0) {
+            out.insert(race, sets);
+        }
+    }
+    out
+}
+
+/// Size of one `spellsnew.eff` record.
+const SPELL_EFFECT_RECORD: usize = 268;
+/// Words per stage of a record: a sound number, then four emitter slots (4 words each).
+const SPELL_EFFECT_STAGE_WORDS: usize = 17;
+
+/// Parse the sound numbers out of `spellsnew.eff`, the client's spell-effect file: fixed 268-byte
+/// records (a 64-byte name, then stages). The first word of stage 0 is the sound heard while the
+/// spell is cast and the first word of stage 2 the sound heard where it lands; each is a
+/// `soundassets.txt` number, 0 for none. Returns record index → `[cast, land]`, leaving out records
+/// with neither. A spell names its record by the index in field 145 of `spells_us.txt`.
+pub fn parse_spell_effect_sounds(bytes: &[u8]) -> std::collections::BTreeMap<u32, [u32; 2]> {
+    let word = |rec: &[u8], at: usize| u32::from_le_bytes([rec[at], rec[at + 1], rec[at + 2], rec[at + 3]]);
+    let stage = |index: usize| 64 + index * SPELL_EFFECT_STAGE_WORDS * 4;
+    bytes
+        .chunks_exact(SPELL_EFFECT_RECORD)
+        .enumerate()
+        .filter_map(|(i, rec)| {
+            let sounds = [word(rec, stage(0)), word(rec, stage(2))];
+            (sounds != [0, 0]).then_some((i as u32, sounds))
+        })
+        .collect()
+}
+
+/// Lowercased WAV base name (`WaterIn.WAV` → `waterin`).
+pub fn base_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    match lower.rsplit_once('.') {
+        Some((stem, "wav")) => stem.to_string(),
+        _ => lower,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn racedata_gives_male_and_female_slots() {
+        let mut m: Vec<String> = vec!["0".into(); 92];
+        m[0] = "40".into();
+        m[5] = "271".into(); // male slot 4
+        m[29] = "270".into(); // female slot 10
+        m[37] = "1882".into(); // male slot 18
+        m[88] = "1900".into(); // female slot 43
+        let silent = vec!["0"; 36].join("^");
+        let t = parse_racedata(&format!("{}\n41^0^0\n7^{silent}\n8^5{}\nbad", m.join("^"), "^0".repeat(35)));
+        assert_eq!(t.keys().copied().collect::<Vec<_>>(), [8, 40], "short, silent and garbled rows are dropped");
+        let male = &t[&40][0];
+        assert_eq!((male.len(), male[4], male[18]), (CREATURE_SLOTS, 271, 1882));
+        assert_eq!((t[&40][1][10], t[&40][1][43]), (270, 1900));
+        assert_eq!((t[&8][0][0], t[&8][0][18]), (5, 0), "a row may stop after the first block");
+    }
+
+    #[test]
+    fn spell_effect_sounds_come_from_the_first_and_third_stage() {
+        let mut bytes = vec![0u8; SPELL_EFFECT_RECORD * 4 + 30]; // a short tail is ignored
+        let put = |bytes: &mut Vec<u8>, rec: usize, stage: usize, n: u32| {
+            let at = rec * SPELL_EFFECT_RECORD + 64 + stage * SPELL_EFFECT_STAGE_WORDS * 4;
+            bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        };
+        put(&mut bytes, 1, 0, 108);
+        put(&mut bytes, 1, 2, 109);
+        put(&mut bytes, 2, 0, 104); // cast only
+        put(&mut bytes, 3, 1, 999); // the middle stage is not a sound we use
+        let t = parse_spell_effect_sounds(&bytes);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[&1], [108, 109]);
+        assert_eq!(t[&2], [104, 0]);
+    }
+
+    #[test]
+    fn soundassets_and_animationsounds_parse() {
+        let t = parse_soundassets("1^Unknown\n100^WaterIn.WAV\n1000^val_atk.wav\nbad line\n7^\n");
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[&100], "waterin");
+        assert_eq!(t[&1000], "val_atk");
+        let a = parse_animationsounds("SLPR_BA_1_CHM^1301\nIDLE^x\n");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a["SLPR_BA_1_CHM"], 1301);
+    }
 
     #[test]
     fn parse_sndbnk_splits_emit_and_loop() {

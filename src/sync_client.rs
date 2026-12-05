@@ -33,7 +33,10 @@ impl SyncClient {
             .http
             .get(format!("{}/manifest/{set}", self.base))
             .header(crate::compatibility::READERS_HEADER, crate::compatibility::READERS)
-            .header(crate::compatibility::CAPABILITIES_HEADER, crate::compatibility::CAPABILITIES)
+            .header(
+                crate::compatibility::CAPABILITIES_HEADER,
+                format!("{},{}", crate::compatibility::CAPABILITIES, crate::compatibility::AUDIO_OGG_CAPABILITY),
+            )
             .bearer_auth(&self.token)
             .send().await?;
         if response.status() == reqwest::StatusCode::CONFLICT {
