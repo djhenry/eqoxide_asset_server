@@ -298,3 +298,217 @@ fn cube_report_and_remaining_work_limits_are_charged_once() {
     below!(max_normalized_png_bytes);
     below!(max_preserved_resource_bytes);
 }
+
+// Synthetic only: independently pack BGRA, hash intended RGBA in face-major order.
+fn rgb32_cube() -> (Vec<u8>, String) {
+    let mut b = vec![0; 128];
+    b[..4].copy_from_slice(b"DDS ");
+    for (offset, value) in [
+        (4, 124u32),
+        (8, 0x81007),
+        (12, 2),
+        (16, 2),
+        (20, 16),
+        (76, 32),
+        (80, 0x41),
+        (88, 32),
+        (92, 0xff0000),
+        (96, 0xff00),
+        (100, 0xff),
+        (104, 0xff000000),
+        (108, 0x1000),
+        (112, 0xfe00),
+    ] {
+        b[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut oracle = blake3::Hasher::new();
+    oracle.update(b"eqoxide-dds-rgb32-cube-validation-rgba8-v1\0");
+    for face in 0..6u8 {
+        oracle.update(&[face]);
+        for value in [0u32, 2, 2] {
+            oracle.update(&value.to_le_bytes());
+        }
+        for texel in 0..4u8 {
+            let rgba = [
+                11 + face * 7 + texel,
+                80 + texel * 3,
+                150 + face,
+                [0, 1, 127, 255][texel as usize],
+            ];
+            b.extend_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
+            oracle.update(&rgba);
+        }
+    }
+    (b, oracle.finalize().to_hex().to_string())
+}
+
+#[test]
+fn rgb32_cube_resolver_preserves_aliases_and_exact_rgba_digest() {
+    let (bytes, expected) = rgb32_cube();
+    let (shader, props) = FAMILIES[5];
+    let f = with_dds(shader, props, None, bytes.clone());
+    let preview = f.load().unwrap();
+    let row = &preview.report.resources[1];
+    assert_eq!(preview.preserved_resources[1].bytes, bytes);
+    assert_eq!(row.uses.len(), 2);
+    assert_eq!(row.output_texture_index, None);
+    assert_eq!(row.normalized_png_bytes, 0);
+    let value = serde_json::to_value(row).unwrap();
+    assert_eq!(value["environment_cube"]["state"], "preserved-unapplied");
+    assert_eq!(value["environment_cube"]["face_count"], 6);
+    assert_eq!(value["environment_cube"]["mip_levels"], 1);
+    assert_eq!(value["environment_cube"]["validated_subresources"], 6);
+    assert_eq!(value["environment_cube"]["validation_work_bytes"], 192);
+    assert_eq!(
+        value["environment_cube"]["validation_rgba8_blake3"],
+        expected
+    );
+    assert_eq!(preview.report.budget.decoded_pixel_bytes, 32 + 192);
+    for maximum in [224, 223] {
+        let limits = EqgPbrLimits {
+            max_decoded_pixel_bytes: maximum,
+            ..Default::default()
+        };
+        assert_eq!(
+            load_eqg_pbr_preview(&f.archive, DescriptorSource::Loose(&f.descriptor), &limits)
+                .is_ok(),
+            maximum == 224
+        );
+    }
+    assert!(crate::source_material::validate_static_bc1_cube(
+        &bytes,
+        &crate::source_material::CubeValidationLimits::default()
+    )
+    .is_err());
+    assert!(decode_static_texture("cube", &bytes, TextureDecodePolicy::PreserveRgba).is_err());
+    let mut explicit_one = bytes;
+    explicit_one[28..32].copy_from_slice(&1u32.to_le_bytes());
+    assert!(with_dds(shader, props, None, explicit_one).load().is_ok());
+}
+
+#[test]
+fn rgb32_cube_rejects_unobserved_layouts_and_incomplete_payload() {
+    let (bytes, _) = rgb32_cube();
+    let (shader, props) = FAMILIES[5];
+    for (offset, value) in [
+        (4, 123u32),
+        (8, 0x8100f),
+        (8, 0x1007),
+        (12, 0),
+        (12, 3),
+        (16, 8193),
+        (20, 8),
+        (20, 32),
+        (24, 1),
+        (28, 2),
+        (76, 31),
+        (80, 0x40),
+        (80, 0x45),
+        (84, u32::from_le_bytes(*b"DX10")),
+        (88, 24),
+        (92, 0xff),
+        (96, 0xff),
+        (100, 0xff00),
+        (104, 0),
+        (108, 0x1008),
+        (112, 0xfc00),
+        (112, 0xfe01),
+        (112, 0x20fe00),
+        (116, 1),
+        (120, 1),
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(
+            with_dds(shader, props, None, bad).load().is_err(),
+            "offset {offset}, value {value:x}"
+        );
+    }
+    for length in [0, 4, 127, 128, 143, bytes.len() - 1] {
+        assert!(with_dds(shader, props, None, bytes[..length].to_vec())
+            .load()
+            .is_err());
+    }
+    let mut suffix = bytes.clone();
+    suffix.push(0);
+    assert!(with_dds(shader, props, None, suffix).load().is_err());
+    for mixed in [true, false] {
+        let error = with_dds(shader, props, Some(mixed), bytes.clone())
+            .load()
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains("environment-only"));
+    }
+    let diffuse = model_with_images("Opaque_MaxC1.fx", &[("e_TextureDiffuse0", 2)], true, |_| {
+        "Sky.DDS"
+    });
+    let object = model_with_images(
+        "Opaque_MaxC1.fx",
+        &[("e_TextureDiffuse0", 2)],
+        false,
+        |_| "Sky.DDS",
+    );
+    let error = Fixture::members(vec![
+        ("terrain.ter".into(), diffuse),
+        ("object.mod".into(), object),
+        ("Sky.DDS".into(), bytes),
+    ])
+    .load()
+    .err()
+    .unwrap();
+    assert!(format!("{error:#}").contains("environment-only"));
+}
+
+#[test]
+fn rgb32_cube_preflights_each_limit_and_preserves_bc1_dispatch() {
+    use crate::source_material::{validate_environment_cube, CubeValidationLimits};
+    let (bytes, _) = rgb32_cube();
+    let exact = CubeValidationLimits {
+        max_encoded_bytes: 224,
+        max_face_dimension: 2,
+        max_validation_work_bytes: 192,
+    };
+    assert!(validate_environment_cube(&bytes, &exact).is_ok());
+    for limits in [
+        CubeValidationLimits {
+            max_encoded_bytes: 223,
+            ..exact
+        },
+        CubeValidationLimits {
+            max_face_dimension: 1,
+            ..exact
+        },
+        CubeValidationLimits {
+            max_validation_work_bytes: 191,
+            ..exact
+        },
+    ] {
+        assert!(validate_environment_cube(&bytes, &limits).is_err());
+    }
+    let limits = CubeValidationLimits::default();
+    for raised in [
+        CubeValidationLimits {
+            max_encoded_bytes: limits.max_encoded_bytes + 1,
+            ..limits
+        },
+        CubeValidationLimits {
+            max_face_dimension: limits.max_face_dimension + 1,
+            ..limits
+        },
+        CubeValidationLimits {
+            max_validation_work_bytes: limits.max_validation_work_bytes + 1,
+            ..limits
+        },
+    ] {
+        assert!(validate_environment_cube(&bytes, &raised).is_err());
+    }
+    let bc1 = tiny_cube();
+    assert_eq!(
+        validate_environment_cube(&bc1, &limits)
+            .unwrap()
+            .validation_rgba8_blake3(),
+        crate::source_material::validate_static_bc1_cube(&bc1, &limits)
+            .unwrap()
+            .validation_rgba8_blake3()
+    );
+}

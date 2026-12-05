@@ -88,15 +88,27 @@ against the selected archive, using ASCII case folding with ambiguous member
 names refused. Selected path-bearing names and missing resources refuse. Each
 unique required 2D image passes the static RGBA decoder.
 
-A legacy BC1/DXT1 DDS cube with all six square faces is accepted for
-environment-only uses. Any cube or cube-face bit in the complete 128-byte DDS
-header prefix (including the magic) selects strict cube validation. A marked DDS
-with incomplete faces or any diffuse, normal, or coverage use is refused without
-a single-image decode. Every declared mip of each face passes the same CPU
-decoder. The report records face extent, completed subresources, work, and a
-digest of the decoded virtual RGBA8 rows. The resolver retains the complete
-original image bytes in `preserved_resources`. The report carries their hashes
-and source references.
+Legacy BC1/DXT1 DDS cubes with all six square faces are accepted for
+environment-only uses, including their declared mip chains. One additional
+legacy alpha RGB32 shape is accepted: six square tightly packed BGRA8 faces,
+one effective mip (header count zero or one), flags `0x81007`, depth zero,
+FourCC zero, pixel flags `0x41`, and RGBA masks
+`00ff0000/0000ff00/000000ff/ff000000`. Its linear-size field must equal one
+face's byte length; caps must be `0x1000`, caps2 `0xfe00`, and caps3/caps4 zero.
+Pitched or padded rows, extra mips, incomplete payloads and trailing bytes are
+not admitted by this RGB32 path.
+
+Any cube or cube-face bit in the complete 128-byte DDS header prefix (including
+the magic) selects strict cube validation. A marked DDS with incomplete faces
+or any diffuse, normal, or coverage use is refused without a single-image
+fallback. Each admitted face/mip passes the static CPU decoder. The report
+records face extent, completed subresources, work, and a digest of framed
+decoded RGBA8 rows in DDS face/mip order. RGB32 has a distinct versioned digest
+domain; the public BC1-only validator and its digest remain unchanged. These
+facts validate decoded samples, not native environment mapping or reflection.
+The resolver retains the complete original image bytes in
+`preserved_resources`; the report carries their hashes and source references.
+Environment cubes remain preserved and unapplied, with no output texture or PNG.
 
 Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
 row orientation, and UV0 are preserved. The resolver retains packed vertex
@@ -141,7 +153,8 @@ auxiliary normalized images are discarded. Cube validation uses
 `max_member_bytes` as its encoded byte limit and the remaining
 `max_decoded_pixel_bytes` as its work limit. It checks the complete face-major
 payload length and total work before decoding. Work counts eight bytes per
-block-aligned physical pixel on each face and mip. Validation uses one level at
+block-aligned physical pixel on each BC1 face/mip, or eight bytes per RGB32
+pixel on each face. Validation uses one level at
 a time and produces no cube PNG. These logical limits do not bound peak process
 memory. In particular the pinned PFS dependency still inflates a block before
 checking its final size, so this entry point requires trusted, stable local

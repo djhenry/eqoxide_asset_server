@@ -1,6 +1,6 @@
 //! Resolve declared source texture and material facts for the common static profile.
 mod cube_dds;
-pub(crate) use cube_dds::{has_cube_marker, MAX_VALIDATION_WORK_BYTES};
+pub(crate) use cube_dds::{has_cube_marker, validate_environment_cube, MAX_VALIDATION_WORK_BYTES};
 pub use cube_dds::{validate_static_bc1_cube, Bc1CubeValidation, CubeValidationLimits};
 pub mod portable;
 pub use crate::convert::AlphaMode;

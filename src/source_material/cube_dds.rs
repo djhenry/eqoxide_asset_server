@@ -1,4 +1,4 @@
-//! Bake-time validation of complete legacy BC1 cubemaps, in DDS face-major order.
+//! Bake-time validation of bounded legacy environment cubemaps in DDS face-major order.
 use super::TextureDecodePolicy;
 use crate::{
     convert::{decode_texture_rgba, TextureDecodeProfile},
@@ -84,11 +84,7 @@ fn levels(side: u32, count: u32) -> impl Iterator<Item = (u32, u32, usize)> {
     })
 }
 
-/// Validate the complete layout and remaining work budget before decoding any face.
-pub fn validate_static_bc1_cube(
-    data: &[u8],
-    limits: &CubeValidationLimits,
-) -> Result<Bc1CubeValidation> {
+fn checked_header<'a>(data: &'a [u8], limits: &CubeValidationLimits) -> Result<&'a [u8; HEADER]> {
     ensure!(
         limits.max_encoded_bytes <= MAX_TEXTURE_BYTES,
         "cube validation limit max_encoded_bytes exceeds implementation maximum"
@@ -120,6 +116,16 @@ pub fn validate_static_bc1_cube(
             && word(h, 112) == CUBE_AND_FACES,
         "DDS cube requires width, height and six complete faces without volume"
     );
+    Ok(h)
+}
+
+/// Validate the complete BC1 layout and remaining work before decoding any face.
+/// This public entry point remains BC1-only.
+pub fn validate_static_bc1_cube(
+    data: &[u8],
+    limits: &CubeValidationLimits,
+) -> Result<Bc1CubeValidation> {
+    let h = checked_header(data, limits)?;
     ensure!(
         matches!(word(h, 80), 4 | 5) && &h[84..88] == b"DXT1",
         "DDS cube requires legacy BC1/DXT1"
@@ -201,6 +207,95 @@ pub fn validate_static_bc1_cube(
         side,
         mip_levels,
         validated_subresources,
+        validation_work_bytes,
+        digest: hash.finalize(),
+    })
+}
+
+/// Internal environment-only dispatch. The public BC1 validator stays BC1-only.
+/// Reuses its private-field result as a codec-neutral facts carrier internally;
+/// retaining the historical type avoids changing the public BC1 API or digest.
+pub(crate) fn validate_environment_cube(
+    data: &[u8],
+    limits: &CubeValidationLimits,
+) -> Result<Bc1CubeValidation> {
+    let h = checked_header(data, limits)?;
+    if matches!(word(h, 80), 4 | 5) && &h[84..88] == b"DXT1" {
+        return validate_static_bc1_cube(data, limits);
+    }
+    // Exact observed legacy alpha RGB32 layout only: LINEARSIZE describes one
+    // tight face, not row pitch. This legacy writer omits DDSCAPS_COMPLEX.
+    ensure!(
+        word(h, 8) == 0x81007
+            && word(h, 24) == 0
+            && word(h, 28) <= 1
+            && word(h, 80) == 0x41
+            && word(h, 84) == 0
+            && word(h, 88) == 32
+            && word(h, 92) == 0xff0000
+            && word(h, 96) == 0xff00
+            && word(h, 100) == 0xff
+            && word(h, 104) == 0xff000000
+            && word(h, 108) == 0x1000
+            && word(h, 116) == 0
+            && word(h, 120) == 0,
+        "DDS environment cube requires BC1 or exact legacy alpha RGB32 layout"
+    );
+    let side = word(h, 16);
+    ensure!(
+        side > 0 && side == word(h, 12) && side <= limits.max_face_dimension,
+        "invalid DDS cube face dimensions"
+    );
+    let face_bytes = (side as usize)
+        .checked_mul(side as usize)
+        .and_then(|n| n.checked_mul(4))
+        .context("RGB32 cube face size overflow")?;
+    ensure!(
+        word(h, 20) as usize == face_bytes,
+        "RGB32 cube linear size mismatch"
+    );
+    let payload_bytes = face_bytes
+        .checked_mul(usize::from(FACES))
+        .context("RGB32 cube payload size overflow")?;
+    ensure!(
+        data.len() - HEADER == payload_bytes,
+        "DDS cube payload length mismatch"
+    );
+    let validation_work_bytes = payload_bytes.checked_mul(2).context("cube work overflow")?;
+    ensure!(
+        validation_work_bytes <= limits.max_validation_work_bytes,
+        "DDS cube exceeds decoded pixel work limit"
+    );
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"eqoxide-dds-rgb32-cube-validation-rgba8-v1\0");
+    for (face, pixels) in data[HEADER..].chunks_exact(face_bytes).enumerate() {
+        // Canonical 2D view uses the existing static mask-aware RGB32 decoder.
+        // Whole-cube layout and work have already been validated before allocation.
+        let mut view = h.to_vec();
+        view[28..32].copy_from_slice(&1u32.to_le_bytes());
+        view[112..116].copy_from_slice(&0u32.to_le_bytes());
+        view.extend_from_slice(pixels);
+        let decoded = decode_texture_rgba(
+            &view,
+            TextureDecodePolicy::PreserveRgba,
+            "RGB32 cube face",
+            TextureDecodeProfile::Static,
+        )?;
+        let rgba = decoded.as_rgba8().context("expected RGB32 cube RGBA8")?;
+        ensure!(
+            rgba.dimensions() == (side, side),
+            "unexpected RGB32 cube decoded extent"
+        );
+        hash.update(&[face as u8]);
+        for value in [0u32, side, side] {
+            hash.update(&value.to_le_bytes());
+        }
+        hash.update(rgba.as_raw());
+    }
+    Ok(Bc1CubeValidation {
+        side,
+        mip_levels: 1,
+        validated_subresources: u32::from(FACES),
         validation_work_bytes,
         digest: hash.finalize(),
     })
