@@ -127,6 +127,44 @@ pub fn build_static_scene_with_unapplied_v2_lighting<'a>(
     bridge_limits: &BridgeLimits,
     lighting_limits: &lighting::DiagnosticLimits,
 ) -> Result<BridgedUnappliedLightingScene<'a>> {
+    build_static_scene_with_verified_v2_lighting(
+        source,
+        resolved,
+        bridge_limits,
+        lighting_limits,
+        |diagnostics, _| {
+            for target in &diagnostics.targets {
+                require_current_lighting_pool(target)?;
+            }
+            Ok(())
+        },
+    )
+    .map(|(bridged, ())| bridged)
+}
+
+pub(super) fn require_current_lighting_pool(target: &lighting::TargetDiagnostic<'_>) -> Result<()> {
+    match target.outcome {
+        lighting::TargetOutcome::Unassigned(_)
+        | lighting::TargetOutcome::Words {
+            comparison: lighting::CountComparison::MatchesCurrentPoolOnly,
+            ..
+        } => Ok(()),
+        _ => bail!(
+            "lighting record {:?} must be nonempty and match the current vertex pool",
+            target.placement_ordinal
+        ),
+    }
+}
+
+// Preview can verify additional count scopes while retaining unapplied lighting.
+// The public entry continues to require an exact current-pool count.
+pub(super) fn build_static_scene_with_verified_v2_lighting<'a, R>(
+    source: &'a BinaryZoneScene,
+    resolved: ResolvedZoneVisual,
+    bridge_limits: &BridgeLimits,
+    lighting_limits: &lighting::DiagnosticLimits,
+    verify: impl FnOnce(&lighting::LightingDiagnostics<'a>, lighting::DiagnosticUsage) -> Result<R>,
+) -> Result<(BridgedUnappliedLightingScene<'a>, R)> {
     ensure!(
         source.version == 2,
         "unapplied lighting requires descriptor v2"
@@ -141,23 +179,13 @@ pub fn build_static_scene_with_unapplied_v2_lighting<'a>(
         bridge_limits,
         ExtensionPolicy::PreserveV2Unapplied,
     )?;
-    // diagnose preflights its own complete budget before allocating any report.
-    let lighting = lighting::diagnose(source, &[], lighting_limits)?;
-    for target in &lighting.targets {
-        match target.outcome {
-            lighting::TargetOutcome::Unassigned(_) => continue,
-            lighting::TargetOutcome::Words {
-                comparison: lighting::CountComparison::MatchesCurrentPoolOnly,
-                ..
-            } => {}
-            _ => bail!(
-                "lighting record {:?} must be nonempty and match the current vertex pool",
-                target.placement_ordinal
-            ),
-        }
-    }
+    let (lighting, usage) = lighting::diagnose_with_usage(source, &[], lighting_limits)?;
+    let verified = verify(&lighting, usage)?;
     let geometry = build_validated_geometry(source, resolved, validated)?;
-    Ok(BridgedUnappliedLightingScene { geometry, lighting })
+    Ok((
+        BridgedUnappliedLightingScene { geometry, lighting },
+        verified,
+    ))
 }
 
 #[derive(Clone, Copy)]

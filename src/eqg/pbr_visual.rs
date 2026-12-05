@@ -6,6 +6,7 @@
 //! remains a dependency ceiling; these guards do not establish peak process RAM.
 mod archive;
 mod inventory;
+mod lod_lighting;
 mod materials;
 mod report;
 use super::{
@@ -740,20 +741,24 @@ pub fn load_eqg_pbr_preview(
             },
         );
     }
-    let (bridged, lighting) = match source.version {
+    let (bridged, lighting, lod_lighting) = match source.version {
         1 => (
             static_scene::build_static_scene(&source, resolved, &l.bridge)?,
             Vec::new(),
+            Vec::new(),
         ),
         2 => {
-            let bridged = static_scene::build_static_scene_with_unapplied_v2_lighting(
+            let (bridged, lod) = static_scene::build_static_scene_with_verified_v2_lighting(
                 &source,
                 resolved,
                 &l.bridge,
                 &l.lighting,
+                |diagnostics, usage| {
+                    lod_lighting::verify(&source, diagnostics, &mut archive, l, &mut budget, usage)
+                },
             )?;
-            let lighting = report::lighting_v2_inline(&bridged.lighting)?;
-            (bridged.geometry, lighting)
+            let lighting = report::lighting_v2_inline(&bridged.lighting, &lod.owners)?;
+            (bridged.geometry, lighting, lod.chains)
         }
         _ => bail!("static PBR preview requires descriptor version 1 or 2"),
     };
@@ -789,6 +794,7 @@ pub fn load_eqg_pbr_preview(
         materials: material_rows,
         resources: resource_rows,
         lighting,
+        lod_lighting,
         source_lighting,
         geometry,
         budget,
@@ -817,6 +823,7 @@ fn implementation_revision() -> String {
     for b in [
         include_bytes!("pbr_visual.rs").as_slice(),
         include_bytes!("pbr_visual/archive.rs"),
+        include_bytes!("pbr_visual/lod_lighting.rs"),
         include_bytes!("pbr_visual/materials.rs"),
         include_bytes!("pbr_visual/report.rs"),
         include_bytes!("zon.rs"),

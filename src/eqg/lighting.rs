@@ -1,6 +1,6 @@
 //! Bounded source-lighting diagnostics. Packed words remain uninterpreted.
 use super::BinaryZoneScene;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use libeq_eqg::lighting as raw;
 use libeq_eqg::mesh::MeshKind;
 use std::collections::BTreeMap;
@@ -134,15 +134,31 @@ pub struct TargetDiagnostic<'a> {
     pub outcome: TargetOutcome,
 }
 
+/// Work already counted by the diagnostic preflight.
+pub(super) struct DiagnosticUsage {
+    pub resources: usize,
+    pub input_bytes: usize,
+    pub name_bytes: usize,
+    pub records: usize,
+}
+
 /// Inspect source identities and raw shapes without discovering providers or applying lighting.
 pub fn diagnose<'a>(
     scene: &'a BinaryZoneScene,
     inputs: &[ExternalResource<'a>],
     limits: &DiagnosticLimits,
 ) -> Result<LightingDiagnostics<'a>> {
+    diagnose_with_usage(scene, inputs, limits).map(|(diagnostics, _)| diagnostics)
+}
+
+pub(super) fn diagnose_with_usage<'a>(
+    scene: &'a BinaryZoneScene,
+    inputs: &[ExternalResource<'a>],
+    limits: &DiagnosticLimits,
+) -> Result<(LightingDiagnostics<'a>, DiagnosticUsage)> {
     // No report arrays, generated names or resource parsing until all budgets and
     // every source reference this function uses have passed preflight.
-    preflight(scene, inputs, limits)?;
+    let usage = preflight(scene, inputs, limits)?;
     let mut index = BTreeMap::new();
     for (i, input) in inputs.iter().enumerate() {
         ensure!(
@@ -219,14 +235,17 @@ pub fn diagnose<'a>(
             &resources,
         ));
     }
-    Ok(LightingDiagnostics {
-        source_archive: &scene.archive_path,
-        source_descriptor_name: &scene.descriptor_name,
-        source_descriptor_location: scene.descriptor_location,
-        source_version: scene.version,
-        targets,
-        resources,
-    })
+    Ok((
+        LightingDiagnostics {
+            source_archive: &scene.archive_path,
+            source_descriptor_name: &scene.descriptor_name,
+            source_descriptor_location: scene.descriptor_location,
+            source_version: scene.version,
+            targets,
+            resources,
+        },
+        usage,
+    ))
 }
 
 fn target<'a>(
@@ -415,7 +434,7 @@ fn preflight(
     scene: &BinaryZoneScene,
     inputs: &[ExternalResource<'_>],
     limits: &DiagnosticLimits,
-) -> Result<()> {
+) -> Result<DiagnosticUsage> {
     ensure!(
         target_count(scene)? <= limits.max_targets,
         "target limit exceeded"
@@ -653,7 +672,12 @@ fn preflight(
             limits.max_name_bytes,
         )?;
     }
-    Ok(())
+    Ok(DiagnosticUsage {
+        resources: inputs.len(),
+        input_bytes: bytes,
+        name_bytes: names,
+        records,
+    })
 }
 
 #[cfg(test)]
