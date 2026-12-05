@@ -1355,6 +1355,11 @@ fn inventory_bad_string_offsets_are_structural_even_for_unused_unknown_rows() {
                 format!("{error:#}").contains("parse model geometry"),
                 "{error:#}"
             );
+            let error = f.load().unwrap_err();
+            assert!(
+                format!("{error:#}").contains("parse model geometry"),
+                "{error:#}"
+            );
         }
     }
 }
@@ -1409,13 +1414,10 @@ fn source_budget_precharges_rows_properties_names_shaders_and_kind2_strings() {
     let properties = 1;
     source.meshes[0].materials.push(material);
     let after = source_budget(&source, &l).unwrap();
-    assert_eq!(
-        after.report_records - before.report_records,
-        1 + 8 + properties
-    );
+    assert_eq!(after.report_records - before.report_records, 1 + properties);
     assert_eq!(
         after.report_string_bytes - before.report_string_bytes,
-        1024 + resolved_bytes * 3
+        resolved_bytes * 3
     );
     let mut limited = l.clone();
     limited.max_report_records = after.report_records - 1;

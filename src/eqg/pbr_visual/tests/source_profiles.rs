@@ -325,8 +325,9 @@ fn absence_decision_reserves_report_work_and_obeys_final_json_cap() {
     let r = f.load().unwrap();
     let defaults = EqgPbrLimits::default();
     let base = source_budget(&r.source, &defaults).unwrap();
+    assert_eq!(r.report.geometry.used_materials, 2);
     let small_records = EqgPbrLimits {
-        max_report_records: base.report_records + 4,
+        max_report_records: base.report_records + 2 * 8 + 4,
         ..defaults.clone()
     };
     assert!(load_eqg_pbr_preview(
@@ -339,6 +340,7 @@ fn absence_decision_reserves_report_work_and_obeys_final_json_cap() {
     .contains("normal absence projection record"));
     let small_strings = EqgPbrLimits {
         max_total_name_bytes: base.report_string_bytes
+            + 2 * 1024
             + "Asymmetric.PNG".len() * 4
             + 256
             + NORMAL_ABSENCE_DECISION.len()

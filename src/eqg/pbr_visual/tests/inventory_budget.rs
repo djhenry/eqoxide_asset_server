@@ -32,7 +32,7 @@ fn inspect(fixture: &Fixture, limits: &EqgPbrLimits) -> Result<EqgPbrMaterialInv
 }
 
 #[test]
-fn metadata_inventory_retains_many_unused_rows_under_default_budget() {
+fn preview_and_inventory_retain_many_unused_rows_under_default_budget() {
     const UNUSED: usize = 4096;
     let f = fixture("Opaque_MPLBasic.fx", "Opaque_MPLBasic.fx", UNUSED);
     let inventory = inspect(&f, &EqgPbrLimits::default()).unwrap();
@@ -69,14 +69,33 @@ fn metadata_inventory_retains_many_unused_rows_under_default_budget() {
             assert_eq!(p.string_value, None);
         }
     }
-    assert_eq!(
-        f.load().unwrap_err().to_string(),
-        "report string limit exceeded"
-    );
+    let preview = f.load().unwrap();
+    assert_eq!(preview.report.geometry.used_materials, 2);
+    assert_eq!(preview.report.materials.len(), 2 + UNUSED);
+    assert_eq!(preview.scene.materials.len(), 2);
+    assert_eq!(preview.scene.instances.len(), 3);
+    for (row, source) in preview.report.materials.iter().zip(&inventory.materials) {
+        assert_eq!(row.source_mesh_index, source.source_mesh_index);
+        assert_eq!(row.source_material_ordinal, source.source_material_ordinal);
+        assert_eq!(row.source_declared_id, source.source_declared_id);
+        assert_eq!(row.raw_name_offset, source.raw_name_offset);
+        assert_eq!(row.raw_shader_offset, source.raw_shader_offset);
+        assert_eq!(row.used, source.required);
+        assert_eq!(row.properties.len(), 1);
+        let (projected, raw) = (&row.properties[0], &source.properties[0]);
+        assert_eq!(projected.raw_name_offset, raw.raw_name_offset);
+        assert_eq!(projected.name, raw.name);
+        assert_eq!(projected.kind, raw.kind);
+        assert_eq!(projected.value_word, raw.value_word);
+        if !row.used {
+            assert!(row.decisions.is_empty());
+            assert!(projected.resource_index.is_none());
+        }
+    }
 }
 
 #[test]
-fn inventory_still_charges_ordinary_source_rows_and_literal_strings() {
+fn both_paths_still_charge_ordinary_rows_and_literal_strings_for_unused_materials() {
     let clean = fixture("Opaque_MPLBasic.fx", "Opaque_MPLBasic.fx", 0);
     let with_unused = fixture("Opaque_MPLBasic.fx", "Opaque_MPLBasic.fx", 2);
     let before = inventory(&clean);
@@ -101,12 +120,46 @@ fn inventory_still_charges_ordinary_source_rows_and_literal_strings() {
     );
     assert_eq!(
         preview_after.report.budget.report_records - preview_before.report.budget.report_records,
-        4 + 2 * 8
+        4
     );
     assert_eq!(
         preview_after.report.budget.report_string_bytes
             - preview_before.report.budget.report_string_bytes,
-        literal_bytes + 2 * 1024
+        literal_bytes
+    );
+}
+
+#[test]
+fn preview_preflights_decision_reserves_for_every_used_material() {
+    let f = fixture("Unknown.fx", "Opaque_MPLBasic.fx", 2);
+    let selector = DescriptorSource::Loose(&f.descriptor);
+    let source = load_binary_zone(&f.archive, selector).unwrap();
+    let defaults = EqgPbrLimits::default();
+    let ordinary = source_budget(&source, &defaults).unwrap();
+    let exact = EqgPbrLimits {
+        max_report_records: ordinary.report_records + 2 * 8,
+        max_total_name_bytes: ordinary.report_string_bytes + 2 * 1024,
+        ..defaults
+    };
+    let load = |l: &EqgPbrLimits| {
+        load_eqg_pbr_preview(&f.archive, selector, l)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(load(&exact), "unsupported required shader \"Unknown.fx\"");
+    assert_eq!(
+        load(&EqgPbrLimits {
+            max_report_records: exact.max_report_records - 1,
+            ..exact.clone()
+        }),
+        "material projection record limit exceeded"
+    );
+    assert_eq!(
+        load(&EqgPbrLimits {
+            max_total_name_bytes: exact.max_total_name_bytes - 1,
+            ..exact.clone()
+        }),
+        "material projection string limit exceeded"
     );
 }
 
