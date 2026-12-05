@@ -27,8 +27,22 @@ pub struct Pcm {
     pub channels: Vec<Vec<f32>>,
 }
 
+/// Remove a trailing ID3v1 tag. It is metadata, but some EQ tracks carry binary junk in it
+/// that the MP3 reader would otherwise mistake for further frames.
+fn strip_id3v1(bytes: &mut Vec<u8>) {
+    const LEN: usize = 128;
+    if let Some(start) = bytes.len().checked_sub(LEN) {
+        if bytes[start..].starts_with(b"TAG") {
+            bytes.truncate(start);
+        }
+    }
+}
+
 /// Decode a `.wav` or `.mp3` (hinted by `ext`, lowercase, no dot) into planar f32 PCM.
-pub fn decode(bytes: Vec<u8>, ext: &str) -> anyhow::Result<Pcm> {
+pub fn decode(mut bytes: Vec<u8>, ext: &str) -> anyhow::Result<Pcm> {
+    if ext == "mp3" {
+        strip_id3v1(&mut bytes);
+    }
     let is_wave = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE");
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
@@ -179,6 +193,28 @@ mod tests {
             panic!("a shortened WAV must not be encoded");
         };
         assert!(format!("{error:#}").contains("truncated WAV"));
+    }
+
+    /// Silent MPEG-1 layer III frames: 128 kbit/s, 44.1 kHz, stereo.
+    fn mp3(frames: usize) -> Vec<u8> {
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        frame.repeat(frames)
+    }
+
+    #[test]
+    fn binary_junk_in_a_trailing_id3v1_tag_is_not_decoded_as_audio() {
+        let clean = decode(mp3(20), "mp3").unwrap();
+        let mut tagged = mp3(20);
+        let mut tag = [0u8; 128];
+        tag[..3].copy_from_slice(b"TAG");
+        // Two 36-byte layer I frame headers, which a layer III stream cannot contain.
+        for at in [20, 56] {
+            tag[at..at + 4].copy_from_slice(&[0xFF, 0xFF, 0x16, 0xCB]);
+        }
+        tagged.extend_from_slice(&tag);
+        let got = decode(tagged, "mp3").unwrap();
+        assert_eq!(got.channels, clean.channels);
     }
 
     #[test]
