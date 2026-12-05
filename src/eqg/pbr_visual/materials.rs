@@ -11,6 +11,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
     Ok(match shader {
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
         "Opaque_MPLBump.fx" => &[C, D, N, CS],
+        "Opaque_MPLBump2UV.fx" => &[C, D, N],
         "Opaque_MPLBasic.fx" | "Opaque_MaxC1.fx" | "Chroma_MaxC1.fx" => &[D],
         "Opaque_MPLSB.fx" => &[C, D, N, CS, S],
         "Opaque_MaxCB1.fx" | "Chroma_MaxCB1.fx" | "Opaque_OpaqueSModelCB1Max.fx" => &[D, N],
