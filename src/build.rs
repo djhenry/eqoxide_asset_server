@@ -710,7 +710,7 @@ pub fn build_audio_from_raw(
             spell_effects: std::collections::BTreeMap<u32, [u32; 2]>,
             /// race → `[male, female]` sound numbers by slot (see `audio::parse_racedata`); a number
             /// that did not ship is 0.
-            creatures: std::collections::BTreeMap<u32, [[u32; audio::CREATURE_SLOTS]; 2]>,
+            creatures: std::collections::BTreeMap<u32, [Vec<u32>; 2]>,
         }
         let shipped: std::collections::BTreeMap<u32, &str> = soundassets
             .iter()
@@ -728,7 +728,7 @@ pub fn build_audio_from_raw(
         let creatures = creatures
             .iter()
             .filter_map(|(&race, sets)| {
-                let mut sets = *sets;
+                let mut sets = sets.clone();
                 for n in sets.iter_mut().flatten() {
                     if !shipped.contains_key(n) {
                         *n = 0;

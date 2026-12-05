@@ -369,27 +369,39 @@ pub fn parse_animationsounds(text: &str) -> std::collections::BTreeMap<String, u
     out
 }
 
-/// Sound slots per sex in a `racedata.txt` row that this reads: idle, jump, hit, gasp, die, attack...
-pub const CREATURE_SLOTS: usize = 18;
+/// Sound slots per sex in a creature's row.
+pub const CREATURE_SLOTS: usize = 44;
+/// The first block of slots, which every row has; the rest follow in a second block.
+const BASE_SLOTS: usize = 18;
+const EXTRA_SLOTS: usize = CREATURE_SLOTS - BASE_SLOTS;
 
-/// Parse the creature sounds out of `racedata.txt`: `^`-separated rows of a race id, then
-/// [`CREATURE_SLOTS`] sound numbers for males and as many for females (further fields are not
-/// sounds). Each is a `soundassets.txt` number, 0 for none. Returns race → `[male, female]`, leaving
-/// out races with no sound at all and rows too short to hold both sets.
-pub fn parse_racedata(text: &str) -> std::collections::BTreeMap<u32, [[u32; CREATURE_SLOTS]; 2]> {
+/// Column of a sex's (0 male, 1 female) sound `slot` in `racedata.txt`. Column 0 is the race id;
+/// then the first [`BASE_SLOTS`] slots for each sex, then the remaining slots for each sex.
+fn creature_column(sex: usize, slot: usize) -> usize {
+    if slot < BASE_SLOTS {
+        1 + sex * BASE_SLOTS + slot
+    } else {
+        1 + 2 * BASE_SLOTS + sex * EXTRA_SLOTS + (slot - BASE_SLOTS)
+    }
+}
+
+/// Parse the creature sounds out of `racedata.txt`: `^`-separated rows of a race id and
+/// [`CREATURE_SLOTS`] sound numbers per sex (further fields are not sounds). Each is a
+/// `soundassets.txt` number, 0 for none; a missing later column is 0. Returns race →
+/// `[male, female]`, leaving out races with no sound at all and rows too short for the first block.
+pub fn parse_racedata(text: &str) -> std::collections::BTreeMap<u32, [Vec<u32>; 2]> {
     let mut out = std::collections::BTreeMap::new();
     for line in text.lines() {
         let f: Vec<&str> = line.trim().split('^').collect();
-        if f.len() < 1 + 2 * CREATURE_SLOTS {
+        if f.len() < 1 + 2 * BASE_SLOTS {
             continue;
         }
         let Ok(race) = f[0].trim().parse::<u32>() else { continue };
-        let mut sets = [[0u32; CREATURE_SLOTS]; 2];
-        for (sex, set) in sets.iter_mut().enumerate() {
-            for (slot, n) in set.iter_mut().enumerate() {
-                *n = f[1 + sex * CREATURE_SLOTS + slot].trim().parse().unwrap_or(0);
-            }
-        }
+        let sets = [0, 1].map(|sex| {
+            (0..CREATURE_SLOTS)
+                .map(|slot| f.get(creature_column(sex, slot)).and_then(|c| c.trim().parse().ok()).unwrap_or(0))
+                .collect::<Vec<u32>>()
+        });
         if sets.iter().flatten().any(|&n| n != 0) {
             out.insert(race, sets);
         }
@@ -435,14 +447,19 @@ mod tests {
 
     #[test]
     fn racedata_gives_male_and_female_slots() {
-        let mut m: Vec<String> = vec!["0".into(); 1 + 2 * CREATURE_SLOTS + 3];
+        let mut m: Vec<String> = vec!["0".into(); 92];
         m[0] = "40".into();
-        m[1 + 4] = "271".into(); // male slot 4
-        m[1 + CREATURE_SLOTS + 10] = "270".into(); // female slot 10
-        let t = parse_racedata(&format!("{}\n41^0^0\n7^{}\nbad", m.join("^"), vec!["0"; 2 * CREATURE_SLOTS].join("^")));
-        assert_eq!(t.len(), 1, "short, silent and garbled rows are dropped");
-        assert_eq!(t[&40][0][4], 271);
-        assert_eq!(t[&40][1][10], 270);
+        m[5] = "271".into(); // male slot 4
+        m[29] = "270".into(); // female slot 10
+        m[37] = "1882".into(); // male slot 18
+        m[88] = "1900".into(); // female slot 43
+        let silent = vec!["0"; 36].join("^");
+        let t = parse_racedata(&format!("{}\n41^0^0\n7^{silent}\n8^5{}\nbad", m.join("^"), "^0".repeat(35)));
+        assert_eq!(t.keys().copied().collect::<Vec<_>>(), [8, 40], "short, silent and garbled rows are dropped");
+        let male = &t[&40][0];
+        assert_eq!((male.len(), male[4], male[18]), (CREATURE_SLOTS, 271, 1882));
+        assert_eq!((t[&40][1][10], t[&40][1][43]), (270, 1900));
+        assert_eq!((t[&8][0][0], t[&8][0][18]), (5, 0), "a row may stop after the first block");
     }
 
     #[test]
