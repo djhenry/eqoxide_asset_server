@@ -10,6 +10,7 @@ use libeq_pfs::PfsWriter;
 use std::{io::Cursor, path::PathBuf};
 
 mod cbse_profile;
+mod mplbasicat_profile;
 mod mplbump2uv_profile;
 
 // These fixtures author source bytes independently of the resolver's schema table.

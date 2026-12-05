@@ -19,6 +19,8 @@ pub type SourceMaterialKey = (usize, usize);
 pub enum ResolvedColors {
     Unused,
     Rgba(Vec<[f32; 4]>),
+    /// Derive neutral RGB and normalized alpha from v3 mesh color words.
+    MeshVertexAlpha,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecondaryUvUse {
@@ -117,7 +119,8 @@ pub fn build_static_scene(
 /// Terrain and included placements require nonempty word arrays matching their
 /// complete current vertex pools. Excluded records retain their diagnostic
 /// outcome; resolved mesh fields alone do not assign a lighting consumer.
-/// All resolved vertex colors, including unused bindings, are refused.
+/// Caller-supplied RGBA arrays, including unused bindings, are refused.
+/// Mesh vertex alpha comes only from the mesh's validated v3 color words.
 /// Both independent logical budgets pass before report or geometry allocation.
 /// Success borrows the report from `source`; refusal returns no partial report.
 /// Neither result mutates source records or certifies native lighting semantics.
@@ -184,7 +187,7 @@ fn validate_bridge(
             resolved
                 .bindings
                 .values()
-                .all(|b| matches!(b.colors, ResolvedColors::Unused)),
+                .all(|b| !matches!(b.colors, ResolvedColors::Rgba(_))),
             "unapplied lighting does not accept resolved vertex colors"
         );
     }
@@ -319,6 +322,12 @@ fn build_validated_geometry(
                     colors: match binding.colors {
                         ResolvedColors::Unused => None,
                         ResolvedColors::Rgba(c) => Some(c),
+                        ResolvedColors::MeshVertexAlpha => Some(
+                            m.vertices
+                                .iter()
+                                .map(|v| [1., 1., 1., (v.color.unwrap() >> 24) as f32 / 255.])
+                                .collect(),
+                        ),
                     },
                 }
             })
@@ -581,17 +590,21 @@ fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> R
         l.max_input_bytes,
         "input payload",
     )?;
-    for binding in r.bindings.values() {
-        if let ResolvedColors::Rgba(c) = &binding.colors {
-            add(&mut input, c.len(), 16, l.max_input_bytes, "input payload")?;
-            add(
-                &mut output,
-                c.len(),
-                16,
-                l.max_output_bytes,
-                "output payload",
-            )?;
-        }
+    for (&(mi, _), binding) in &r.bindings {
+        let samples = match &binding.colors {
+            ResolvedColors::Unused => continue,
+            ResolvedColors::Rgba(c) => {
+                add(&mut input, c.len(), 16, l.max_input_bytes, "input payload")?;
+                c.len()
+            }
+            ResolvedColors::MeshVertexAlpha => s
+                .meshes
+                .get(mi)
+                .context("binding mesh out of range")?
+                .vertices
+                .len(),
+        };
+        add(&mut output, samples, 16, l.max_output_bytes, "output payload")?;
     }
     for m in &r.materials {
         add(&mut input, 32, 1, l.max_input_bytes, "input payload")?;
@@ -820,11 +833,16 @@ fn validate_resources(s: &BinaryZoneScene, r: &ResolvedZoneVisual) -> Result<()>
             binding.secondary_uv == SecondaryUvUse::Unused,
             "secondary UV sampling is unsupported"
         );
-        if let ResolvedColors::Rgba(c) = &binding.colors {
-            ensure!(
+        match &binding.colors {
+            ResolvedColors::Unused => {}
+            ResolvedColors::Rgba(c) => ensure!(
                 c.len() == mesh.vertices.len() && c.iter().flatten().copied().all(normalized),
                 "invalid binding full-pool RGBA colors"
-            );
+            ),
+            ResolvedColors::MeshVertexAlpha => ensure!(
+                mesh.version == 3 && mesh.vertices.iter().all(|vertex| vertex.color.is_some()),
+                "mesh {mi} material table ordinal {ordinal} requires mesh v3 packed vertex alpha"
+            ),
         }
     }
     Ok(())

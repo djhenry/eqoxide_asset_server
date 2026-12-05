@@ -7,6 +7,7 @@ const N: (&str, u32) = ("e_TextureNormal0", 2);
 const C: (&str, u32) = ("e_TextureCoverage0", 2);
 const S: (&str, u32) = ("e_fShininess0", 0);
 const CS: (&str, u32) = ("e_fCoverageScale0", 0);
+pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
 fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str, u32)]> {
     Ok(match shader {
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
@@ -24,6 +25,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
             S,
         ],
         "Opaque_MaxCBSG1.fx" | "Opaque_MaxCBS1.fx" => &[D, N, S],
+        CHROMA_MPL_BASIC_AT => &[D],
         "Opaque_MaxWater.fx" if property_count == 9 => &[
             D,
             N,
@@ -84,6 +86,10 @@ pub(super) fn material(name: String, shader: &str, texture_index: usize) -> Stat
         "Opaque_MaxWater.fx" => StaticAlphaMode::Blend,
         "Chroma_MaxC1.fx" | "Chroma_MaxCB1.fx" => StaticAlphaMode::Mask {
             cutoff: 192.0 / 255.0,
+        },
+        // With unity tint, the source doubled-alpha test reduces to this cutoff.
+        CHROMA_MPL_BASIC_AT => StaticAlphaMode::Mask {
+            cutoff: 96.0 / 255.0,
         },
         _ => StaticAlphaMode::Opaque,
     };
