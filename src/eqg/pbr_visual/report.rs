@@ -88,6 +88,32 @@ pub struct LightingReport {
     pub target_mesh_index: Option<usize>,
     pub current_pool_count: Option<usize>,
     pub applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lod_chain_index: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LodMemberIdentity {
+    pub exact_name: String,
+    pub blake3: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LodLightingLevel {
+    pub exact_name: String,
+    pub blake3: String,
+    pub vertex_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LodLightingChain {
+    pub source_mesh_index: usize,
+    pub exact_name: String,
+    pub blake3: String,
+    pub combined_vertex_count: usize,
+    pub levels: Vec<LodLightingLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_collision: Option<LodMemberIdentity>,
 }
 #[derive(Debug, Serialize)]
 pub struct MeshReport {
@@ -203,6 +229,9 @@ pub struct EqgPbrReport {
     pub resources: Vec<ResourceReport>,
     /// Diagnostics of actual v2 inline records. Empty for v1.
     pub lighting: Vec<LightingReport>,
+    /// Optional verified LOD count scopes; the raw lighting words remain per owner.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lod_lighting: Vec<LodLightingChain>,
     /// Present for v1. V2 retains its inline diagnostics and omits this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_lighting: Option<SourceLightingReport>,
@@ -236,7 +265,10 @@ pub fn bounded_json(value: &impl Serialize, cap: usize) -> Result<Vec<u8>> {
     serde_json::to_writer_pretty(&mut sink, value)?;
     Ok(sink.bytes)
 }
-pub(super) fn lighting_v2_inline(d: &LightingDiagnostics<'_>) -> Result<Vec<LightingReport>> {
+pub(super) fn lighting_v2_inline(
+    d: &LightingDiagnostics<'_>,
+    lod_owners: &BTreeMap<usize, usize>,
+) -> Result<Vec<LightingReport>> {
     ensure!(
         d.source_version == 2,
         "inline lighting report requires descriptor v2"
@@ -251,18 +283,37 @@ pub(super) fn lighting_v2_inline(d: &LightingDiagnostics<'_>) -> Result<Vec<Ligh
             else {
                 bail!("inline lighting report requires an inline candidate");
             };
+            let lod_chain_index = t
+                .placement_ordinal
+                .and_then(|i| lod_owners.get(&i))
+                .copied();
+            let (outcome, consumer_scope) = if lod_chain_index.is_some() {
+                (
+                    format!(
+                        "Words {{ count: {}, comparison: MatchesVerifiedOrderedLodPools }}",
+                        bytes.len() / 4
+                    ),
+                    "VerifiedOrderedLodPoolsUnapplied".into(),
+                )
+            } else {
+                (
+                    format!("{:?}", t.outcome),
+                    format!("{:?}", t.consumer_scope),
+                )
+            };
             Ok(LightingReport {
                 record_ordinal: t.placement_ordinal,
                 raw_byte_count: bytes.len(),
                 word_count: bytes.len() / 4,
                 blake3: hash(bytes),
                 targetkind: format!("{:?}", t.kind),
-                outcome: format!("{:?}", t.outcome),
-                consumer_scope: format!("{:?}", t.consumer_scope),
+                outcome,
+                consumer_scope,
                 placement_mesh_index: t.placement_mesh_index,
                 target_mesh_index: t.target_mesh_index,
                 current_pool_count: t.current_pool_count,
                 applied: false,
+                lod_chain_index,
             })
         })
         .collect()

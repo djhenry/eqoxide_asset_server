@@ -483,14 +483,17 @@ fn inline_projection_rejects_v1_and_noninline_candidates() {
     );
     let r = f.load().unwrap();
     let d = diagnose(&r.source, &[], &DiagnosticLimits::default()).unwrap();
-    require_error(report::lighting_v2_inline(&d), "requires descriptor v2");
+    require_error(
+        report::lighting_v2_inline(&d, &BTreeMap::new()),
+        "requires descriptor v2",
+    );
 
     std::fs::write(&f.descriptor, descriptor_with_placements(2, V2_PLACEMENTS)).unwrap();
     let r = f.load().unwrap();
     let mut d = diagnose(&r.source, &[], &DiagnosticLimits::default()).unwrap();
     d.targets[0].candidate = Candidate::UnsupportedMissingVersionTwoRecordZero;
     require_error(
-        report::lighting_v2_inline(&d),
+        report::lighting_v2_inline(&d, &BTreeMap::new()),
         "requires an inline candidate",
     );
 }

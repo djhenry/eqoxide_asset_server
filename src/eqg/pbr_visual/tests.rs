@@ -2,6 +2,7 @@ mod source_profiles;
 
 use super::*;
 mod descriptor_versions;
+mod lod_lighting;
 use crate::{
     eqg::DescriptorSource,
     static_scene::{StaticAlphaMode, StaticSurfaceModel},

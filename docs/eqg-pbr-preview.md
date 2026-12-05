@@ -117,10 +117,24 @@ light and region records. The GLB uses shared runtime illumination. Only the
 `Chroma_MPLBasicAT.fx` cutouts apply packed mesh alpha through `COLOR_0`.
 
 For v2, `lighting` reports the retained inline records and `source_lighting` is
-omitted. Terrain and included placements require nonempty inline word arrays
-matching their current vertex pools. A count match describes only the current
-pool shape. Exclusion rows describe their actual inline slices, including empty
-slices.
+omitted. Terrain record zero and ordinary included placements require nonempty
+inline word arrays matching their current vertex pools. Exclusion rows describe
+their actual inline slices, including empty slices.
+
+A larger placement array can also pass when a same-stem `.lod` member in the
+selected archive identifies its complete ordered visual pool. The flat EQLOD
+list must start at the selected base model and name distinct structurally valid
+EQGM v3 models with no bones. Lookup uses case-folded exact member names and
+validates the complete numeric fields. A named collision member is retained in
+the metadata and excluded from the checked visual count. Each placement must
+match the complete visual sum.
+
+The optional `lod_lighting` table gives each verified chain's original member
+identity, ordered visual member identities and vertex counts. Matched
+placement rows reference a chain through `lod_chain_index` while retaining
+their own lighting digest. The preview still uses base geometry and leaves
+all inline lighting words unapplied. The strict public geometry builder and
+the raw source diagnostic continue to compare counts to the current pool.
 
 For v1, `lighting` is empty and `source_lighting` reports
 `descriptor_version: 1` with handling `external-not-inspected-unapplied`. The
@@ -137,7 +151,10 @@ in the error. This includes `max_member_bytes` and `max_decoded_pixel_bytes`
 for both 2D images and cubes. The standalone `CubeValidationLimits` maxima are
 also reduce-only and produce field-specific errors when raised.
 
-The `EqgPbrLimits.lighting` budgets govern v2 inline diagnostic work. A v1
+The `EqgPbrLimits.lighting` budgets govern v2 inline diagnostic work and
+cumulative EQLOD dependency reads. The resolver charges dependency bytes,
+records and names before extracting or parsing the relevant records. Preview
+report, vertex and index limits also bound this verification. A v1
 preview does no lighting diagnostic work and accepts zero values for those
 budgets. The loader checks all lighting maxima before I/O for both versions, so
 raised values still refuse. The v1 status consumes report budget under the
