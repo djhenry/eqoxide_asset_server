@@ -5,6 +5,7 @@ mod descriptor_versions;
 mod lod_lighting;
 use crate::{
     eqg::DescriptorSource,
+    source_material::decode_static_texture,
     static_scene::{StaticAlphaMode, StaticSurfaceModel},
 };
 use libeq_pfs::PfsWriter;
@@ -13,6 +14,7 @@ use std::{io::Cursor, path::PathBuf};
 mod cbse_profile;
 mod mplbasicat_profile;
 mod mplbump2uv_profile;
+mod mplbumpat_profile;
 
 // These fixtures author source bytes independently of the resolver's schema table.
 const FAMILIES: &[(&str, &[(&str, u32)])] = &[
@@ -279,7 +281,7 @@ fn inventory_selection_includes_v1_sole_placement_zero_but_excludes_v2_metadata(
     for version in [1, 2] {
         std::fs::write(&f.descriptor, sole_object_descriptor(version)).unwrap();
         let source = load_binary_zone(&f.archive, DescriptorSource::Loose(&f.descriptor)).unwrap();
-        let used = used_materials(&source).unwrap();
+        let used = used_materials(&source, None).unwrap();
         assert_eq!(used.contains(&(0, 0)), true);
         assert_eq!(
             used.contains(&(1, 0)),

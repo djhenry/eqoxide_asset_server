@@ -67,6 +67,16 @@ pub fn decode_static_texture(
     bytes: &[u8],
     policy: TextureDecodePolicy,
 ) -> Result<StaticTexture> {
+    decode_static_texture_checked(name, bytes, policy, |_| Ok(()))
+}
+
+/// Inspect the already-decoded samples before lossless PNG normalization.
+pub(crate) fn decode_static_texture_checked(
+    name: impl Into<String>,
+    bytes: &[u8],
+    policy: TextureDecodePolicy,
+    inspect: impl FnOnce(&image::DynamicImage) -> Result<()>,
+) -> Result<StaticTexture> {
     let name = name.into();
     let rgba = crate::convert::decode_texture_rgba(
         bytes,
@@ -74,6 +84,7 @@ pub fn decode_static_texture(
         &name,
         crate::convert::TextureDecodeProfile::Static,
     )?;
+    inspect(&rgba)?;
     let png_bytes = crate::convert::encode_texture_rgba_png(&rgba, &name)?;
     anyhow::ensure!(
         png_bytes.len() <= crate::static_scene::MAX_TEXTURE_BYTES,

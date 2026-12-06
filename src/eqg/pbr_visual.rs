@@ -19,8 +19,8 @@ use super::{
 };
 use crate::{
     source_material::{
-        decode_static_texture, has_cube_marker, validate_environment_cube, CubeValidationLimits,
-        TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
+        decode_static_texture_checked, has_cube_marker, validate_environment_cube,
+        CubeValidationLimits, TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
     },
     static_scene::{StaticMaterialPolicy, StaticScene},
 };
@@ -135,6 +135,7 @@ pub enum TextureRole {
     Normal,
     Coverage,
     Environment,
+    Fallback,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceUse {
@@ -172,6 +173,9 @@ fn charge(total: &mut usize, n: usize, cap: usize, what: &str) -> Result<()> {
     Ok(())
 }
 fn text(table: &[u8], offset: u32, l: &EqgPbrLimits) -> Result<String> {
+    Ok(text_ref(table, offset, l)?.to_owned())
+}
+fn text_ref<'a>(table: &'a [u8], offset: u32, l: &EqgPbrLimits) -> Result<&'a str> {
     let b = table
         .get(offset as usize..)
         .context("invalid string offset")?;
@@ -181,7 +185,7 @@ fn text(table: &[u8], offset: u32, l: &EqgPbrLimits) -> Result<String> {
         .position(|&b| b == 0)
         .context("unterminated or oversized string")?;
     ensure!(end <= l.max_name_bytes, "string byte limit exceeded");
-    Ok(std::str::from_utf8(&b[..end])?.to_owned())
+    Ok(std::str::from_utf8(&b[..end])?)
 }
 fn source_budget(s: &BinaryZoneScene, l: &EqgPbrLimits) -> Result<report::BudgetReport> {
     let mut b = report::BudgetReport::default();
@@ -304,7 +308,11 @@ fn source_budget(s: &BinaryZoneScene, l: &EqgPbrLimits) -> Result<report::Budget
     }
     Ok(b)
 }
-fn used_materials(s: &BinaryZoneScene) -> Result<BTreeSet<(usize, usize)>> {
+// Inventory selects the same rows but does not evaluate cutout inputs.
+fn used_materials(
+    s: &BinaryZoneScene,
+    preview_limits: Option<&EqgPbrLimits>,
+) -> Result<BTreeSet<(usize, usize)>> {
     let mut terrains = s
         .meshes
         .iter()
@@ -326,12 +334,24 @@ fn used_materials(s: &BinaryZoneScene) -> Result<BTreeSet<(usize, usize)>> {
     let mut keys = BTreeSet::new();
     for mi in used {
         let m = &s.meshes[mi];
+        let mut bump_scales = BTreeMap::new();
         for t in &m.triangles {
             match super::surface::assess(t.material_index, m.materials.len(), t.flags)
                 .render_reference
             {
                 super::surface::RenderReference::Material => {
-                    keys.insert((mi, t.material_index as usize));
+                    let ordinal = t.material_index as usize;
+                    let first_use = keys.insert((mi, ordinal));
+                    if let Some(limits) = preview_limits {
+                        if first_use {
+                            if let Some(scale) = selected_bump_scale(m, mi, ordinal, limits)? {
+                                bump_scales.insert(ordinal, scale);
+                            }
+                        }
+                        if let Some(&scale) = bump_scales.get(&ordinal) {
+                            validate_bump_triangle(m, mi, ordinal, t.vertex_indices, scale)?;
+                        }
+                    }
                 }
                 super::surface::RenderReference::Sentinel => {}
                 _ => bail!("invalid required material reference"),
@@ -340,6 +360,113 @@ fn used_materials(s: &BinaryZoneScene) -> Result<BTreeSet<(usize, usize)>> {
     }
     Ok(keys)
 }
+fn selected_bump_scale(
+    mesh: &super::zon::ZoneMesh,
+    mesh_index: usize,
+    ordinal: usize,
+    limits: &EqgPbrLimits,
+) -> Result<Option<f32>> {
+    let material = &mesh.materials[ordinal];
+    let shader = text_ref(
+        &mesh.string_table,
+        material.shader_offset.context("unresolved shader")?,
+        limits,
+    )?;
+    if shader != materials::CHROMA_MPL_BUMP_AT {
+        return Ok(None);
+    }
+    ensure!(
+        mesh.version == 3,
+        "mesh {mesh_index} material table ordinal {ordinal} requires mesh v3 packed vertex alpha"
+    );
+    for property in &material.properties {
+        if property.kind == 0
+            && text_ref(&mesh.string_table, property.name_offset, limits)? == "e_fCoverageScale0"
+        {
+            let scale = f32::from_bits(property.value);
+            ensure!(scale.is_finite(), "nonfinite MPLBumpAT coverage scale");
+            return Ok(Some(scale));
+        }
+    }
+    // Missing or mistyped scales are diagnosed by the exact schema check.
+    Ok(None)
+}
+
+fn validate_bump_triangle(
+    mesh: &super::zon::ZoneMesh,
+    mesh_index: usize,
+    ordinal: usize,
+    indices: [u32; 3],
+    scale: f32,
+) -> Result<()> {
+    for index in indices {
+        let vertex = mesh
+            .vertices
+            .get(index as usize)
+            .context("MPLBumpAT triangle vertex index out of range")?;
+        let alpha = vertex.color.context("missing MPLBumpAT vertex alpha")? >> 24;
+        ensure!(
+            alpha >= 96,
+            "mesh {mesh_index} material table ordinal {ordinal} requires vertex alpha at least 96"
+        );
+        ensure!(
+            vertex.uv0.iter().all(|uv| (uv * scale).is_finite()),
+            "MPLBumpAT coverage scale yields nonfinite UV0"
+        );
+    }
+    Ok(())
+}
+
+// Exact legacy, single-level layout used by the scoped MPLBumpAT reduction.
+fn bump_coverage_shape(data: &[u8]) -> Result<(u32, u32)> {
+    ensure!(
+        data.len() >= 128 && data.starts_with(b"DDS "),
+        "MPLBumpAT coverage requires a complete BC3 DDS header"
+    );
+    let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    ensure!(
+        word(4) == 124
+            && word(76) == 32
+            && word(80) == 4
+            && data[84..88] == *b"DXT5"
+            && (88..=104).step_by(4).all(|at| word(at) == 0),
+        "MPLBumpAT coverage requires legacy BC3 DDS pixel metadata"
+    );
+    ensure!(
+        word(8) == 0x81007
+            && word(24) == 0
+            && word(28) == 0
+            && word(108) == 0x1000
+            && [word(112), word(116), word(120)] == [0; 3],
+        "MPLBumpAT coverage requires one 2D BC3 level"
+    );
+    let (width, height) = (word(16), word(12));
+    let max = crate::static_scene::MAX_TEXTURE_DIMENSION;
+    ensure!(
+        width != 0
+            && height != 0
+            && width <= max
+            && height <= max
+            && width.is_multiple_of(4)
+            && height.is_multiple_of(4),
+        "MPLBumpAT coverage dimensions must be bounded nonzero multiples of four"
+    );
+    // Aligned BC3 blocks contain sixteen bytes for sixteen texels.
+    let bytes = pixel_work(width, height, 1)?;
+    ensure!(
+        bytes == word(20) as usize && bytes == data.len() - 128,
+        "MPLBumpAT coverage payload length does not match the sole BC3 level"
+    );
+    Ok((width, height))
+}
+
+fn pixel_work(width: u32, height: u32, bytes_per_pixel: usize) -> Result<usize> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|v| v.checked_mul(bytes_per_pixel))
+        .context("decoded pixel work overflow")
+}
+
 fn read_descriptor(
     archive: &mut archive::Archive,
     descriptor: DescriptorSource<'_>,
@@ -425,7 +552,7 @@ pub fn load_eqg_pbr_preview(
     budget.archive_bytes = std::fs::metadata(path)?.len();
     budget.archive_advertised_bytes = archive.advertised_bytes;
     budget.descriptor_bytes = descriptor_bytes.len();
-    let used = used_materials(&source)?;
+    let used = used_materials(&source, Some(l))?;
     charge(
         &mut budget.report_records,
         used.len()
@@ -442,6 +569,7 @@ pub fn load_eqg_pbr_preview(
         l.max_total_name_bytes,
         "material projection string",
     )?;
+    let mut bump_coverage_resources = BTreeSet::new();
     let mut material_rows = Vec::new();
     let mut resources: Vec<PreservedResource> = Vec::new();
     let mut resource_index = BTreeMap::new();
@@ -541,6 +669,9 @@ pub fn load_eqg_pbr_preview(
                         requested_name: requested,
                         role,
                     });
+                    if shader == materials::CHROMA_MPL_BUMP_AT && role == TextureRole::Coverage {
+                        bump_coverage_resources.insert(ri);
+                    }
                     p.resource_index = Some(ri);
                 }
             }
@@ -570,6 +701,20 @@ pub fn load_eqg_pbr_preview(
     let mut resource_rows = Vec::new();
     let mut output_textures = BTreeMap::new();
     for (ri, r) in resources.iter().enumerate() {
+        let bump_coverage = if bump_coverage_resources.contains(&ri) {
+            let (width, height) = bump_coverage_shape(&r.bytes)
+                .with_context(|| format!("validate MPLBumpAT coverage {:?}", r.exact_name))?;
+            // Ordinary decode/normalization work plus the one alpha byte inspected per texel.
+            charge(
+                &mut budget.decoded_pixel_bytes,
+                pixel_work(width, height, 9)?,
+                l.max_decoded_pixel_bytes,
+                "decoded pixel work",
+            )?;
+            true
+        } else {
+            false
+        };
         let (width, height, png_bytes, out, environment_cube) = if has_cube_marker(&r.bytes) {
             ensure!(
                 r.uses.iter().all(|u| u.role == TextureRole::Environment),
@@ -623,25 +768,40 @@ pub fn load_eqg_pbr_preview(
                 Some(metadata),
             )
         } else {
-            let texture =
-                decode_static_texture(&r.exact_name, &r.bytes, TextureDecodePolicy::PreserveRgba)
-                    .with_context(|| format!("validate required image {:?}", r.exact_name))?;
+            let texture = decode_static_texture_checked(
+                &r.exact_name,
+                &r.bytes,
+                TextureDecodePolicy::PreserveRgba,
+                |image| {
+                    if bump_coverage {
+                        let rgba = image.as_rgba8().context("expected BC3 RGBA8 coverage")?;
+                        ensure!(
+                            rgba.as_raw()
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .all(|pixel| pixel[3] == 255),
+                            "MPLBumpAT requires opaque coverage alpha"
+                        );
+                    }
+                    Ok(())
+                },
+            )
+            .with_context(|| format!("validate required image {:?}", r.exact_name))?;
             ensure!(
                 texture.png_bytes.len() >= 24,
                 "normalized PNG header missing"
             );
             let width = u32::from_be_bytes(texture.png_bytes[16..20].try_into()?);
             let height = u32::from_be_bytes(texture.png_bytes[20..24].try_into()?);
-            let work = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|v| v.checked_mul(8))
-                .context("decoded pixel work overflow")?;
-            charge(
-                &mut budget.decoded_pixel_bytes,
-                work,
-                l.max_decoded_pixel_bytes,
-                "decoded pixel work",
-            )?;
+            if !bump_coverage {
+                charge(
+                    &mut budget.decoded_pixel_bytes,
+                    pixel_work(width, height, 8)?,
+                    l.max_decoded_pixel_bytes,
+                    "decoded pixel work",
+                )?;
+            }
             charge(
                 &mut budget.normalized_png_bytes,
                 texture.png_bytes.len(),
@@ -701,7 +861,8 @@ pub fn load_eqg_pbr_preview(
         row.base_color_factor = Some(mat.base_color);
         row.double_sided = Some(mat.double_sided);
         row.surface = Some(surface);
-        let mesh_vertex_alpha = row.shader == materials::CHROMA_MPL_BASIC_AT;
+        let bump = row.shader == materials::CHROMA_MPL_BUMP_AT;
+        let mesh_vertex_alpha = bump || row.shader == materials::CHROMA_MPL_BASIC_AT;
         applies_mesh_vertex_alpha |= mesh_vertex_alpha;
         let vertex_decision = match (mesh_vertex_alpha, source.version) {
             (true, 1) => "direct: v3 packed mesh alpha in white COLOR_0; packed RGB and UV1 omitted",
@@ -715,6 +876,12 @@ pub fn load_eqg_pbr_preview(
             vertex_decision.into(),
             "omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into(),
         ];
+        if bump {
+            row.decisions.push(
+                "reduced: MASK 48/255 at unity tint with opaque coverage alpha and used vertex alpha at least 96/255; fallback sampling omitted"
+                    .into(),
+            );
+        }
         if row.normal_source_absence.is_some() {
             row.decisions.push(NORMAL_ABSENCE_DECISION.into());
         }
