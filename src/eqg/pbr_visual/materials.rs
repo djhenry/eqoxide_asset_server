@@ -9,6 +9,11 @@ const C: (&str, u32) = ("e_TextureCoverage0", 2);
 const S: (&str, u32) = ("e_fShininess0", 0);
 const F: (&str, u32) = ("e_TextureFallback0", 2);
 const CS: (&str, u32) = ("e_fCoverageScale0", 0);
+const SLIDE_1_X: (&str, u32) = ("e_fSlide1X", 0);
+const SLIDE_1_Y: (&str, u32) = ("e_fSlide1Y", 0);
+const SLIDE_2_X: (&str, u32) = ("e_fSlide2X", 0);
+const SLIDE_2_Y: (&str, u32) = ("e_fSlide2Y", 0);
+pub(super) const WATERFALL: &str = "Opaque_MaxWaterFall.fx";
 pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
 pub(super) const CHROMA_MPL_BUMP_AT: &str = "Chroma_MPLBumpAT.fx";
 
@@ -48,6 +53,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
         ],
         "Opaque_MaxCBSG1.fx" | "Opaque_MaxCBS1.fx" => &[D, N, S],
         CHROMA_MPL_BASIC_AT => &[D],
+        WATERFALL => &[D, SLIDE_1_X, SLIDE_1_Y, SLIDE_2_X, SLIDE_2_Y],
         CHROMA_MPL_BUMP_AT => &[C, D, F, N, CS],
         "Opaque_MaxWater.fx" => match property_count {
             9 => &WATER_PROPERTIES[..9],
@@ -87,7 +93,7 @@ pub(super) fn role(name: &str) -> Result<TextureRole> {
 pub(super) fn material(name: String, shader: &str, texture_index: usize) -> StaticMaterial {
     let water = shader == "Opaque_MaxWater.fx";
     let alpha_mode = match shader {
-        "Opaque_MaxWater.fx" | ALPHA_MPL_BASIC_A => StaticAlphaMode::Blend,
+        "Opaque_MaxWater.fx" | WATERFALL | ALPHA_MPL_BASIC_A => StaticAlphaMode::Blend,
         "Chroma_MaxC1.fx" | "Chroma_MaxCB1.fx" => StaticAlphaMode::Mask {
             cutoff: 192.0 / 255.0,
         },
@@ -111,7 +117,7 @@ pub(super) fn material(name: String, shader: &str, texture_index: usize) -> Stat
 pub(super) fn surface(shader: &str) -> StaticSurfaceModel {
     StaticSurfaceModel::Pbr {
         metallic: 0.,
-        roughness: if shader == "Opaque_MaxWater.fx" {
+        roughness: if matches!(shader, "Opaque_MaxWater.fx" | WATERFALL) {
             0.2
         } else {
             1.
