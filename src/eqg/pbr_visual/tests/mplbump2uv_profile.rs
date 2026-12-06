@@ -1,6 +1,7 @@
 use super::*;
 
-const SHADER: &str = "Opaque_MPLBump2UV.fx";
+const BUMP_SHADER: &str = "Opaque_MPLBump2UV.fx";
+const GB_SHADER: &str = "Opaque_MPLGB2UV.fx";
 const DIFFUSE: &str = "e_TextureDiffuse0";
 const NORMAL: &str = "e_TextureNormal0";
 const COVERAGE: &str = "e_TextureCoverage0";
@@ -54,11 +55,20 @@ fn fixture(
 
 #[test]
 fn mplbump2uv_preserves_auxiliary_inputs_and_bakes_opaque_uv0() {
+    assert_opaque_uv0_export(BUMP_SHADER);
+}
+
+#[test]
+fn mplgb2uv_preserves_auxiliary_inputs_and_bakes_opaque_uv0() {
+    assert_opaque_uv0_export(GB_SHADER);
+}
+
+fn assert_opaque_uv0_export(shader: &str) {
     let diffuse = png();
     let normal = image_bytes([128, 128, 255, 1]);
     let coverage = image_bytes([23, 45, 67, 89]);
     let f = fixture(
-        SHADER,
+        shader,
         PROPERTIES,
         Some(normal.clone()),
         Some(coverage.clone()),
@@ -157,19 +167,29 @@ fn mplbump2uv_preserves_auxiliary_inputs_and_bakes_opaque_uv0() {
 
 #[test]
 fn mplbump2uv_requires_exact_shader_and_typed_property_set() {
-    for (shader, props, diagnostic) in [
+    assert_exact_typed_schema(BUMP_SHADER);
+}
+
+#[test]
+fn mplgb2uv_requires_exact_shader_and_typed_property_set() {
+    assert_exact_typed_schema(GB_SHADER);
+}
+
+fn assert_exact_typed_schema(shader: &str) {
+    let wrong_case = shader.replace(".fx", ".FX");
+    for (candidate, props, diagnostic) in [
         (
-            "Opaque_MPLBump2UV.FX",
+            wrong_case.as_str(),
             PROPERTIES,
             "unsupported required shader",
         ),
         (
-            SHADER,
+            shader,
             &[(DIFFUSE, 2), (NORMAL, 2)][..],
             "cardinality mismatch",
         ),
         (
-            SHADER,
+            shader,
             &[
                 (DIFFUSE, 2),
                 (NORMAL, 2),
@@ -179,17 +199,17 @@ fn mplbump2uv_requires_exact_shader_and_typed_property_set() {
             "cardinality mismatch",
         ),
         (
-            SHADER,
+            shader,
             &[(DIFFUSE, 2), (NORMAL, 2), (NORMAL, 2)][..],
             "duplicate material property",
         ),
         (
-            SHADER,
+            shader,
             &[(DIFFUSE, 2), (NORMAL, 2), (COVERAGE, 0)][..],
             "wrong-kind",
         ),
     ] {
-        let f = fixture(shader, props, Some(png()), Some(png()));
+        let f = fixture(candidate, props, Some(png()), Some(png()));
         assert_eq!(inventory(&f).unsupported_required_materials, 2);
         let error = format!("{:#}", f.load().unwrap_err());
         assert!(error.contains(diagnostic), "{error}");
@@ -198,6 +218,15 @@ fn mplbump2uv_requires_exact_shader_and_typed_property_set() {
 
 #[test]
 fn mplbump2uv_still_validates_preserved_auxiliary_images() {
+    assert_auxiliary_image_validation(BUMP_SHADER);
+}
+
+#[test]
+fn mplgb2uv_still_validates_preserved_auxiliary_images() {
+    assert_auxiliary_image_validation(GB_SHADER);
+}
+
+fn assert_auxiliary_image_validation(shader: &str) {
     for (normal, coverage, member, invalid) in [
         (None, Some(png()), "normal.png", false),
         (Some(png()), None, "coverage.png", false),
@@ -214,7 +243,7 @@ fn mplbump2uv_still_validates_preserved_auxiliary_images() {
             true,
         ),
     ] {
-        let f = fixture(SHADER, PROPERTIES, normal, coverage);
+        let f = fixture(shader, PROPERTIES, normal, coverage);
         let inventory = inventory(&f);
         assert_eq!(inventory.unsupported_required_materials, 0);
         assert_eq!(inventory.readiness, "not-evaluated");

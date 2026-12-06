@@ -31,7 +31,8 @@ repeated terrain placements are reported as exclusions. A placement that points
 to a null model-table slot refuses.
 
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
-`Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
+`Opaque_MPLBump2UV.fx`, `Opaque_MPLGB2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`,
+`Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
 `Chroma_MPLBasicAT.fx`,
@@ -55,11 +56,12 @@ These editable water scalars are authored appearance defaults, not physical
 measurements or a claim of 55 percent effective pixel opacity. Water motion,
 Fresnel, refraction, and environment arithmetic are omitted.
 
-`Opaque_MPLBump2UV.fx` requires exactly the three kind-2 properties
-`e_TextureDiffuse0`, `e_TextureNormal0`, and `e_TextureCoverage0`. It uses the
-ordinary opaque approximation with diffuse RGBA on UV0. The resolver preserves
-UV1 and referenced normal and coverage bytes as unapplied inputs. The preview
-omits native normal sampling and the UV1 coverage texture's effect on color.
+`Opaque_MPLBump2UV.fx` and `Opaque_MPLGB2UV.fx` both require exactly the three
+kind-2 properties `e_TextureDiffuse0`, `e_TextureNormal0`, and
+`e_TextureCoverage0`. Both use the ordinary opaque approximation with diffuse
+RGBA on UV0. The resolver preserves UV1 and referenced normal and coverage
+bytes as unapplied inputs. The preview omits native normal sampling and the
+UV1 coverage texture's effect on color.
 
 `Chroma_MPLBasicAT.fx` requires exactly one kind-2 `e_TextureDiffuse0`
 property and version-3 mesh vertices with packed colors. Its single-sided
