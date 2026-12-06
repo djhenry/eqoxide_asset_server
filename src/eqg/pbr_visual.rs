@@ -738,9 +738,15 @@ pub fn load_eqg_pbr_preview(
             },
         );
     }
+    let mut normalized_normals = Vec::new();
     let (bridged, lighting, lod_lighting) = match source.version {
         1 => (
-            static_scene::build_static_scene(&source, resolved, &l.bridge)?,
+            static_scene::build_static_scene_with_normal_policy(
+                &source,
+                resolved,
+                &l.bridge,
+                static_scene::NormalPolicy::NormalizeNearUnit(&mut normalized_normals),
+            )?,
             Vec::new(),
             Vec::new(),
         ),
@@ -750,6 +756,7 @@ pub fn load_eqg_pbr_preview(
                 resolved,
                 &l.bridge,
                 &l.lighting,
+                static_scene::NormalPolicy::NormalizeNearUnit(&mut normalized_normals),
                 |diagnostics, usage| {
                     lod_lighting::verify(&source, diagnostics, &mut archive, l, &mut budget, usage)
                 },
@@ -759,7 +766,7 @@ pub fn load_eqg_pbr_preview(
         }
         _ => bail!("static PBR preview requires descriptor version 1 or 2"),
     };
-    let geometry = report::geometry(&source, &bridged, used.len())?;
+    let geometry = report::geometry(&source, &bridged, used.len(), &normalized_normals)?;
     let scene = bridged.scene;
     let mut models = Vec::new();
     for (i, m) in source.meshes.iter().enumerate() {

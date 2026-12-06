@@ -30,6 +30,12 @@ lighting metadata and requires it even for a terrain-only preview. Unassigned an
 repeated terrain placements are reported as exclusions. A placement that points
 to a null model-table slot refuses.
 
+The static preview accepts finite source normals with lengths from 0.99 to
+1.01. Normals outside the writer's unit-length tolerance are normalized in the
+visual output. The source normal words stay intact. When an emitted mesh has
+repairs, its geometry report counts them in `normalized_normals`. The public
+EQG bridge entry points still require unit-length source normals.
+
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
