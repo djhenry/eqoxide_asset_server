@@ -720,6 +720,8 @@ pub fn load_eqg_pbr_preview(
         }
         if row.shader == "Opaque_MaxWater.fx" {
             row.decisions.push("approximated: static water alpha 0.55, roughness 0.2, double sided; motion/Fresnel/refraction/environment omitted".into());
+        } else if row.shader == materials::WATERFALL {
+            row.decisions.push("approximated: static waterfall RGBA on UV0, roughness 0.2, single sided; slide inputs preserved and unapplied".into());
         } else {
             row.decisions
                 .push("default: factor RGBA 1, roughness 1, single sided".into());

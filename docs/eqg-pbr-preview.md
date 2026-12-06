@@ -35,10 +35,10 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
 `Chroma_MPLBasicAT.fx`,
-`Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
+`Opaque_MaxWater.fx`, `Opaque_MaxWaterFall.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
 
-Water accepts two exact typed property sets. Both include diffuse, normal,
+`Opaque_MaxWater.fx` accepts two exact typed property sets. Both include diffuse, normal,
 Fresnel bias and power, reflection amount and color, and two water colors. The
 twelve-property set adds four slide scalars. The nine-property set adds the
 environment texture. Other families each have one exact typed set. Missing,
@@ -48,12 +48,19 @@ Structural source validity is required globally.
 
 Ordinary materials use white RGBA factors, metallic 0, roughness 1, OPAQUE, and
 single sided rendering. `Chroma_MaxC1.fx` and `Chroma_MaxCB1.fx` use MASK at
-192/255 with static tint alpha 1. Water uses preserved diffuse alpha multiplied
-once by a material alpha factor of 0.55, metallic 0, roughness 0.2, BLEND, and
+192/255 with static tint alpha 1. `Opaque_MaxWater.fx` uses preserved diffuse
+alpha multiplied once by a material alpha factor of 0.55, metallic 0,
+roughness 0.2, BLEND, and
 double sided rendering.
 These editable water scalars are authored appearance defaults, not physical
 measurements or a claim of 55 percent effective pixel opacity. Water motion,
 Fresnel, refraction, and environment arithmetic are omitted.
+
+`Opaque_MaxWaterFall.fx` requires kind-2 `e_TextureDiffuse0` and all four
+kind-0 slide properties. The fixed-phase preview uses single-sided BLEND,
+unit material alpha, metallic 0 and authored roughness 0.2. It samples
+diffuse RGBA together on the original UV0. The four slide values stay in
+source metadata. Independent color and alpha scrolling stays unapplied.
 
 `Opaque_MPLBump2UV.fx` requires exactly the three kind-2 properties
 `e_TextureDiffuse0`, `e_TextureNormal0`, and `e_TextureCoverage0`. It uses the
