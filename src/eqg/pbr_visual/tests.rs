@@ -2,6 +2,7 @@ mod source_profiles;
 
 use super::*;
 mod descriptor_versions;
+mod exact_zero_area;
 mod lod_lighting;
 use crate::{
     eqg::DescriptorSource,

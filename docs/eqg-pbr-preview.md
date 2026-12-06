@@ -30,6 +30,17 @@ lighting metadata and requires it even for a terrain-only preview. Unassigned an
 repeated terrain placements are reported as exclusions. A placement that points
 to a null model-table slot refuses.
 
+The static preview omits faces with coincident stored positions or three
+positions on one coordinate axis. The `excluded_exact_zero_area_faces` report
+counts both reasons per source mesh and distinguishes material faces from
+sentinels. Sentinel totals include the excluded subset. Other zero-area
+faces still fail validation. Source triangles and vertex pools are retained.
+
+Materials used only on omitted faces remain in the source and inventory
+rows without a visual binding or texture lookup. Inventory `required` counts
+materials with surviving source references in selected meshes. The public EQG
+geometry bridge retains strict source triangle validation.
+
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
@@ -226,9 +237,10 @@ with a dash, or `--descriptor-file=--zone.zon` for a dash-prefixed selector valu
 `EqgPbrMaterialInventory`. It retains every material keyed by mesh and table
 ordinal, including duplicate declared IDs, raw offsets, shader names or nulls,
 and ordered properties with exact kind/value words and kind-2 strings. Repeated
-model slots refer to one mesh. Required materials are those referenced by
-nonsentinel terrain triangles and selected object placements. Descriptor v1
-includes placement zero; v2 excludes its terrain-lighting metadata record.
+model slots refer to one mesh. Required materials are referenced by surviving
+material triangles in the terrain and selected placed objects. Both exact
+zero-area exclusions apply when finding these references. Descriptor v1 includes
+placement zero; v2 excludes its terrain-lighting metadata record.
 
 Every required material is checked against the same exact typed schema policy
 as the preview. All incompatible rows are reported together, including unknown

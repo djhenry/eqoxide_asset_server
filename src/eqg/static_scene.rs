@@ -111,8 +111,17 @@ pub fn build_static_scene(
     resolved: ResolvedZoneVisual,
     limits: &BridgeLimits,
 ) -> Result<BridgedStaticScene> {
-    let validated = validate_bridge(source, &resolved, limits, ExtensionPolicy::Strict)?;
-    build_validated_geometry(source, resolved, validated)
+    build_static_scene_with_face_policy(source, resolved, limits, FacePolicy::Strict)
+}
+
+pub(super) fn build_static_scene_with_face_policy(
+    source: &BinaryZoneScene,
+    resolved: ResolvedZoneVisual,
+    limits: &BridgeLimits,
+    faces: FacePolicy<'_>,
+) -> Result<BridgedStaticScene> {
+    let validated = validate_bridge(source, &resolved, limits, ExtensionPolicy::Strict, &faces)?;
+    build_validated_geometry(source, resolved, validated, faces)
 }
 
 /// Preserve every descriptor-v2 extension slice without applying source lighting.
@@ -135,6 +144,7 @@ pub fn build_static_scene_with_unapplied_v2_lighting<'a>(
         resolved,
         bridge_limits,
         lighting_limits,
+        FacePolicy::Strict,
         |diagnostics, _| {
             for target in &diagnostics.targets {
                 require_current_lighting_pool(target)?;
@@ -166,6 +176,7 @@ pub(super) fn build_static_scene_with_verified_v2_lighting<'a, R>(
     resolved: ResolvedZoneVisual,
     bridge_limits: &BridgeLimits,
     lighting_limits: &lighting::DiagnosticLimits,
+    faces: FacePolicy<'_>,
     verify: impl FnOnce(&lighting::LightingDiagnostics<'a>, lighting::DiagnosticUsage) -> Result<R>,
 ) -> Result<(BridgedUnappliedLightingScene<'a>, R)> {
     ensure!(
@@ -181,10 +192,11 @@ pub(super) fn build_static_scene_with_verified_v2_lighting<'a, R>(
         &resolved,
         bridge_limits,
         ExtensionPolicy::PreserveV2Unapplied,
+        &faces,
     )?;
     let (lighting, usage) = lighting::diagnose_with_usage(source, &[], lighting_limits)?;
     let verified = verify(&lighting, usage)?;
-    let geometry = build_validated_geometry(source, resolved, validated)?;
+    let geometry = build_validated_geometry(source, resolved, validated, faces)?;
     Ok((
         BridgedUnappliedLightingScene { geometry, lighting },
         verified,
@@ -196,6 +208,60 @@ enum ExtensionPolicy {
     Strict,
     PreserveV2Unapplied,
 }
+pub(super) enum FacePolicy<'a> {
+    Strict,
+    /// Record exclusions once per source mesh, ahead of instance expansion.
+    OmitExactZeroArea(&'a mut Vec<ExactZeroAreaFaceCounts>),
+}
+
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct ExactZeroAreaFaceCounts {
+    pub material_coincident: usize,
+    pub material_axis_collinear: usize,
+    pub sentinel_coincident: usize,
+    pub sentinel_axis_collinear: usize,
+}
+
+impl ExactZeroAreaFaceCounts {
+    pub(super) fn is_empty(&self) -> bool {
+        self.material_coincident == 0
+            && self.material_axis_collinear == 0
+            && self.sentinel_coincident == 0
+            && self.sentinel_axis_collinear == 0
+    }
+
+    fn record(&mut self, reason: ExactZeroArea, sentinel: bool) {
+        let count = match (reason, sentinel) {
+            (ExactZeroArea::Coincident, false) => &mut self.material_coincident,
+            (ExactZeroArea::AxisCollinear, false) => &mut self.material_axis_collinear,
+            (ExactZeroArea::Coincident, true) => &mut self.sentinel_coincident,
+            (ExactZeroArea::AxisCollinear, true) => &mut self.sentinel_axis_collinear,
+        };
+        *count += 1;
+    }
+}
+
+pub(super) enum ExactZeroArea {
+    Coincident,
+    AxisCollinear,
+}
+
+pub(super) fn face_positions(mesh: &ZoneMesh, indices: [u32; 3]) -> Result<[[f32; 3]; 3]> {
+    let [Some(a), Some(b), Some(c)] = indices.map(|index| mesh.vertices.get(index as usize)) else {
+        bail!("triangle vertex out of range");
+    };
+    Ok([a.position, b.position, c.position])
+}
+
+/// Only stored-coordinate equality can prove the two allowed exclusions.
+pub(super) fn exact_zero_area_face([a, b, c]: [[f32; 3]; 3]) -> Option<ExactZeroArea> {
+    if a == b || b == c || a == c {
+        return Some(ExactZeroArea::Coincident);
+    }
+    let fixed_axes = (0..3).filter(|&axis| a[axis] == b[axis] && b[axis] == c[axis]);
+    (fixed_axes.count() >= 2).then_some(ExactZeroArea::AxisCollinear)
+}
+
 struct ValidatedBridge {
     terrain_index: usize,
     visits: usize,
@@ -208,6 +274,7 @@ fn validate_bridge(
     resolved: &ResolvedZoneVisual,
     limits: &BridgeLimits,
     extensions: ExtensionPolicy,
+    faces: &FacePolicy<'_>,
 ) -> Result<ValidatedBridge> {
     preflight(source, resolved, limits)?;
     if matches!(extensions, ExtensionPolicy::PreserveV2Unapplied) {
@@ -219,7 +286,7 @@ fn validate_bridge(
             "unapplied lighting does not accept resolved vertex colors"
         );
     }
-    validate_source(source)?;
+    validate_source(source, faces)?;
     validate_resources(source, resolved)?;
     let mut terrain = source
         .meshes
@@ -280,6 +347,7 @@ fn build_validated_geometry(
         terrain_index,
         visits,
     }: ValidatedBridge,
+    mut faces: FacePolicy<'_>,
 ) -> Result<BridgedStaticScene> {
     // No geometry or grouping arrays are allocated until aggregate input/output preflight passes.
     let mut used = vec![false; source.meshes.len()];
@@ -292,6 +360,10 @@ fn build_validated_geometry(
         light_count: source.lights.len(),
         ..BridgeReport::default()
     };
+    if let FacePolicy::OmitExactZeroArea(counts) = &mut faces {
+        counts.clear();
+        counts.resize(source.meshes.len(), ExactZeroAreaFaceCounts::default());
+    }
     for (pi, p) in source.placements.iter().enumerate() {
         let role = placement_role(source, pi, terrain_index)?;
         if let Some(role) = role {
@@ -316,21 +388,29 @@ fn build_validated_geometry(
     for (mi, m) in source.meshes.iter().enumerate() {
         let mut groups: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         for t in &m.triangles {
-            match surface::assess(t.material_index, m.materials.len(), t.flags).render_reference {
-                RenderReference::Sentinel => report.sentinel_triangles[mi] += 1,
-                RenderReference::Material if used[mi] => {
-                    let ordinal = t.material_index as usize;
-                    ensure!(
-                        resolved.bindings.contains_key(&(mi, ordinal)),
-                        "mesh {mi} material table ordinal {ordinal} lacks a binding"
-                    );
-                    groups.entry(ordinal).or_default().extend([
-                        t.vertex_indices[0],
-                        t.vertex_indices[2],
-                        t.vertex_indices[1],
-                    ]);
+            let reference =
+                surface::assess(t.material_index, m.materials.len(), t.flags).render_reference;
+            let sentinel = reference == RenderReference::Sentinel;
+            if sentinel {
+                report.sentinel_triangles[mi] += 1;
+            }
+            if let FacePolicy::OmitExactZeroArea(counts) = &mut faces {
+                if let Some(reason) = exact_zero_area_face(face_positions(m, t.vertex_indices)?) {
+                    counts[mi].record(reason, sentinel);
+                    continue;
                 }
-                _ => {}
+            }
+            if reference == RenderReference::Material && used[mi] {
+                let ordinal = t.material_index as usize;
+                ensure!(
+                    resolved.bindings.contains_key(&(mi, ordinal)),
+                    "mesh {mi} material table ordinal {ordinal} lacks a binding"
+                );
+                groups.entry(ordinal).or_default().extend([
+                    t.vertex_indices[0],
+                    t.vertex_indices[2],
+                    t.vertex_indices[1],
+                ]);
             }
         }
         if !used[mi] {
@@ -632,7 +712,13 @@ fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> R
                 .vertices
                 .len(),
         };
-        add(&mut output, samples, 16, l.max_output_bytes, "output payload")?;
+        add(
+            &mut output,
+            samples,
+            16,
+            l.max_output_bytes,
+            "output payload",
+        )?;
     }
     for m in &r.materials {
         add(&mut input, 32, 1, l.max_input_bytes, "input payload")?;
@@ -697,7 +783,7 @@ fn string_offset(last_nul: Option<usize>, offset: u32) -> Result<()> {
     );
     Ok(())
 }
-fn validate_source(s: &BinaryZoneScene) -> Result<()> {
+fn validate_source(s: &BinaryZoneScene, faces: &FacePolicy<'_>) -> Result<()> {
     ensure!(
         (1..=2).contains(&s.version),
         "unsupported descriptor version"
@@ -751,11 +837,11 @@ fn validate_source(s: &BinaryZoneScene) -> Result<()> {
         string_offset(last, l.name_offset)?;
     }
     for (mi, m) in s.meshes.iter().enumerate() {
-        validate_mesh(m).with_context(|| format!("mesh {mi}"))?;
+        validate_mesh(m, faces).with_context(|| format!("mesh {mi}"))?;
     }
     Ok(())
 }
-fn validate_mesh(m: &ZoneMesh) -> Result<()> {
+fn validate_mesh(m: &ZoneMesh, faces: &FacePolicy<'_>) -> Result<()> {
     ensure!((1..=3).contains(&m.version), "unsupported mesh version");
     ensure!(
         match m.kind {
@@ -805,20 +891,18 @@ fn validate_mesh(m: &ZoneMesh) -> Result<()> {
         );
     }
     for t in &m.triangles {
-        ensure!(
-            t.vertex_indices
-                .iter()
-                .all(|&v| (v as usize) < m.vertices.len()),
-            "triangle vertex out of range"
-        );
+        let positions = face_positions(m, t.vertex_indices)?;
         ensure!(
             surface::assess(t.material_index, m.materials.len(), t.flags).render_reference
                 != RenderReference::OutOfRange,
             "triangle material table ordinal out of range"
         );
-        let [a, b, c] = t
-            .vertex_indices
-            .map(|i| DVec3::from_array(m.vertices[i as usize].position.map(f64::from)));
+        if matches!(faces, FacePolicy::OmitExactZeroArea(_))
+            && exact_zero_area_face(positions).is_some()
+        {
+            continue;
+        }
+        let [a, b, c] = positions.map(|p| DVec3::from_array(p.map(f64::from)));
         ensure!(
             (b - a).cross(c - a).length_squared() > 0.,
             "degenerate triangle"

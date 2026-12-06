@@ -331,7 +331,10 @@ fn used_materials(s: &BinaryZoneScene) -> Result<BTreeSet<(usize, usize)>> {
                 .render_reference
             {
                 super::surface::RenderReference::Material => {
-                    keys.insert((mi, t.material_index as usize));
+                    let positions = static_scene::face_positions(m, t.vertex_indices)?;
+                    if static_scene::exact_zero_area_face(positions).is_none() {
+                        keys.insert((mi, t.material_index as usize));
+                    }
                 }
                 super::surface::RenderReference::Sentinel => {}
                 _ => bail!("invalid required material reference"),
@@ -738,9 +741,15 @@ pub fn load_eqg_pbr_preview(
             },
         );
     }
+    let mut excluded_faces = Vec::new();
     let (bridged, lighting, lod_lighting) = match source.version {
         1 => (
-            static_scene::build_static_scene(&source, resolved, &l.bridge)?,
+            static_scene::build_static_scene_with_face_policy(
+                &source,
+                resolved,
+                &l.bridge,
+                static_scene::FacePolicy::OmitExactZeroArea(&mut excluded_faces),
+            )?,
             Vec::new(),
             Vec::new(),
         ),
@@ -750,6 +759,7 @@ pub fn load_eqg_pbr_preview(
                 resolved,
                 &l.bridge,
                 &l.lighting,
+                static_scene::FacePolicy::OmitExactZeroArea(&mut excluded_faces),
                 |diagnostics, usage| {
                     lod_lighting::verify(&source, diagnostics, &mut archive, l, &mut budget, usage)
                 },
@@ -759,7 +769,7 @@ pub fn load_eqg_pbr_preview(
         }
         _ => bail!("static PBR preview requires descriptor version 1 or 2"),
     };
-    let geometry = report::geometry(&source, &bridged, used.len())?;
+    let geometry = report::geometry(&source, &bridged, used.len(), &excluded_faces)?;
     let scene = bridged.scene;
     let mut models = Vec::new();
     for (i, m) in source.meshes.iter().enumerate() {
