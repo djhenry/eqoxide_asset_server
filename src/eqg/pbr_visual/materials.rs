@@ -6,8 +6,10 @@ const D: (&str, u32) = ("e_TextureDiffuse0", 2);
 const N: (&str, u32) = ("e_TextureNormal0", 2);
 const C: (&str, u32) = ("e_TextureCoverage0", 2);
 const S: (&str, u32) = ("e_fShininess0", 0);
+const F: (&str, u32) = ("e_TextureFallback0", 2);
 const CS: (&str, u32) = ("e_fCoverageScale0", 0);
 pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
+pub(super) const CHROMA_MPL_BUMP_AT: &str = "Chroma_MPLBumpAT.fx";
 
 // The nine-field form omits the slide suffix. The twelve-field form omits
 // the environment property at the start of the complete thirteen-field set.
@@ -45,6 +47,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
         ],
         "Opaque_MaxCBSG1.fx" | "Opaque_MaxCBS1.fx" => &[D, N, S],
         CHROMA_MPL_BASIC_AT => &[D],
+        CHROMA_MPL_BUMP_AT => &[C, D, F, N, CS],
         "Opaque_MaxWater.fx" => match property_count {
             9 => &WATER_PROPERTIES[..9],
             13 => &WATER_PROPERTIES,
@@ -76,6 +79,7 @@ pub(super) fn role(name: &str) -> Result<TextureRole> {
         "e_TextureNormal0" => TextureRole::Normal,
         "e_TextureCoverage0" => TextureRole::Coverage,
         "e_TextureEnvironment0" => TextureRole::Environment,
+        "e_TextureFallback0" => TextureRole::Fallback,
         _ => bail!("unsupported texture property"),
     })
 }
@@ -89,6 +93,9 @@ pub(super) fn material(name: String, shader: &str, texture_index: usize) -> Stat
         // With unity tint, the source doubled-alpha test reduces to this cutoff.
         CHROMA_MPL_BASIC_AT => StaticAlphaMode::Mask {
             cutoff: 96.0 / 255.0,
+        },
+        CHROMA_MPL_BUMP_AT => StaticAlphaMode::Mask {
+            cutoff: 48.0 / 255.0,
         },
         _ => StaticAlphaMode::Opaque,
     };

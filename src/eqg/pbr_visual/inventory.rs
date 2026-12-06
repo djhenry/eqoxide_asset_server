@@ -90,7 +90,7 @@ pub fn inspect_eqg_pbr_materials(
     budget.archive_bytes = std::fs::metadata(path)?.len();
     budget.archive_advertised_bytes = archive.advertised_bytes;
     budget.descriptor_bytes = bytes.len();
-    let required = used_materials(&source)?;
+    let required = used_materials(&source, None)?;
     let mut rows = Vec::new();
     let mut unsupported = 0;
     for (mi, mesh) in source.meshes.iter().enumerate() {
