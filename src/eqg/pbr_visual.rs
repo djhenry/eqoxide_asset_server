@@ -701,7 +701,10 @@ pub fn load_eqg_pbr_preview(
         row.base_color_factor = Some(mat.base_color);
         row.double_sided = Some(mat.double_sided);
         row.surface = Some(surface);
-        let mesh_vertex_alpha = row.shader == materials::CHROMA_MPL_BASIC_AT;
+        let mesh_vertex_alpha = matches!(
+            row.shader.as_str(),
+            materials::CHROMA_MPL_BASIC_AT | materials::ALPHA_MPL_BASIC_A
+        );
         applies_mesh_vertex_alpha |= mesh_vertex_alpha;
         let vertex_decision = match (mesh_vertex_alpha, source.version) {
             (true, 1) => "direct: v3 packed mesh alpha in white COLOR_0; packed RGB and UV1 omitted",
@@ -715,6 +718,11 @@ pub fn load_eqg_pbr_preview(
             vertex_decision.into(),
             "omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into(),
         ];
+        if row.shader == materials::ALPHA_MPL_BASIC_A {
+            row.decisions.push(
+                "approximated: standard BLEND uses diffuse times mesh alpha; native doubled opacity and tint omitted".into(),
+            );
+        }
         if row.normal_source_absence.is_some() {
             row.decisions.push(NORMAL_ABSENCE_DECISION.into());
         }
@@ -775,8 +783,8 @@ pub fn load_eqg_pbr_preview(
         s.verify()?;
     }
     let lighting_limitation = match (applies_mesh_vertex_alpha, source.version) {
-        (true, 1) => "Selected cutouts apply mesh alpha only. Packed RGB, secondary UVs and source parameters remain unapplied. External prelighting is uninspected and unapplied.",
-        (true, _) => "Selected cutouts apply mesh alpha only. Packed RGB, secondary UVs, source parameters and prelighting remain unapplied; count equality does not certify a native lighting consumer.",
+        (true, 1) => "Selected materials use packed mesh alpha through COLOR_0. Packed RGB, secondary UVs and source parameters remain unapplied. External prelighting is uninspected and unapplied.",
+        (true, _) => "Selected materials use packed mesh alpha through COLOR_0. Packed RGB, secondary UVs, source parameters and prelighting remain unapplied; count equality does not certify a native lighting consumer.",
         (false, 1) => "Raw packed colors, secondary UVs and source parameters are preserved and unapplied. External prelighting is uninspected and unapplied.",
         (false, _) => "Raw packed colors, secondary UVs, source parameters and prelighting are preserved and unapplied; count equality does not certify a native lighting consumer.",
     };

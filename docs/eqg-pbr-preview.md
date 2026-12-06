@@ -32,7 +32,7 @@ to a null model-table slot refuses.
 
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
-`Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
+`Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`, `Alpha_MPLBasicA.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
 `Chroma_MPLBasicAT.fx`,
 `Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
@@ -54,6 +54,14 @@ double sided rendering.
 These editable water scalars are authored appearance defaults, not physical
 measurements or a claim of 55 percent effective pixel opacity. Water motion,
 Fresnel, refraction, and environment arithmetic are omitted.
+
+`Alpha_MPLBasicA.fx` requires one kind-2 `e_TextureDiffuse0` and version-3 mesh
+vertices with packed alpha. The single-sided PBR material uses BLEND with
+factor alpha 1, preserved diffuse RGBA on UV0, and normalized mesh alpha in
+white `COLOR_0`. Standard BLEND uses the product of texture and vertex alpha.
+The native material doubles that product and clamps it. This preview leaves
+that operation, dynamic tint and prelighting unapplied, so partial opacity
+can be lower. The original diffuse alpha stays editable.
 
 `Opaque_MPLBump2UV.fx` requires exactly the three kind-2 properties
 `e_TextureDiffuse0`, `e_TextureNormal0`, and `e_TextureCoverage0`. It uses the
@@ -113,8 +121,9 @@ Environment cubes remain preserved and unapplied, with no output texture or PNG.
 Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
 row orientation, and UV0 are preserved. The resolver retains packed vertex
 RGB/alpha, secondary UVs, source parameters, raw auxiliary image bytes, and parsed
-light and region records. The GLB uses shared runtime illumination. Only the
-`Chroma_MPLBasicAT.fx` cutouts apply packed mesh alpha through `COLOR_0`.
+light and region records. The GLB uses shared runtime illumination.
+`Chroma_MPLBasicAT.fx` and `Alpha_MPLBasicA.fx` apply packed mesh alpha through
+`COLOR_0`.
 
 For v2, `lighting` reports the retained inline records and `source_lighting` is
 omitted. Terrain record zero and ordinary included placements require nonempty
