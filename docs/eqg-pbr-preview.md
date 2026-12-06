@@ -34,7 +34,7 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
-`Chroma_MPLBasicAT.fx`,
+`Chroma_MPLBasicAT.fx`, `Chroma_MPLBumpAT.fx`,
 `Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
 
@@ -63,10 +63,21 @@ omits native normal sampling and the UV1 coverage texture's effect on color.
 
 `Chroma_MPLBasicAT.fx` requires exactly one kind-2 `e_TextureDiffuse0`
 property and version-3 mesh vertices with packed colors. Its single-sided
-static MASK uses 96/255 with unity tint and diffuse RGBA on UV0. Only its
+static MASK uses 96/255 with unity tint and diffuse RGBA on UV0. Its
 primitives emit `COLOR_0` with white RGB and normalized source mesh alpha.
 The cutoff expresses the doubled-alpha test with static tint alpha 1. Packed
 RGB, secondary UVs and descriptor prelighting remain unapplied.
+
+`Chroma_MPLBumpAT.fx` requires kind-2 diffuse, normal, coverage and fallback
+texture properties plus kind-0 `e_fCoverageScale0`. Its static cutout uses
+single-sided MASK at 48/255 with unity tint, diffuse RGBA on UV0 and white
+`COLOR_0` carrying normalized mesh alpha. This reduction requires version-3
+mesh alpha of at least 96 on each referenced vertex, finite scaled UV0, and
+alpha 255 throughout the coverage DDS. A coverage image must be an aligned,
+single-level legacy BC3 DDS with exact payload length. Coverage RGB and the
+normal and fallback textures remain preserved and unapplied. The cutoff
+represents the primary bump pass's alpha equation in real arithmetic for the
+accepted inputs. The original diffuse-only pass uses 96/255 with unity tint.
 
 The two additional opaque spellings use the existing opaque scalar PBR defaults,
 with source interpretation verified against the native RoF2 client. The CB1
@@ -79,11 +90,11 @@ resource. Its raw source string/value remains unchanged, `resource_index` stays
 null, and `normal_source_absence: "ExactNone"` plus a decision records why no image
 is requested. Even a present archive member named `None` is ignored for that
 normal property. Other strings (including `none`, `NONE`, and `NoneExtra.PNG`)
-remain ordinary required image names. Diffuse, coverage, and environment
+remain ordinary required image names. Diffuse, coverage, fallback, and environment
 properties receive no absence exemption. Unknown unused materials remain
 uninterpreted.
 
-All required diffuse, normal, coverage, and environment resources resolve only
+All required diffuse, normal, coverage, fallback, and environment resources resolve only
 against the selected archive, using ASCII case folding with ambiguous member
 names refused. Selected path-bearing names and missing resources refuse. Each
 unique required 2D image passes the static RGBA decoder.
@@ -100,7 +111,7 @@ not admitted by this RGB32 path.
 
 Any cube or cube-face bit in the complete 128-byte DDS header prefix (including
 the magic) selects strict cube validation. A marked DDS with incomplete faces
-or any diffuse, normal, or coverage use is refused without a single-image
+or any non-environment use is refused without a single-image
 fallback. Each admitted face/mip passes the static CPU decoder. The report
 records face extent, completed subresources, work, and a digest of framed
 decoded RGBA8 rows in DDS face/mip order. RGB32 has a distinct versioned digest
@@ -113,8 +124,8 @@ Environment cubes remain preserved and unapplied, with no output texture or PNG.
 Only normalized diffuse PNG enters the editable GLB. Source RGBA sample depth,
 row orientation, and UV0 are preserved. The resolver retains packed vertex
 RGB/alpha, secondary UVs, source parameters, raw auxiliary image bytes, and parsed
-light and region records. The GLB uses shared runtime illumination. Only the
-`Chroma_MPLBasicAT.fx` cutouts apply packed mesh alpha through `COLOR_0`.
+light and region records. The GLB uses shared runtime illumination. The two
+Chroma MPL cutout profiles apply packed mesh alpha through `COLOR_0`.
 
 For v2, `lighting` reports the retained inline records and `source_lighting` is
 omitted. Terrain record zero and ordinary included placements require nonempty
@@ -166,7 +177,9 @@ before the existing source assembler. Unused archive members count too. Logical
 source-record caps apply after assembly, which has already allocated its
 vectors. Required raw image bytes are charged before retaining them. For 2D
 images, decode work and normalized PNG bytes are charged after each decode and
-auxiliary normalized images are discarded. Cube validation uses
+auxiliary normalized images are discarded. For MPLBumpAT coverage, the eight
+decode work units and one alpha scan unit per texel are charged before decode,
+once per unique resource. Cube validation uses
 `max_member_bytes` as its encoded byte limit and the remaining
 `max_decoded_pixel_bytes` as its work limit. It checks the complete face-major
 payload length and total work before decoding. Work counts eight bytes per
