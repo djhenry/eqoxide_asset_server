@@ -111,8 +111,17 @@ pub fn build_static_scene(
     resolved: ResolvedZoneVisual,
     limits: &BridgeLimits,
 ) -> Result<BridgedStaticScene> {
-    let validated = validate_bridge(source, &resolved, limits, ExtensionPolicy::Strict)?;
-    build_validated_geometry(source, resolved, validated)
+    build_static_scene_with_normal_policy(source, resolved, limits, NormalPolicy::Strict)
+}
+
+pub(super) fn build_static_scene_with_normal_policy(
+    source: &BinaryZoneScene,
+    resolved: ResolvedZoneVisual,
+    limits: &BridgeLimits,
+    normals: NormalPolicy<'_>,
+) -> Result<BridgedStaticScene> {
+    let validated = validate_bridge(source, &resolved, limits, ExtensionPolicy::Strict, &normals)?;
+    build_validated_geometry(source, resolved, validated, normals)
 }
 
 /// Preserve every descriptor-v2 extension slice without applying source lighting.
@@ -135,6 +144,7 @@ pub fn build_static_scene_with_unapplied_v2_lighting<'a>(
         resolved,
         bridge_limits,
         lighting_limits,
+        NormalPolicy::Strict,
         |diagnostics, _| {
             for target in &diagnostics.targets {
                 require_current_lighting_pool(target)?;
@@ -166,6 +176,7 @@ pub(super) fn build_static_scene_with_verified_v2_lighting<'a, R>(
     resolved: ResolvedZoneVisual,
     bridge_limits: &BridgeLimits,
     lighting_limits: &lighting::DiagnosticLimits,
+    normals: NormalPolicy<'_>,
     verify: impl FnOnce(&lighting::LightingDiagnostics<'a>, lighting::DiagnosticUsage) -> Result<R>,
 ) -> Result<(BridgedUnappliedLightingScene<'a>, R)> {
     ensure!(
@@ -181,10 +192,11 @@ pub(super) fn build_static_scene_with_verified_v2_lighting<'a, R>(
         &resolved,
         bridge_limits,
         ExtensionPolicy::PreserveV2Unapplied,
+        &normals,
     )?;
     let (lighting, usage) = lighting::diagnose_with_usage(source, &[], lighting_limits)?;
     let verified = verify(&lighting, usage)?;
-    let geometry = build_validated_geometry(source, resolved, validated)?;
+    let geometry = build_validated_geometry(source, resolved, validated, normals)?;
     Ok((
         BridgedUnappliedLightingScene { geometry, lighting },
         verified,
@@ -196,6 +208,16 @@ enum ExtensionPolicy {
     Strict,
     PreserveV2Unapplied,
 }
+pub(super) enum NormalPolicy<'a> {
+    Strict,
+    /// Count repairs by source mesh index, for emitted preview meshes only.
+    NormalizeNearUnit(&'a mut Vec<usize>),
+}
+
+fn is_unit_length(length_squared: f32) -> bool {
+    (length_squared - 1.0).abs() <= 1e-4
+}
+
 struct ValidatedBridge {
     terrain_index: usize,
     visits: usize,
@@ -208,6 +230,7 @@ fn validate_bridge(
     resolved: &ResolvedZoneVisual,
     limits: &BridgeLimits,
     extensions: ExtensionPolicy,
+    normals: &NormalPolicy<'_>,
 ) -> Result<ValidatedBridge> {
     preflight(source, resolved, limits)?;
     if matches!(extensions, ExtensionPolicy::PreserveV2Unapplied) {
@@ -219,7 +242,7 @@ fn validate_bridge(
             "unapplied lighting does not accept resolved vertex colors"
         );
     }
-    validate_source(source)?;
+    validate_source(source, normals)?;
     validate_resources(source, resolved)?;
     let mut terrain = source
         .meshes
@@ -280,6 +303,7 @@ fn build_validated_geometry(
         terrain_index,
         visits,
     }: ValidatedBridge,
+    mut normals: NormalPolicy<'_>,
 ) -> Result<BridgedStaticScene> {
     // No geometry or grouping arrays are allocated until aggregate input/output preflight passes.
     let mut used = vec![false; source.meshes.len()];
@@ -292,6 +316,10 @@ fn build_validated_geometry(
         light_count: source.lights.len(),
         ..BridgeReport::default()
     };
+    if let NormalPolicy::NormalizeNearUnit(counts) = &mut normals {
+        counts.clear();
+        counts.resize(source.meshes.len(), 0);
+    }
     for (pi, p) in source.placements.iter().enumerate() {
         let role = placement_role(source, pi, terrain_index)?;
         if let Some(role) = role {
@@ -361,10 +389,28 @@ fn build_validated_geometry(
             })
             .collect();
         report.source_to_visual_mesh[mi] = Some(scene.meshes.len());
+        let output_normals = m.vertices.iter().map(|vertex| swap(vertex.normal));
+        let output_normals = if let NormalPolicy::NormalizeNearUnit(counts) = &mut normals {
+            let count = &mut counts[mi];
+            output_normals
+                .map(|normal| {
+                    let vector = Vec3::from_array(normal);
+                    let length_squared = vector.length_squared();
+                    if is_unit_length(length_squared) {
+                        normal
+                    } else {
+                        *count += 1;
+                        (vector / length_squared.sqrt()).to_array()
+                    }
+                })
+                .collect()
+        } else {
+            output_normals.collect()
+        };
         scene.meshes.push(StaticMesh {
             name: m.source_name.clone(),
             positions: m.vertices.iter().map(|v| swap(v.position)).collect(),
-            normals: m.vertices.iter().map(|v| swap(v.normal)).collect(),
+            normals: output_normals,
             uvs: m.vertices.iter().map(|v| v.uv0).collect(),
             primitives,
         });
@@ -632,7 +678,13 @@ fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> R
                 .vertices
                 .len(),
         };
-        add(&mut output, samples, 16, l.max_output_bytes, "output payload")?;
+        add(
+            &mut output,
+            samples,
+            16,
+            l.max_output_bytes,
+            "output payload",
+        )?;
     }
     for m in &r.materials {
         add(&mut input, 32, 1, l.max_input_bytes, "input payload")?;
@@ -697,7 +749,7 @@ fn string_offset(last_nul: Option<usize>, offset: u32) -> Result<()> {
     );
     Ok(())
 }
-fn validate_source(s: &BinaryZoneScene) -> Result<()> {
+fn validate_source(s: &BinaryZoneScene, normals: &NormalPolicy<'_>) -> Result<()> {
     ensure!(
         (1..=2).contains(&s.version),
         "unsupported descriptor version"
@@ -751,11 +803,11 @@ fn validate_source(s: &BinaryZoneScene) -> Result<()> {
         string_offset(last, l.name_offset)?;
     }
     for (mi, m) in s.meshes.iter().enumerate() {
-        validate_mesh(m).with_context(|| format!("mesh {mi}"))?;
+        validate_mesh(m, normals).with_context(|| format!("mesh {mi}"))?;
     }
     Ok(())
 }
-fn validate_mesh(m: &ZoneMesh) -> Result<()> {
+fn validate_mesh(m: &ZoneMesh, normals: &NormalPolicy<'_>) -> Result<()> {
     ensure!((1..=3).contains(&m.version), "unsupported mesh version");
     ensure!(
         match m.kind {
@@ -799,10 +851,20 @@ fn validate_mesh(m: &ZoneMesh) -> Result<()> {
                 .all(|f| f.is_finite()),
             "nonfinite source vertex attributes"
         );
-        ensure!(
-            (Vec3::from_array(v.normal).length_squared() - 1.).abs() <= 1e-4,
-            "source normals must be unit length"
-        );
+        match normals {
+            NormalPolicy::Strict => ensure!(
+                is_unit_length(Vec3::from_array(v.normal).length_squared()),
+                "source normals must be unit length"
+            ),
+            NormalPolicy::NormalizeNearUnit(_) => {
+                // Use the visual writer's axis order for the same length test.
+                let length_squared = Vec3::from_array(swap(v.normal)).length_squared();
+                ensure!(
+                    ((0.99 * 0.99)..=(1.01 * 1.01)).contains(&length_squared),
+                    "preview source normal length must be between 0.99 and 1.01"
+                );
+            }
+        }
     }
     for t in &m.triangles {
         ensure!(
