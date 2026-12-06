@@ -2,6 +2,7 @@ use super::*;
 use crate::static_scene::{StaticAlphaMode, StaticMaterial, StaticSurfaceModel};
 
 // Coverage is an explicit exact-name policy. No shader prefix is interpreted.
+pub(super) const ALPHA_MPL_BASIC_A: &str = "Alpha_MPLBasicA.fx";
 const D: (&str, u32) = ("e_TextureDiffuse0", 2);
 const N: (&str, u32) = ("e_TextureNormal0", 2);
 const C: (&str, u32) = ("e_TextureCoverage0", 2);
@@ -13,7 +14,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
         "Opaque_MPLBump.fx" => &[C, D, N, CS],
         "Opaque_MPLBump2UV.fx" => &[C, D, N],
-        "Opaque_MPLBasic.fx" | "Opaque_MaxC1.fx" | "Chroma_MaxC1.fx" => &[D],
+        "Opaque_MPLBasic.fx" | "Opaque_MaxC1.fx" | "Chroma_MaxC1.fx" | ALPHA_MPL_BASIC_A => &[D],
         "Opaque_MPLSB.fx" => &[C, D, N, CS, S],
         "Opaque_MaxCB1.fx" | "Chroma_MaxCB1.fx" | "Opaque_OpaqueSModelCB1Max.fx" => &[D, N],
         "Opaque_OpaqueSModelCBGG1Max.fx" => &[D, N, ("e_fBumpiness0", 0), S],
@@ -83,7 +84,7 @@ pub(super) fn role(name: &str) -> Result<TextureRole> {
 pub(super) fn material(name: String, shader: &str, texture_index: usize) -> StaticMaterial {
     let water = shader == "Opaque_MaxWater.fx";
     let alpha_mode = match shader {
-        "Opaque_MaxWater.fx" => StaticAlphaMode::Blend,
+        "Opaque_MaxWater.fx" | ALPHA_MPL_BASIC_A => StaticAlphaMode::Blend,
         "Chroma_MaxC1.fx" | "Chroma_MaxCB1.fx" => StaticAlphaMode::Mask {
             cutoff: 192.0 / 255.0,
         },
