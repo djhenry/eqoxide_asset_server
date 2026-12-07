@@ -13,6 +13,7 @@ use std::{io::Cursor, path::PathBuf};
 mod cbse_profile;
 mod mplbasicat_profile;
 mod mplbump2uv_profile;
+mod maxcg1_profile;
 
 // These fixtures author source bytes independently of the resolver's schema table.
 const FAMILIES: &[(&str, &[(&str, u32)])] = &[
