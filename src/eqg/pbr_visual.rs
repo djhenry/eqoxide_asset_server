@@ -674,15 +674,24 @@ pub fn load_eqg_pbr_preview(
     let mut policy = StaticMaterialPolicy::default();
     let mut applies_mesh_vertex_alpha = false;
     for row in material_rows.iter_mut().filter(|m| m.used) {
-        let diffuse = row
-            .properties
-            .iter()
-            .find(|p| p.name == "e_TextureDiffuse0")
-            .and_then(|p| p.resource_index)
-            .context("missing resolved diffuse")?;
-        let ti = output_textures[&diffuse];
+        let texture_index =
+            if row.shader == materials::OPAQUE_MPL_BASIC && row.properties.is_empty() {
+                None
+            } else {
+                let diffuse = row
+                    .properties
+                    .iter()
+                    .find(|p| p.name == "e_TextureDiffuse0")
+                    .and_then(|p| p.resource_index)
+                    .context("missing resolved diffuse")?;
+                Some(
+                    *output_textures
+                        .get(&diffuse)
+                        .context("missing output diffuse")?,
+                )
+            };
         let i = resolved.materials.len();
-        let mat = materials::material(row.name.clone(), &row.shader, ti);
+        let mat = materials::material(row.name.clone(), &row.shader, texture_index);
         let surface = materials::surface(&row.shader);
         if surface != policy.default {
             policy.overrides.insert(i, surface);
@@ -697,7 +706,7 @@ pub fn load_eqg_pbr_preview(
         }
         .into();
         row.output_material_index = Some(i);
-        row.output_texture_index = Some(ti);
+        row.output_texture_index = texture_index;
         row.base_color_factor = Some(mat.base_color);
         row.double_sided = Some(mat.double_sided);
         row.surface = Some(surface);
@@ -709,8 +718,13 @@ pub fn load_eqg_pbr_preview(
             (false, 1) => "omitted: packed vertex RGB/alpha and UV1",
             (false, _) => "omitted: packed vertex RGB/alpha, source prelighting and UV1",
         };
+        let color_decision = if texture_index.is_some() {
+            "direct: preserved diffuse RGBA and UV0"
+        } else {
+            "default: untextured neutral base color for empty opaque MPLBasic"
+        };
         row.decisions = vec![
-            "direct: preserved diffuse RGBA and UV0".into(),
+            color_decision.into(),
             "default: editable scalar nonmetal PBR".into(),
             vertex_decision.into(),
             "omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into(),

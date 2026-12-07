@@ -1,4 +1,5 @@
 mod source_profiles;
+mod untextured_basic;
 
 use super::*;
 mod descriptor_versions;
@@ -413,8 +414,10 @@ fn mandatory_property_sets_refuse_missing_extra_duplicate_wrong_kind_and_unknown
         for i in 0..props.len() {
             let mut missing = props.to_vec();
             missing.remove(i);
-            assert!(
-                Fixture::new(sh, &missing).load().is_err(),
+            let allows_empty = *sh == "Opaque_MPLBasic.fx" && missing.is_empty();
+            assert_eq!(
+                Fixture::new(sh, &missing).load().is_ok(),
+                allows_empty,
                 "missing {sh}/{i}"
             );
             let mut wrong = props.to_vec();
@@ -944,14 +947,14 @@ fn inventory_missing_and_unsafe_texture_names_are_facts_without_schema_short_cir
 #[test]
 fn inventory_reuses_exact_typed_set_policy_and_keeps_duplicate_properties() {
     let cases = [
-        vec![],
-        vec![("e_TextureDiffuse0", 0)],
-        vec![("unknown", 2)],
-        vec![("e_TextureDiffuse0", 2), ("e_TextureDiffuse0", 2)],
+        (vec![], 0),
+        (vec![("e_TextureDiffuse0", 0)], 2),
+        (vec![("unknown", 2)], 2),
+        (vec![("e_TextureDiffuse0", 2), ("e_TextureDiffuse0", 2)], 2),
     ];
-    for props in cases {
+    for (props, unsupported) in cases {
         let r = inventory(&Fixture::new(FAMILIES[2].0, &props));
-        assert_eq!(r.unsupported_required_materials, 2);
+        assert_eq!(r.unsupported_required_materials, unsupported);
         for m in r.materials {
             assert_eq!(m.properties.len(), props.len());
         }
