@@ -48,8 +48,9 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 Water accepts three exact typed property sets. All include diffuse, normal,
 Fresnel bias and power, reflection amount and color, and two water colors. The
 nine-property set adds the environment texture, the twelve-property set adds
-four slide scalars, and the thirteen-property set includes both. Other families
-each have one exact typed set. Missing,
+four slide scalars, and the thirteen-property set includes both. Opaque
+MPLBasic has the two forms below. Each other family has one exact typed set.
+Missing,
 extra, duplicate, wrong-kind, and unknown required shader/property semantics
 refuse. Unknown unused material semantics remain retained and uninterpreted.
 Structural source validity is required globally.
@@ -77,6 +78,11 @@ white `COLOR_0`. Standard BLEND uses the product of texture and vertex alpha.
 The native material doubles that product and clamps it. This preview leaves
 that operation, dynamic tint and prelighting unapplied, so partial opacity
 can be lower. The original diffuse alpha stays editable.
+
+`Opaque_MPLBasic.fx` accepts an empty property set or one kind-2
+`e_TextureDiffuse0` property. The empty form uses an editable untextured opaque
+material with the neutral unit RGBA factor and ordinary scalar PBR defaults.
+The diffuse form still requires a valid source image.
 
 `Opaque_MPLBump2UV.fx` and `Opaque_MPLGB2UV.fx` both require exactly the three
 kind-2 properties `e_TextureDiffuse0`, `e_TextureNormal0`, and
