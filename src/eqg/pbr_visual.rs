@@ -19,10 +19,10 @@ use super::{
 };
 use crate::{
     source_material::{
-        decode_static_texture, has_cube_marker, validate_environment_cube, CubeValidationLimits,
-        TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
+        decode_static_texture, encode_static_texture, has_cube_marker, validate_environment_cube,
+        CubeValidationLimits, TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
     },
-    static_scene::{StaticMaterialPolicy, StaticScene},
+    static_scene::{StaticEmission, StaticMaterialPolicy, StaticScene},
 };
 use anyhow::{bail, ensure, Context, Result};
 pub use inventory::{
@@ -135,6 +135,7 @@ pub enum TextureRole {
     Normal,
     Coverage,
     Environment,
+    Glow,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceUse {
@@ -155,6 +156,7 @@ pub struct PreservedResource {
 pub struct ResolvedEqgPbrPreview {
     pub scene: StaticScene,
     pub recommended_material_policy: StaticMaterialPolicy,
+    pub recommended_emission: BTreeMap<usize, StaticEmission>,
     pub report: EqgPbrReport,
     pub source: BinaryZoneScene,
     pub preserved_resources: Vec<PreservedResource>,
@@ -561,6 +563,7 @@ pub fn load_eqg_pbr_preview(
                 decisions: Vec::new(),
                 normal_source_absence,
                 base_color_factor: None,
+                emission: None,
                 surface: None,
                 double_sided: None,
             });
@@ -569,6 +572,7 @@ pub fn load_eqg_pbr_preview(
     let mut resolved = ResolvedZoneVisual::default();
     let mut resource_rows = Vec::new();
     let mut output_textures = BTreeMap::new();
+    let mut glow_factors = BTreeMap::new();
     for (ri, r) in resources.iter().enumerate() {
         let (width, height, png_bytes, out, environment_cube) = if has_cube_marker(&r.bytes) {
             ensure!(
@@ -623,9 +627,28 @@ pub fn load_eqg_pbr_preview(
                 Some(metadata),
             )
         } else {
-            let texture =
+            let texture = if r.uses.iter().any(|u| u.role == TextureRole::Glow) {
+                let image = crate::convert::decode_texture_rgba(
+                    &r.bytes,
+                    TextureDecodePolicy::PreserveRgba,
+                    &r.exact_name,
+                    crate::convert::TextureDecodeProfile::Static,
+                )
+                .with_context(|| format!("validate required glow image {:?}", r.exact_name))?;
+                charge(
+                    &mut budget.decoded_pixel_bytes,
+                    image.as_bytes().len(),
+                    l.max_decoded_pixel_bytes,
+                    "decoded pixel work",
+                )?;
+                let factor = materials::glow_factor(&image)
+                    .with_context(|| format!("resolve constant glow {:?}", r.exact_name))?;
+                glow_factors.insert(ri, factor);
+                encode_static_texture(r.exact_name.clone(), &image)?
+            } else {
                 decode_static_texture(&r.exact_name, &r.bytes, TextureDecodePolicy::PreserveRgba)
-                    .with_context(|| format!("validate required image {:?}", r.exact_name))?;
+                    .with_context(|| format!("validate required image {:?}", r.exact_name))?
+            };
             ensure!(
                 texture.png_bytes.len() >= 24,
                 "normalized PNG header missing"
@@ -672,6 +695,7 @@ pub fn load_eqg_pbr_preview(
         });
     }
     let mut policy = StaticMaterialPolicy::default();
+    let mut recommended_emission = BTreeMap::new();
     let mut applies_mesh_vertex_alpha = false;
     for row in material_rows.iter_mut().filter(|m| m.used) {
         let diffuse = row
@@ -717,6 +741,23 @@ pub fn load_eqg_pbr_preview(
         ];
         if row.normal_source_absence.is_some() {
             row.decisions.push(NORMAL_ABSENCE_DECISION.into());
+        }
+        if row.shader == materials::OPAQUE_MAX_CG1 {
+            let factor = row
+                .properties
+                .iter()
+                .find(|p| p.name == materials::GLOW)
+                .and_then(|p| p.resource_index)
+                .and_then(|index| glow_factors.get(&index))
+                .copied()
+                .context("missing resolved glow factor")?;
+            let emission = StaticEmission {
+                factor,
+                texture_index: Some(ti),
+            };
+            row.emission = Some(emission);
+            recommended_emission.insert(i, emission);
+            row.decisions.push("approximated: diffuse RGB in the emissive slot, scaled by the constant sRGB glow converted to a linear factor; source glow retained".into());
         }
         if row.shader == "Opaque_MaxWater.fx" {
             row.decisions.push("approximated: static water alpha 0.55, roughness 0.2, double sided; motion/Fresnel/refraction/environment omitted".into());
@@ -810,6 +851,7 @@ pub fn load_eqg_pbr_preview(
     Ok(ResolvedEqgPbrPreview {
         scene,
         recommended_material_policy: policy,
+        recommended_emission,
         report,
         source,
         preserved_resources: resources,
