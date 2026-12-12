@@ -40,7 +40,7 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Opaque_MaxCG1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
-`Chroma_MPLBasicAT.fx`, `AddAlpha_MaxC1.fx`,
+`Chroma_MPLBasicAT.fx`, `AddAlpha_MaxC1.fx`, `Alpha_MaxCE1.fx`,
 `Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
 
@@ -93,6 +93,19 @@ nonblack backgrounds, and filtering the derived texels differs from testing
 alpha after sampling. The original image bytes are retained, and ordinary uses
 of the same source use their own unmodified texture. The report gives the
 derived texture index, digest and encoded size under `additive_preview`.
+
+`Alpha_MaxCE1.fx` supports unskinned version 2 models. It requires kind-2
+`e_TextureDiffuse0` and `e_TextureEnvironment`, and kind-0 `e_fGloss0`,
+`e_fShininess0` and `e_fEnvMapStrength0`. Gloss must be in [0, 1].
+Shininess and environment strength must be finite and nonnegative.
+
+The bake keeps UV0 and diffuse RGBA and uses standard single-sided lit BLEND
+with unity tint, metallic 0 and roughness equal to one minus gloss. The
+diffuse alpha must be at least 16/255 in every decoded base-level texel so
+the static tint's alpha test passes throughout the image. Inputs below that
+range refuse the preview. The environment texture stays available in the
+source report. Shared PBR lighting supplies the highlights, and the bake
+omits the source environment sampling and runtime tint.
 
 The two additional opaque spellings use the existing opaque scalar PBR defaults,
 with source interpretation verified against the native RoF2 client. The CB1
