@@ -582,6 +582,7 @@ pub fn load_eqg_pbr_preview(
     let mut material_rows = Vec::new();
     let mut resources: Vec<PreservedResource> = Vec::new();
     let mut resource_index = BTreeMap::new();
+    let mut ce1_diffuse = BTreeSet::new();
     // Validate all material records structurally, including uninterpreted unused records.
     for (mi, m) in source.meshes.iter().enumerate() {
         for (ordinal, mat) in m.materials.iter().enumerate() {
@@ -604,7 +605,7 @@ pub fn load_eqg_pbr_preview(
             }
             let mut normal_source_absence = None;
             if is_used {
-                materials::validate(&shader, &properties)?;
+                materials::validate(&shader, &properties, m)?;
                 for (pi, p) in properties
                     .iter_mut()
                     .enumerate()
@@ -680,6 +681,9 @@ pub fn load_eqg_pbr_preview(
                     });
                     if shader == materials::CHROMA_MPL_BUMP_AT && role == TextureRole::Coverage {
                         bump_coverage_resources.insert(ri);
+                    }
+                    if shader == materials::ALPHA_MAX_CE1 && role == TextureRole::Diffuse {
+                        ce1_diffuse.insert(ri);
                     }
                     p.resource_index = Some(ri);
                 }
@@ -820,6 +824,16 @@ pub fn load_eqg_pbr_preview(
                         "decoded pixel work",
                     )?;
                 }
+                if ce1_diffuse.contains(&ri) {
+                    charge(
+                        &mut budget.decoded_pixel_bytes,
+                        image.as_bytes().len(),
+                        l.max_decoded_pixel_bytes,
+                        "decoded pixel work",
+                    )?;
+                    materials::validate_ce1_diffuse_alpha(&image)
+                        .with_context(|| format!("validate CE1 diffuse {:?}", r.exact_name))?;
+                }
                 if r.uses.iter().any(|u| u.role == TextureRole::Glow) {
                     charge(
                         &mut budget.decoded_pixel_bytes,
@@ -948,7 +962,7 @@ pub fn load_eqg_pbr_preview(
             };
         let i = resolved.materials.len();
         let mat = materials::material(row.name.clone(), &row.shader, texture_index);
-        let surface = materials::surface(&row.shader);
+        let surface = materials::surface(row)?;
         if surface != policy.default {
             policy.overrides.insert(i, surface);
         }
@@ -983,6 +997,11 @@ pub fn load_eqg_pbr_preview(
             (
                 "approximated: UV0 straight-alpha RGBA16 derived from the texture alpha test and linear additive RGB",
                 "approximated: standard unlit BLEND matches the texel contribution over black and attenuates nonblack backgrounds",
+            )
+        } else if row.shader == materials::ALPHA_MAX_CE1 {
+            (
+                "direct: preserved UV0 diffuse RGBA with unity static tint and base alpha at least 16/255",
+                "approximated: shared lit dielectric BLEND with roughness 1 minus source gloss; source reflection texture retained and unapplied",
             )
         } else {
             (
@@ -1035,7 +1054,7 @@ pub fn load_eqg_pbr_preview(
             row.decisions.push("approximated: static water alpha 0.55, roughness 0.2, double sided; motion/Fresnel/refraction/environment omitted".into());
         } else if row.shader == materials::WATERFALL {
             row.decisions.push("approximated: static waterfall RGBA on UV0, roughness 0.2, single sided; slide inputs preserved and unapplied".into());
-        } else if additive {
+        } else if additive || row.shader == materials::ALPHA_MAX_CE1 {
             row.decisions
                 .push("default: factor RGBA 1, single sided".into());
         } else {
