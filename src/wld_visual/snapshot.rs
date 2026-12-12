@@ -1,6 +1,5 @@
 //! Explicit bounded offline snapshot choices; source samples and rest geometry remain intact.
 use super::*;
-use crate::source_material::{linear_to_srgb, srgb_to_linear};
 use libeq_wld::parser::SimpleSpriteDef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -242,33 +241,12 @@ pub(super) fn derive_fire(
         &texture.name,
         crate::convert::TextureDecodeProfile::Static,
     )?;
-    ensure!(
-        u64::from(image.width()) * u64::from(image.height()) * 8
-            <= static_scene::MAX_TEXTURE_BYTES as u64,
-        "derived fire decoded allocation limit exceeded"
-    );
-    let mut rgba = image.into_rgba16();
-    let linear = |v: u16| srgb_to_linear(f64::from(v) / 65535.);
-    for p in rgba.pixels_mut() {
-        let c = [linear(p[0]), linear(p[1]), linear(p[2])];
-        let m = c.into_iter().fold(0f64, f64::max);
-        let a = f64::from(p[3]) / 65535.;
-        for k in 0..3 {
-            p[k] = if m > 0. {
-                (linear_to_srgb(c[k] / m) * 65535.)
-                    .round()
-                    .clamp(0., 65535.) as u16
-            } else {
-                0
-            };
-        }
-        p[3] = (a * m * 65535.).round().clamp(0., 65535.) as u16;
-    }
-    texture.name.push_str(":snapshot-fire-rgba16");
-    texture.png_bytes = crate::convert::encode_texture_rgba_png(
-        &image::DynamicImage::ImageRgba16(rgba),
-        &texture.name,
+    let rgba = crate::source_material::derive_additive_rgba16(
+        image,
+        crate::source_material::AdditiveCoverage::SourceAlpha,
     )?;
+    texture.name.push_str(":snapshot-fire-rgba16");
+    texture.png_bytes = crate::convert::encode_texture_rgba_png(&rgba, &texture.name)?;
     ensure!(
         texture.png_bytes.len() <= static_scene::MAX_TEXTURE_BYTES,
         "derived fire encoded byte limit exceeded"

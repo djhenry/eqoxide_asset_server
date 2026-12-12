@@ -36,6 +36,7 @@ const WATER_PROPERTIES: [(&str, u32); 13] = [
     ("e_fSlide2Y", 0),
 ];
 pub(super) const OPAQUE_MAX_CG1: &str = "Opaque_MaxCG1.fx";
+pub(super) const ADD_ALPHA_MAX_C1: &str = "AddAlpha_MaxC1.fx";
 pub(super) const GLOW: &str = "e_TextureGlow0";
 
 fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str, u32)]> {
@@ -60,6 +61,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
         WATERFALL => &[D, SLIDE_1_X, SLIDE_1_Y, SLIDE_2_X, SLIDE_2_Y],
         CHROMA_MPL_BUMP_AT => &[C, D, F, N, CS],
         OPAQUE_MAX_CG1 => &[D, (GLOW, 2)],
+        ADD_ALPHA_MAX_C1 => &[D],
         "Opaque_MaxWater.fx" => match property_count {
             9 => &WATER_PROPERTIES[..9],
             13 => &WATER_PROPERTIES,
@@ -85,8 +87,9 @@ pub(super) fn validate(shader: &str, props: &[report::PropertyReport]) -> Result
     }
     Ok(())
 }
-pub(super) fn role(name: &str) -> Result<TextureRole> {
+pub(super) fn role(shader: &str, name: &str) -> Result<TextureRole> {
     Ok(match name {
+        "e_TextureDiffuse0" if shader == ADD_ALPHA_MAX_C1 => TextureRole::AdditiveDiffuse,
         "e_TextureDiffuse0" => TextureRole::Diffuse,
         "e_TextureNormal0" => TextureRole::Normal,
         "e_TextureCoverage0" => TextureRole::Coverage,
@@ -99,7 +102,9 @@ pub(super) fn role(name: &str) -> Result<TextureRole> {
 pub(super) fn material(name: String, shader: &str, texture_index: Option<usize>) -> StaticMaterial {
     let water = shader == "Opaque_MaxWater.fx";
     let alpha_mode = match shader {
-        "Opaque_MaxWater.fx" | WATERFALL | ALPHA_MPL_BASIC_A => StaticAlphaMode::Blend,
+        "Opaque_MaxWater.fx" | WATERFALL | ALPHA_MPL_BASIC_A | ADD_ALPHA_MAX_C1 => {
+            StaticAlphaMode::Blend
+        }
         "Chroma_MaxC1.fx" | "Chroma_MaxCB1.fx" => StaticAlphaMode::Mask {
             cutoff: 192.0 / 255.0,
         },
@@ -121,6 +126,9 @@ pub(super) fn material(name: String, shader: &str, texture_index: Option<usize>)
     }
 }
 pub(super) fn surface(shader: &str) -> StaticSurfaceModel {
+    if shader == ADD_ALPHA_MAX_C1 {
+        return StaticSurfaceModel::Unlit;
+    }
     StaticSurfaceModel::Pbr {
         metallic: 0.,
         roughness: if matches!(shader, "Opaque_MaxWater.fx" | WATERFALL) {

@@ -117,5 +117,47 @@ pub(crate) fn linear_to_srgb(value: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AdditiveCoverage {
+    SourceAlpha,
+    AlphaTest { cutoff: u16 },
+}
+
+/// Store additive color as straight-alpha texels with the same contribution over black.
+pub(crate) fn derive_additive_rgba16(
+    image: image::DynamicImage,
+    coverage: AdditiveCoverage,
+) -> Result<image::DynamicImage> {
+    anyhow::ensure!(
+        u64::from(image.width()) * u64::from(image.height()) * 8
+            <= crate::static_scene::MAX_TEXTURE_BYTES as u64,
+        "derived additive decoded allocation limit exceeded"
+    );
+    let mut rgba = image.into_rgba16();
+    let linear = |sample: u16| srgb_to_linear(f64::from(sample) / 65535.);
+    let srgb = linear_to_srgb;
+    for pixel in rgba.pixels_mut() {
+        let alpha = match coverage {
+            AdditiveCoverage::SourceAlpha => f64::from(pixel[3]) / 65535.,
+            AdditiveCoverage::AlphaTest { cutoff } if pixel[3] < cutoff => {
+                pixel.0 = [0; 4];
+                continue;
+            }
+            AdditiveCoverage::AlphaTest { .. } => 1.,
+        };
+        let color = [linear(pixel[0]), linear(pixel[1]), linear(pixel[2])];
+        let maximum = color.into_iter().fold(0f64, f64::max);
+        for (sample, channel) in pixel.0[..3].iter_mut().zip(color) {
+            *sample = if maximum > 0. {
+                (srgb(channel / maximum) * 65535.).round().clamp(0., 65535.) as u16
+            } else {
+                0
+            };
+        }
+        pixel[3] = (alpha * maximum * 65535.).round().clamp(0., 65535.) as u16;
+    }
+    Ok(image::DynamicImage::ImageRgba16(rgba))
+}
+
 #[cfg(test)]
 mod tests;
