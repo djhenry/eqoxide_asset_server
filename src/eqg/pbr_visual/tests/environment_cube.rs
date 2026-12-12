@@ -1,4 +1,5 @@
 use super::*;
+use crate::source_material::decode_static_texture;
 
 const ENV: &str = "e_TextureEnvironment0";
 const WATER: &str = "Opaque_MaxWater.fx";

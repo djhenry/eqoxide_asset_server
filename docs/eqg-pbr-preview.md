@@ -2,8 +2,8 @@
 
 The explicit offline `eqg_pbr_zone` example resolves a binary descriptor version 1
 or 2 and its selected EQG archive into the common editable glTF PBR profile.
-It previews terrain, selected static placements, diffuse alpha cutouts, and an
-editable water approximation for supported source inputs.
+It previews terrain, selected static placements, diffuse alpha cutouts, water
+and additive effects for supported source inputs.
 
 ```sh
 cargo run --locked --offline --example eqg_pbr_zone -- \
@@ -18,6 +18,12 @@ conflicting, missing-value, and extra arguments refuse. `--` delimits positional
 filenames. Bake output uses the common `ScalarPbrHdrBlendV1` writer and requires a
 consumer supporting `pbr-metallic-roughness-blend-v1` and the shared HDR reference
 lighting profile.
+
+For the eight-bit PNG authoring workflow, add `--portable-png8` to the preview
+command. It uses the common [portable texture preparation](portable-textures.md)
+and includes the texture report in the output and bake revision. With `--inspect`,
+it performs the preparation and reports `cpu-portable-texture-inspection`.
+The default preserves the precision of the resolved textures.
 
 The library entry point is `eqg::pbr_visual::load_eqg_pbr_preview`. Its owned result
 contains the scene, recommended scalar material policy and emission bindings, conversion report,
@@ -34,7 +40,7 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`, `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`,
 `Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Opaque_MaxCG1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
-`Chroma_MPLBasicAT.fx`,
+`Chroma_MPLBasicAT.fx`, `AddAlpha_MaxC1.fx`,
 `Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
 
@@ -76,6 +82,17 @@ ignores the glow alpha. This keeps the diffuse tint while using shared PBR
 lighting. The report retains the original glow resource and records the emitted
 factor and texture index. This approximate mapping requires a consumer that
 supports `pbr-emission-v1`. Nonuniform glow refuses the preview.
+
+`AddAlpha_MaxC1.fx` requires exactly one kind-2 `e_TextureDiffuse0`. The bake
+applies the source 16/255 alpha test per base-level texel and derives a separate
+straight-alpha RGBA16 texture for unlit BLEND on UV0. For a passing texel with
+linear RGB `c`, coverage is `max(c)` and straight RGB is `c / max(c)` when the
+maximum is positive. Failing and black texels are transparent. This preserves
+the additive contribution over black within quantization. Alpha-over attenuates
+nonblack backgrounds, and filtering the derived texels differs from testing
+alpha after sampling. The original image bytes are retained, and ordinary uses
+of the same source use their own unmodified texture. The report gives the
+derived texture index, digest and encoded size under `additive_preview`.
 
 The two additional opaque spellings use the existing opaque scalar PBR defaults,
 with source interpretation verified against the native RoF2 client. The CB1

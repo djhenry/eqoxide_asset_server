@@ -19,8 +19,8 @@ use super::{
 };
 use crate::{
     source_material::{
-        decode_static_texture, encode_static_texture, has_cube_marker, validate_environment_cube,
-        CubeValidationLimits, TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
+        derive_additive_rgba16, encode_static_texture, has_cube_marker, validate_environment_cube,
+        AdditiveCoverage, CubeValidationLimits, TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
     },
     static_scene::{StaticEmission, StaticMaterialPolicy, StaticScene},
 };
@@ -132,6 +132,7 @@ impl EqgPbrLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum TextureRole {
     Diffuse,
+    AdditiveDiffuse,
     Normal,
     Coverage,
     Environment,
@@ -476,7 +477,7 @@ pub fn load_eqg_pbr_preview(
                     .filter(|(_, p)| p.kind == 2)
                 {
                     let requested = text(&m.string_table, p.value_word, l)?;
-                    let role = materials::role(&p.name)?;
+                    let role = materials::role(&shader, &p.name)?;
                     if role == TextureRole::Normal && requested == "None" {
                         charge(
                             &mut budget.report_records,
@@ -573,115 +574,176 @@ pub fn load_eqg_pbr_preview(
     let mut resource_rows = Vec::new();
     let mut output_textures = BTreeMap::new();
     let mut glow_factors = BTreeMap::new();
+    let mut additive_textures = BTreeMap::new();
     for (ri, r) in resources.iter().enumerate() {
-        let (width, height, png_bytes, out, environment_cube) = if has_cube_marker(&r.bytes) {
-            ensure!(
-                r.uses.iter().all(|u| u.role == TextureRole::Environment),
-                "DDS cube requires environment-only uses for {:?} because a cube marker \
+        let (width, height, png_bytes, out, environment_cube, additive_preview) =
+            if has_cube_marker(&r.bytes) {
+                ensure!(
+                    r.uses.iter().all(|u| u.role == TextureRole::Environment),
+                    "DDS cube requires environment-only uses for {:?} because a cube marker \
                  excludes single-image DDS decoding",
-                r.exact_name
-            );
-            const STATE: &str = "preserved-unapplied";
-            charge(
-                &mut budget.report_records,
-                1,
-                l.max_report_records,
-                "cube report record",
-            )?;
-            charge(
-                &mut budget.report_string_bytes,
-                STATE.len() + 64,
-                l.max_total_name_bytes,
-                "cube report string",
-            )?;
-            let limits = CubeValidationLimits {
-                max_encoded_bytes: l.max_member_bytes,
-                max_validation_work_bytes: l
-                    .max_decoded_pixel_bytes
-                    .checked_sub(budget.decoded_pixel_bytes)
-                    .context("decoded pixel work already exceeds limit")?,
-                ..Default::default()
-            };
-            let cube = validate_environment_cube(&r.bytes, &limits).with_context(|| {
-                format!("validate required environment cube {:?}", r.exact_name)
-            })?;
-            charge(
-                &mut budget.decoded_pixel_bytes,
-                cube.validation_work_bytes(),
-                l.max_decoded_pixel_bytes,
-                "decoded pixel work",
-            )?;
-            let metadata = report::EnvironmentCubeReport {
-                state: STATE,
-                face_count: cube.face_count(),
-                mip_levels: cube.mip_levels(),
-                validated_subresources: cube.validated_subresources(),
-                validation_work_bytes: cube.validation_work_bytes(),
-                validation_rgba8_blake3: cube.validation_rgba8_blake3().to_hex().to_string(),
-            };
-            (
-                cube.face_dimension(),
-                cube.face_dimension(),
-                0,
-                None,
-                Some(metadata),
-            )
-        } else {
-            let texture = if r.uses.iter().any(|u| u.role == TextureRole::Glow) {
+                    r.exact_name
+                );
+                const STATE: &str = "preserved-unapplied";
+                charge(
+                    &mut budget.report_records,
+                    1,
+                    l.max_report_records,
+                    "cube report record",
+                )?;
+                charge(
+                    &mut budget.report_string_bytes,
+                    STATE.len() + 64,
+                    l.max_total_name_bytes,
+                    "cube report string",
+                )?;
+                let limits = CubeValidationLimits {
+                    max_encoded_bytes: l.max_member_bytes,
+                    max_validation_work_bytes: l
+                        .max_decoded_pixel_bytes
+                        .checked_sub(budget.decoded_pixel_bytes)
+                        .context("decoded pixel work already exceeds limit")?,
+                    ..Default::default()
+                };
+                let cube = validate_environment_cube(&r.bytes, &limits).with_context(|| {
+                    format!("validate required environment cube {:?}", r.exact_name)
+                })?;
+                charge(
+                    &mut budget.decoded_pixel_bytes,
+                    cube.validation_work_bytes(),
+                    l.max_decoded_pixel_bytes,
+                    "decoded pixel work",
+                )?;
+                let metadata = report::EnvironmentCubeReport {
+                    state: STATE,
+                    face_count: cube.face_count(),
+                    mip_levels: cube.mip_levels(),
+                    validated_subresources: cube.validated_subresources(),
+                    validation_work_bytes: cube.validation_work_bytes(),
+                    validation_rgba8_blake3: cube.validation_rgba8_blake3().to_hex().to_string(),
+                };
+                (
+                    cube.face_dimension(),
+                    cube.face_dimension(),
+                    0,
+                    None,
+                    Some(metadata),
+                    None,
+                )
+            } else {
                 let image = crate::convert::decode_texture_rgba(
                     &r.bytes,
                     TextureDecodePolicy::PreserveRgba,
                     &r.exact_name,
                     crate::convert::TextureDecodeProfile::Static,
                 )
-                .with_context(|| format!("validate required glow image {:?}", r.exact_name))?;
+                .with_context(|| {
+                    if r.uses.iter().any(|u| u.role == TextureRole::Glow) {
+                        format!("validate required glow image {:?}", r.exact_name)
+                    } else {
+                        format!("validate required image {:?}", r.exact_name)
+                    }
+                })?;
+                let (width, height) = (image.width(), image.height());
+                let work = (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|v| v.checked_mul(8))
+                    .context("decoded pixel work overflow")?;
                 charge(
                     &mut budget.decoded_pixel_bytes,
-                    image.as_bytes().len(),
+                    work,
                     l.max_decoded_pixel_bytes,
                     "decoded pixel work",
                 )?;
-                let factor = materials::glow_factor(&image)
-                    .with_context(|| format!("resolve constant glow {:?}", r.exact_name))?;
-                glow_factors.insert(ri, factor);
-                encode_static_texture(r.exact_name.clone(), &image)?
-            } else {
-                decode_static_texture(&r.exact_name, &r.bytes, TextureDecodePolicy::PreserveRgba)
-                    .with_context(|| format!("validate required image {:?}", r.exact_name))?
+                if r.uses.iter().any(|u| u.role == TextureRole::Glow) {
+                    charge(
+                        &mut budget.decoded_pixel_bytes,
+                        image.as_bytes().len(),
+                        l.max_decoded_pixel_bytes,
+                        "decoded pixel work",
+                    )?;
+                    let factor = materials::glow_factor(&image)
+                        .with_context(|| format!("resolve constant glow {:?}", r.exact_name))?;
+                    glow_factors.insert(ri, factor);
+                }
+                let (png_bytes, out) = if r
+                    .uses
+                    .iter()
+                    .any(|u| u.role != TextureRole::AdditiveDiffuse)
+                {
+                    let texture = encode_static_texture(r.exact_name.clone(), &image)
+                        .with_context(|| format!("normalize required image {:?}", r.exact_name))?;
+                    let png_bytes = texture.png_bytes.len();
+                    charge(
+                        &mut budget.normalized_png_bytes,
+                        png_bytes,
+                        l.max_normalized_png_bytes,
+                        "normalized PNG byte",
+                    )?;
+                    let out = if r.uses.iter().any(|u| u.role == TextureRole::Diffuse) {
+                        let index = resolved.textures.len();
+                        resolved.textures.push(texture);
+                        output_textures.insert(ri, index);
+                        Some(index)
+                    } else {
+                        None
+                    };
+                    (png_bytes, out)
+                } else {
+                    (0, None)
+                };
+                let additive_preview = if r
+                    .uses
+                    .iter()
+                    .any(|u| u.role == TextureRole::AdditiveDiffuse)
+                {
+                    charge(
+                        &mut budget.decoded_pixel_bytes,
+                        work,
+                        l.max_decoded_pixel_bytes,
+                        "decoded pixel work",
+                    )?;
+                    charge(
+                        &mut budget.report_records,
+                        1,
+                        l.max_report_records,
+                        "additive texture report record",
+                    )?;
+                    charge(
+                        &mut budget.report_string_bytes,
+                        64,
+                        l.max_total_name_bytes,
+                        "additive texture report string",
+                    )?;
+                    let rgba = derive_additive_rgba16(
+                        image,
+                        AdditiveCoverage::AlphaTest { cutoff: 16 * 257 },
+                    )
+                    .with_context(|| format!("derive additive preview image {:?}", r.exact_name))?;
+                    let texture = encode_static_texture(
+                        format!("{}:addalpha-maxc1-rgba16", r.exact_name),
+                        &rgba,
+                    )?;
+                    charge(
+                        &mut budget.normalized_png_bytes,
+                        texture.png_bytes.len(),
+                        l.max_normalized_png_bytes,
+                        "normalized PNG byte",
+                    )?;
+                    let index = resolved.textures.len();
+                    let report = report::AdditiveTextureReport {
+                        output_texture_index: index,
+                        normalized_png_bytes: texture.png_bytes.len(),
+                        normalized_png_blake3: hash(&texture.png_bytes),
+                    };
+                    resolved.textures.push(texture);
+                    additive_textures.insert(ri, index);
+                    Some(report)
+                } else {
+                    None
+                };
+                (width, height, png_bytes, out, None, additive_preview)
             };
-            ensure!(
-                texture.png_bytes.len() >= 24,
-                "normalized PNG header missing"
-            );
-            let width = u32::from_be_bytes(texture.png_bytes[16..20].try_into()?);
-            let height = u32::from_be_bytes(texture.png_bytes[20..24].try_into()?);
-            let work = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|v| v.checked_mul(8))
-                .context("decoded pixel work overflow")?;
-            charge(
-                &mut budget.decoded_pixel_bytes,
-                work,
-                l.max_decoded_pixel_bytes,
-                "decoded pixel work",
-            )?;
-            charge(
-                &mut budget.normalized_png_bytes,
-                texture.png_bytes.len(),
-                l.max_normalized_png_bytes,
-                "normalized PNG byte",
-            )?;
-            let png_bytes = texture.png_bytes.len();
-            let out = if r.uses.iter().any(|u| u.role == TextureRole::Diffuse) {
-                let i = resolved.textures.len();
-                resolved.textures.push(texture);
-                output_textures.insert(ri, i);
-                Some(i)
-            } else {
-                None
-            };
-            (width, height, png_bytes, out, None)
-        };
         resource_rows.push(report::ResourceReport {
             exact_name: r.exact_name.clone(),
             blake3: r.blake3.clone(),
@@ -692,6 +754,7 @@ pub fn load_eqg_pbr_preview(
             height,
             normalized_png_bytes: png_bytes,
             environment_cube,
+            additive_preview,
         });
     }
     let mut policy = StaticMaterialPolicy::default();
@@ -704,7 +767,14 @@ pub fn load_eqg_pbr_preview(
             .find(|p| p.name == "e_TextureDiffuse0")
             .and_then(|p| p.resource_index)
             .context("missing resolved diffuse")?;
-        let ti = output_textures[&diffuse];
+        let additive = row.shader == materials::ADD_ALPHA_MAX_C1;
+        let ti = if additive {
+            additive_textures.get(&diffuse)
+        } else {
+            output_textures.get(&diffuse)
+        }
+        .copied()
+        .context("missing normalized diffuse binding")?;
         let i = resolved.materials.len();
         let mat = materials::material(row.name.clone(), &row.shader, ti);
         let surface = materials::surface(&row.shader);
@@ -733,9 +803,20 @@ pub fn load_eqg_pbr_preview(
             (false, 1) => "omitted: packed vertex RGB/alpha and UV1",
             (false, _) => "omitted: packed vertex RGB/alpha, source prelighting and UV1",
         };
+        let (texture_decision, surface_decision) = if additive {
+            (
+                "approximated: UV0 straight-alpha RGBA16 derived from the texture alpha test and linear additive RGB",
+                "approximated: standard unlit BLEND matches the texel contribution over black and attenuates nonblack backgrounds",
+            )
+        } else {
+            (
+                "direct: preserved diffuse RGBA and UV0",
+                "default: editable scalar nonmetal PBR",
+            )
+        };
         row.decisions = vec![
-            "direct: preserved diffuse RGBA and UV0".into(),
-            "default: editable scalar nonmetal PBR".into(),
+            texture_decision.into(),
+            surface_decision.into(),
             vertex_decision.into(),
             "omitted: source scalar/color arithmetic and normal/coverage/environment sampling; raw inputs retained".into(),
         ];
@@ -761,6 +842,9 @@ pub fn load_eqg_pbr_preview(
         }
         if row.shader == "Opaque_MaxWater.fx" {
             row.decisions.push("approximated: static water alpha 0.55, roughness 0.2, double sided; motion/Fresnel/refraction/environment omitted".into());
+        } else if additive {
+            row.decisions
+                .push("default: factor RGBA 1, single sided".into());
         } else {
             row.decisions
                 .push("default: factor RGBA 1, roughness 1, single sided".into());

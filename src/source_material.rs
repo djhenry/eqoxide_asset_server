@@ -89,5 +89,60 @@ pub(crate) fn encode_static_texture(
     Ok(StaticTexture { name, png_bytes })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AdditiveCoverage {
+    SourceAlpha,
+    AlphaTest { cutoff: u16 },
+}
+
+/// Store additive color as straight-alpha texels with the same contribution over black.
+pub(crate) fn derive_additive_rgba16(
+    image: image::DynamicImage,
+    coverage: AdditiveCoverage,
+) -> Result<image::DynamicImage> {
+    anyhow::ensure!(
+        u64::from(image.width()) * u64::from(image.height()) * 8
+            <= crate::static_scene::MAX_TEXTURE_BYTES as u64,
+        "derived additive decoded allocation limit exceeded"
+    );
+    let mut rgba = image.into_rgba16();
+    let linear = |sample: u16| {
+        let color = f64::from(sample) / 65535.;
+        if color <= 0.04045 {
+            color / 12.92
+        } else {
+            ((color + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let srgb = |color: f64| {
+        if color <= 0.0031308 {
+            color * 12.92
+        } else {
+            1.055 * color.powf(1. / 2.4) - 0.055
+        }
+    };
+    for pixel in rgba.pixels_mut() {
+        let alpha = match coverage {
+            AdditiveCoverage::SourceAlpha => f64::from(pixel[3]) / 65535.,
+            AdditiveCoverage::AlphaTest { cutoff } if pixel[3] < cutoff => {
+                pixel.0 = [0; 4];
+                continue;
+            }
+            AdditiveCoverage::AlphaTest { .. } => 1.,
+        };
+        let color = [linear(pixel[0]), linear(pixel[1]), linear(pixel[2])];
+        let maximum = color.into_iter().fold(0f64, f64::max);
+        for (sample, channel) in pixel.0[..3].iter_mut().zip(color) {
+            *sample = if maximum > 0. {
+                (srgb(channel / maximum) * 65535.).round().clamp(0., 65535.) as u16
+            } else {
+                0
+            };
+        }
+        pixel[3] = (alpha * maximum * 65535.).round().clamp(0., 65535.) as u16;
+    }
+    Ok(image::DynamicImage::ImageRgba16(rgba))
+}
+
 #[cfg(test)]
 mod tests;
