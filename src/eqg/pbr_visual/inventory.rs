@@ -163,7 +163,7 @@ pub fn inspect_eqg_pbr_materials(
                 let assessment = shader
                     .as_deref()
                     .context("missing/null required shader")
-                    .and_then(|sh| materials::validate(sh, &policy_properties));
+                    .and_then(|sh| materials::validate(sh, &policy_properties, mesh));
                 match assessment {
                     Ok(()) => MaterialSchemaAssessment::Compatible,
                     Err(e) => {
