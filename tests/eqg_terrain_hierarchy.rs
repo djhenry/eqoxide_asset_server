@@ -1,4 +1,4 @@
-use eqoxide_asset_server::eqg::terrain_hierarchy::Q32Hierarchy;
+use eqoxide_asset_server::eqg::terrain_hierarchy::{Q16Hierarchy, Q32Hierarchy, TerrainHierarchy};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
@@ -32,6 +32,26 @@ fn ordered_roots_and_children_preserve_source_grid_corners() {
 }
 
 #[test]
+fn q16_uses_its_own_roots_and_node_limits() {
+    let hierarchy = Q16Hierarchy::try_new().unwrap();
+    assert_eq!(Q16Hierarchy::QUADS_PER_EDGE, 16);
+    assert_eq!(Q16Hierarchy::FIRST_LEAF, 256);
+    assert_eq!(Q16Hierarchy::NODE_END, 512);
+    assert_eq!(hierarchy.node(0, 1), Some([[0, 16], [16, 0], [0, 0]]));
+    assert_eq!(hierarchy.node(1, 1), Some([[16, 0], [0, 16], [16, 16]]));
+    assert_eq!(hierarchy.node(0, 2), Some([[16, 0], [0, 0], [8, 8]]));
+    assert_eq!(hierarchy.node(1, 7), Some([[8, 8], [16, 16], [16, 8]]));
+    for tree in [0, 1] {
+        assert!(hierarchy.node(tree, 255).is_some());
+        assert_eq!(hierarchy.leaf_quad(tree, 255), None);
+        assert!(hierarchy.leaf_quad(tree, 256).is_some());
+        assert!(hierarchy.leaf_quad(tree, 511).is_some());
+        assert_eq!(hierarchy.node(tree, 512), None);
+        assert_eq!(hierarchy.leaf_quad(tree, 512), None);
+    }
+}
+
+#[test]
 fn lookup_rejects_invalid_trees_nodes_and_nonleaf_quad_requests() {
     let hierarchy = Q32Hierarchy::try_new().unwrap();
     for tree in [0, 1] {
@@ -59,16 +79,20 @@ fn lookup_rejects_invalid_trees_nodes_and_nonleaf_quad_requests() {
 
 #[test]
 fn leaves_partition_every_quad_into_two_clockwise_unit_triangles() {
-    let hierarchy = Q32Hierarchy::try_new().unwrap();
+    check_partition(Q16Hierarchy::try_new().unwrap(), 256..512);
+    check_partition(Q32Hierarchy::try_new().unwrap(), 1024..2048);
+}
+
+fn check_partition<const Q: u16>(hierarchy: TerrainHierarchy<Q>, leaves: std::ops::Range<usize>) {
     let mut cells = BTreeMap::<[u16; 2], Vec<BTreeSet<[u16; 2]>>>::new();
     for tree in [0, 1] {
-        for index in 1024..2048 {
+        for index in leaves.clone() {
             let corners = hierarchy.node(tree, index).unwrap();
             let min_x = corners.iter().map(|p| p[0]).min().unwrap();
             let min_y = corners.iter().map(|p| p[1]).min().unwrap();
             let max_x = corners.iter().map(|p| p[0]).max().unwrap();
             let max_y = corners.iter().map(|p| p[1]).max().unwrap();
-            assert!(max_x <= 32 && max_y <= 32);
+            assert!(max_x <= Q && max_y <= Q);
             assert_eq!([max_x - min_x, max_y - min_y], [1, 1]);
             assert_eq!(hierarchy.leaf_quad(tree, index), Some([min_x, min_y]));
             let [p, q, r] = corners.map(|p| p.map(i32::from));
@@ -79,9 +103,9 @@ fn leaves_partition_every_quad_into_two_clockwise_unit_triangles() {
             cells.entry([min_x, min_y]).or_default().push(points);
         }
     }
-    assert_eq!(cells.len(), 1024);
-    for x in 0..32 {
-        for y in 0..32 {
+    assert_eq!(cells.len(), usize::from(Q).pow(2));
+    for x in 0..Q {
+        for y in 0..Q {
             let pair = &cells[&[x, y]];
             assert_eq!(pair.len(), 2);
             let common: Vec<_> = pair[0].intersection(&pair[1]).collect();
@@ -94,18 +118,25 @@ fn leaves_partition_every_quad_into_two_clockwise_unit_triangles() {
 
 #[test]
 fn every_depth_preserves_clockwise_area_and_exact_parent_midpoints() {
-    let hierarchy = Q32Hierarchy::try_new().unwrap();
-    // Fixed-grid doubled areas halve at every bisection, through half-quad leaves.
-    let areas_by_depth = [-1024, -512, -256, -128, -64, -32, -16, -8, -4, -2, -1];
+    check_bisections(Q16Hierarchy::try_new().unwrap(), 256, 512);
+    check_bisections(Q32Hierarchy::try_new().unwrap(), 1024, 2048);
+}
+
+fn check_bisections<const Q: u16>(
+    hierarchy: TerrainHierarchy<Q>,
+    first_leaf: usize,
+    node_end: usize,
+) {
+    let root_area = -i32::from(Q).pow(2);
     for tree in [0, 1] {
-        for node in 1_usize..2048 {
+        for node in 1..node_end {
             let corners = hierarchy.node(tree, node).unwrap();
-            assert!(corners.iter().flatten().all(|&coordinate| coordinate <= 32));
+            assert!(corners.iter().flatten().all(|&coordinate| coordinate <= Q));
             let [p, q, r] = corners.map(|point| point.map(i32::from));
             let area = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-            let depth = node.ilog2() as usize;
-            assert_eq!(area, areas_by_depth[depth], "tree {tree}, node {node}");
-            if node < 1024 {
+            let depth = node.ilog2();
+            assert_eq!(area, root_area / (1 << depth), "tree {tree}, node {node}");
+            if node < first_leaf {
                 // Even coordinate sums make halving exact, not truncation.
                 let sum = [p[0] + q[0], p[1] + q[1]];
                 assert_eq!(sum.map(|coordinate| coordinate % 2), [0, 0]);

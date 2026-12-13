@@ -1,5 +1,7 @@
-use eqoxide_asset_server::eqg::terrain_hierarchy::Q32Hierarchy;
-use eqoxide_asset_server::eqg::terrain_neighbors::{NeighborNode, Q32Neighbors};
+use eqoxide_asset_server::eqg::terrain_hierarchy::{Q16Hierarchy, Q32Hierarchy, TerrainHierarchy};
+use eqoxide_asset_server::eqg::terrain_neighbors::{
+    NeighborNode, Q16Neighbors, Q32Neighbors, TerrainNeighbors,
+};
 use std::collections::BTreeMap;
 
 fn key(context: u8, tree: u8, node: u16) -> NeighborNode {
@@ -56,14 +58,33 @@ fn invalid_lookup_differs_from_a_valid_window_boundary() {
 
 #[test]
 fn every_template_link_matches_a_whole_geometric_edge_at_its_depth() {
-    let graph = Q32Neighbors::try_new().unwrap();
-    let hierarchy = Q32Hierarchy::try_new().unwrap();
-    let origins = [[0, 0], [32, 0], [0, 32], [32, 32]];
+    check_edges(
+        Q16Neighbors::try_new().unwrap(),
+        Q16Hierarchy::try_new().unwrap(),
+        512,
+        8,
+    );
+    check_edges(
+        Q32Neighbors::try_new().unwrap(),
+        Q32Hierarchy::try_new().unwrap(),
+        2048,
+        10,
+    );
+}
+
+fn check_edges<const Q: u16>(
+    graph: TerrainNeighbors<Q>,
+    hierarchy: TerrainHierarchy<Q>,
+    node_end: usize,
+    last_depth: usize,
+) {
+    let edge = i32::from(Q);
+    let origins = [[0, 0], [edge, 0], [0, edge], [edge, edge]];
     type Edge = (u32, [[i32; 2]; 2]);
     let mut edges = BTreeMap::<Edge, Vec<(NeighborNode, usize)>>::new();
     for (context, origin) in origins.into_iter().enumerate() {
         for tree in 0..2 {
-            for node in 1_usize..Q32Hierarchy::NODE_END {
+            for node in 1..node_end {
                 let depth = usize::BITS - 1 - node.leading_zeros();
                 let [p, q, r] = hierarchy
                     .node(tree, node)
@@ -97,11 +118,13 @@ fn every_template_link_matches_a_whole_geometric_edge_at_its_depth() {
             boundaries += usize::from(expected.is_none());
         }
     }
-    // Four contexts, two 2047-node trees and three edge slots per node.
-    assert_eq!(slots, 4 * 2 * 2047 * 3);
+    assert_eq!(slots, 4 * 2 * (node_end - 1) * 3);
     // The window perimeter has eight tile edges. At depth d, each has
-    // 2^(floor(d/2)) segments; sum the counts from depth 0 through depth 10.
-    let expected_boundaries = 8 * (0..=10).map(|depth| 1_usize << (depth / 2)).sum::<usize>();
+    // 2^(floor(d/2)) segments.
+    let expected_boundaries = 8
+        * (0..=last_depth)
+            .map(|depth| 1_usize << (depth / 2))
+            .sum::<usize>();
     assert_eq!(boundaries, expected_boundaries);
 }
 
@@ -126,5 +149,22 @@ fn wide_invalid_indices_do_not_alias_valid_template_records() {
             None,
             "context {context}, tree {tree}, node {node}"
         );
+    }
+}
+
+#[test]
+fn q16_neighbor_lookup_rejects_other_sizes_and_large_indices() {
+    let graph = Q16Neighbors::try_new().unwrap();
+    assert_eq!(graph.neighbors(0, 0, 1).unwrap()[0], None);
+    assert!(graph.neighbors(3, 1, 511).is_some());
+    for [context, tree, node] in [
+        [0, 0, 0],
+        [0, 0, 512],
+        [0, 0, 2047],
+        [0, 0, 65537],
+        [256, 0, 1],
+        [0, 256, 1],
+    ] {
+        assert_eq!(graph.neighbors(context, tree, node), None);
     }
 }
