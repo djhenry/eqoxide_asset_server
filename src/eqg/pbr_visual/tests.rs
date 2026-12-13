@@ -1265,7 +1265,7 @@ fn selected_source_assembly_retains_handles_and_bytes_but_refuses_replaced_paths
     for archived_descriptor in [false, true] {
         let f = Fixture::new(FAMILIES[2].0, FAMILIES[2].1);
         let l = EqgPbrLimits::default();
-        let mut archive = archive::Archive::open(&f.archive, &l).unwrap();
+        let mut archive = archive::Archive::open(&f.archive, &l.archive_limits()).unwrap();
         let selector = if archived_descriptor {
             DescriptorSource::Archive("ZONE.ZON")
         } else {
@@ -1312,7 +1312,7 @@ fn selected_source_assembly_retains_handles_and_bytes_but_refuses_replaced_paths
 fn selected_source_assembly_applies_member_read_cap() {
     let f = Fixture::new(FAMILIES[2].0, FAMILIES[2].1);
     let mut l = EqgPbrLimits::default();
-    let mut archive = archive::Archive::open(&f.archive, &l).unwrap();
+    let mut archive = archive::Archive::open(&f.archive, &l.archive_limits()).unwrap();
     let selector = DescriptorSource::Loose(&f.descriptor);
     let (bytes, _, _, selected) = read_descriptor(&mut archive, selector, &l).unwrap();
     l.max_member_bytes = 1;
@@ -1441,7 +1441,7 @@ fn selected_source_assembly_precharges_streamed_model_identities() {
         (100, 148, "inventory model string"),
     ] {
         let mut l = EqgPbrLimits::default();
-        let mut archive = archive::Archive::open(&f.archive, &l).unwrap();
+        let mut archive = archive::Archive::open(&f.archive, &l.archive_limits()).unwrap();
         let selector = DescriptorSource::Loose(&f.descriptor);
         let (bytes, _, _, selected) = read_descriptor(&mut archive, selector, &l).unwrap();
         l.max_report_records = records;
@@ -1458,7 +1458,7 @@ fn selected_source_assembly_precharges_streamed_model_identities() {
         assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
     }
     let mut l = EqgPbrLimits::default();
-    let mut archive = archive::Archive::open(&f.archive, &l).unwrap();
+    let mut archive = archive::Archive::open(&f.archive, &l.archive_limits()).unwrap();
     let selector = DescriptorSource::Loose(&f.descriptor);
     let (bytes, _, _, selected) = read_descriptor(&mut archive, selector, &l).unwrap();
     l.max_report_records = 2;
@@ -1483,7 +1483,7 @@ fn selected_source_assembly_checks_identity_caps_before_member_reads() {
         (100, 74, "inventory model string"),
     ] {
         let mut l = EqgPbrLimits::default();
-        let mut archive = archive::Archive::open(&f.archive, &l).unwrap();
+        let mut archive = archive::Archive::open(&f.archive, &l.archive_limits()).unwrap();
         let selector = DescriptorSource::Loose(&f.descriptor);
         let (bytes, _, _, selected) = read_descriptor(&mut archive, selector, &l).unwrap();
         let descriptor_read_calls = archive.read_calls;

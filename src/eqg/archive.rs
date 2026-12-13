@@ -1,10 +1,45 @@
-use super::*;
+//! Bounded PFS member resolution used by the EQG inspection frontends.
+use anyhow::{ensure, Context, Result};
 use libeq_pfs::PfsReader;
+use std::{collections::BTreeMap, path::Path};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
 };
+
+/// Shared ceilings for one explicitly selected local PFS archive.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ArchiveLimits {
+    pub max_archive_bytes: usize,
+    pub max_member_bytes: usize,
+    pub max_archive_uncompressed_bytes: usize,
+    pub max_directory_bytes: usize,
+    pub max_archive_members: usize,
+    pub max_name_bytes: usize,
+    pub max_total_name_bytes: usize,
+}
+impl Default for ArchiveLimits {
+    fn default() -> Self {
+        Self {
+            max_archive_bytes: 128 << 20,
+            max_member_bytes: 64 << 20,
+            max_archive_uncompressed_bytes: 256 << 20,
+            max_directory_bytes: 4 << 20,
+            max_archive_members: 100_000,
+            max_name_bytes: 256,
+            max_total_name_bytes: 4 << 20,
+        }
+    }
+}
+
+pub(super) fn charge(total: &mut usize, n: usize, cap: usize, what: &str) -> Result<()> {
+    *total = total
+        .checked_add(n)
+        .with_context(|| format!("{what} arithmetic overflow"))?;
+    ensure!(*total <= cap, "{what} limit exceeded");
+    Ok(())
+}
 
 pub(super) struct Snapshot {
     file: File,
@@ -59,7 +94,7 @@ impl Snapshot {
             .take(self.cap as u64 + 1)
             .read_to_end(&mut b)?;
         ensure!(
-            b.len() as u64 == self.len && hash(&b) == self.hash,
+            b.len() as u64 == self.len && blake3::hash(&b).to_hex().as_str() == self.hash,
             "input changed during read"
         );
         Ok(b)
@@ -87,10 +122,10 @@ pub(super) struct Archive {
     pub members: BTreeMap<String, (String, usize)>,
     pub advertised_bytes: usize,
     #[cfg(test)]
-    pub(super) read_calls: usize,
+    pub(in crate::eqg) read_calls: usize,
 }
 impl Archive {
-    pub fn open(path: &Path, l: &EqgPbrLimits) -> Result<Self> {
+    pub fn open(path: &Path, l: &ArchiveLimits) -> Result<Self> {
         let mut snapshot = Snapshot::open(path, l.max_archive_bytes)?;
         snapshot.file.seek(SeekFrom::Start(0))?;
         let mut pfs = PfsReader::open(snapshot.file.try_clone()?)?;
@@ -149,8 +184,8 @@ impl Archive {
             read_calls: 0,
         })
     }
-    pub fn exact(&self, name: &str, l: &EqgPbrLimits) -> Result<(String, usize)> {
-        safe_name(name, l)?;
+    pub fn exact(&self, name: &str, max_name_bytes: usize) -> Result<(String, usize)> {
+        safe_name(name, max_name_bytes)?;
         self.members
             .get(&name.to_ascii_lowercase())
             .cloned()
@@ -180,10 +215,10 @@ impl Archive {
         Ok(b)
     }
 }
-pub(super) fn safe_name(n: &str, l: &EqgPbrLimits) -> Result<()> {
+pub(super) fn safe_name(n: &str, max_name_bytes: usize) -> Result<()> {
     ensure!(
         !n.is_empty()
-            && n.len() <= l.max_name_bytes
+            && n.len() <= max_name_bytes
             && n != "."
             && n != ".."
             && !n

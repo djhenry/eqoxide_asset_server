@@ -503,3 +503,107 @@ fn source_identity_is_content_not_an_acceptance_or_prepared_output_cache_key() {
     assert!(out.prepared.is_empty());
     assert!(out.dat.tiles().is_empty());
 }
+
+fn archive(members: &[(&str, &[u8])]) -> (tempfile::TempDir, std::path::PathBuf) {
+    use libeq_pfs::PfsWriter;
+    use std::io::Cursor;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("tiles.eqg");
+    let mut pfs = PfsWriter::create(std::fs::File::create(&path).unwrap()).unwrap();
+    for &(name, bytes) in members {
+        pfs.insert(name, Cursor::new(bytes)).unwrap();
+    }
+    pfs.finish().unwrap();
+    (tmp, path)
+}
+
+#[test]
+fn archive_inspection_uses_project_name_in_the_selected_archive() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_archive_terrain_53rz;
+
+    let bytes = dat(&[([100_001, 99_999], 0.0, 0), ([100_004, 100_006], 7.0, 0)]);
+    let (_tmp, path) = archive(&[
+        ("Source.zon", PROJECT),
+        ("Source.dat", b"wrong provider"),
+        ("Custom.dat", &bytes),
+    ]);
+    let observed = inspect_archive_terrain_53rz(&path, "source.ZON").unwrap();
+    let repeated = inspect_archive_terrain_53rz(&path, "Source.zon").unwrap();
+    assert_eq!(observed, repeated);
+    assert_eq!(observed.descriptor_member, "Source.zon");
+    assert_eq!(observed.dat_member, "Custom.dat");
+    assert_eq!(observed.project.name, "Custom");
+    assert_eq!(observed.project.units_per_vertex, 5.0);
+    assert_eq!(observed.project.quads_per_tile, 32);
+    assert!(observed.project.version_defaulted);
+    assert_eq!(observed.counted_tiles, 2);
+    assert_eq!(observed.prepared_tiles, 2);
+    assert_eq!(observed.emitted_triangles, 4);
+    assert_eq!(
+        observed.tile_coordinate_bounds.unwrap().min,
+        [100_001, 99_999]
+    );
+    let direct = prepare_explicit_project_53rz(
+        NamedSource {
+            name: b"Source.zon",
+            bytes: PROJECT,
+        },
+        &[provider(&bytes)],
+        &SourceLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        observed.source_id,
+        blake3::Hash::from_bytes(direct.source_id).to_hex().as_str()
+    );
+    assert!(observed
+        .prepared_geometry_sha256
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit()));
+}
+
+#[test]
+fn archive_inspection_refuses_missing_case_mismatched_and_ambiguous_providers() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_archive_terrain_53rz;
+
+    let bytes = dat(&[]);
+    for (members, diagnostic) in [
+        (
+            vec![("Entry.zon", PROJECT), ("Entry.dat", bytes.as_slice())],
+            "missing exact",
+        ),
+        (
+            vec![("Entry.zon", PROJECT), ("custom.dat", bytes.as_slice())],
+            "exact spelling",
+        ),
+        (
+            vec![
+                ("Entry.zon", PROJECT),
+                ("Custom.dat", bytes.as_slice()),
+                ("CUSTOM.DAT", bytes.as_slice()),
+            ],
+            "ambiguous ASCII-case-equivalent archive members",
+        ),
+    ] {
+        let (_tmp, path) = archive(&members);
+        let error = inspect_archive_terrain_53rz(&path, "Entry.zon").unwrap_err();
+        assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
+    }
+}
+
+#[test]
+fn archive_inspection_refuses_unsafe_descriptor_and_unsupported_dat() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_archive_terrain_53rz;
+
+    let mut bytes = dat(&[]);
+    bytes[0..4].copy_from_slice(&21u32.to_le_bytes());
+    let (_tmp, path) = archive(&[("Entry.zon", PROJECT), ("Custom.dat", &bytes)]);
+    for (member, diagnostic) in [
+        ("../Entry.zon", "unsafe resource name"),
+        ("Entry.zon", "version"),
+    ] {
+        let error = inspect_archive_terrain_53rz(&path, member).unwrap_err();
+        assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
+    }
+}

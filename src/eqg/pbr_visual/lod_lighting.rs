@@ -119,7 +119,7 @@ impl Dependencies<'_> {
         base: &str,
         base_count: usize,
     ) -> Result<LodLightingChain> {
-        let (exact_name, size) = self.archive.exact(requested, self.limits)?;
+        let (exact_name, size) = self.archive.exact(requested, self.limits.max_name_bytes)?;
         let bytes = self.read(&exact_name, size)?;
         let list = lod::parse(&bytes)?;
         let mut seen = BTreeSet::new();
@@ -133,7 +133,9 @@ impl Dependencies<'_> {
                         format!("invalid LOD number on row {}", row.line_number)
                     })?;
                     let stem = row_stem(model, self.limits)?;
-                    let (name, size) = self.archive.exact(&format!("{stem}.mod"), self.limits)?;
+                    let (name, size) = self
+                        .archive
+                        .exact(&format!("{stem}.mod"), self.limits.max_name_bytes)?;
                     ensure!(!seen.contains(&name), "duplicate EQLOD member {name:?}");
                     if levels.is_empty() {
                         ensure!(
@@ -175,7 +177,9 @@ impl Dependencies<'_> {
                         "multiple EQLOD collision rows"
                     );
                     let stem = row_stem(model, self.limits)?;
-                    let (name, size) = self.archive.exact(&format!("{stem}.mod"), self.limits)?;
+                    let (name, size) = self
+                        .archive
+                        .exact(&format!("{stem}.mod"), self.limits.max_name_bytes)?;
                     ensure!(!seen.contains(&name), "duplicate EQLOD member {name:?}");
                     // Bind the structurally verified collision model as an excluded
                     // dependency. Its vertices do not contribute to the visual sum.
@@ -324,13 +328,13 @@ fn model_stem<'a>(name: &'a str, limits: &EqgPbrLimits) -> Result<&'a str> {
         ext.eq_ignore_ascii_case("mod"),
         "EQLOD base requires a .mod member"
     );
-    archive::safe_name(stem, limits)?;
+    archive::safe_name(stem, limits.max_name_bytes)?;
     Ok(stem)
 }
 
 fn row_stem<'a>(bytes: &'a [u8], limits: &EqgPbrLimits) -> Result<&'a str> {
     let name = std::str::from_utf8(bytes).context("non-UTF-8 EQLOD member stem")?;
-    archive::safe_name(name, limits)?;
+    archive::safe_name(name, limits.max_name_bytes)?;
     ensure!(
         !name.contains(',') && name == name.trim(),
         "invalid EQLOD member stem"
