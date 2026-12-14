@@ -30,7 +30,7 @@ pub type Q32Hierarchy = TerrainHierarchy<32>;
 /// Constructors exist for 16 and 32 quads per edge. The source reader
 /// chooses a template after validating the input dimension. A caller can
 /// share the immutable template across all tiles of the same dimension.
-pub struct TerrainHierarchy<const Q: u16> {
+pub struct TerrainHierarchy<const Q: usize> {
     trees: [Vec<GridTriangle>; 2],
 }
 
@@ -48,15 +48,15 @@ impl TerrainHierarchy<32> {
     }
 }
 
-impl<const Q: u16> TerrainHierarchy<Q> {
-    pub const QUADS_PER_EDGE: u16 = Q;
+impl<const Q: usize> TerrainHierarchy<Q> {
+    pub const QUADS_PER_EDGE: u16 = Q as u16;
     /// First leaf identifier in either tree. Earlier valid identifiers are
     /// internal nodes and cannot be used for leaf-quad lookup.
-    pub const FIRST_LEAF: usize = Q as usize * Q as usize;
+    pub const FIRST_LEAF: usize = Q * Q;
     /// Exclusive upper bound of valid node identifiers in either tree.
     pub const NODE_END: usize = Self::FIRST_LEAF * 2;
 
-    fn build() -> Result<Self, TryReserveError> {
+    pub(super) fn build() -> Result<Self, TryReserveError> {
         let mut trees = [Vec::new(), Vec::new()];
         for tree in &mut trees {
             tree.try_reserve_exact(Self::NODE_END - 1)?;

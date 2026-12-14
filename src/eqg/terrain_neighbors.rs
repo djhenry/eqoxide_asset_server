@@ -51,7 +51,7 @@ pub type Q32Neighbors = TerrainNeighbors<32>;
 
 /// Immutable neighbor records for both trees in the self, east, north and
 /// northeast contexts. Constructors exist for 16 and 32 quads per tile edge.
-pub struct TerrainNeighbors<const Q: u16> {
+pub struct TerrainNeighbors<const Q: usize> {
     links: Vec<[Option<NeighborNode>; 3]>,
 }
 
@@ -69,7 +69,7 @@ impl TerrainNeighbors<32> {
     }
 }
 
-impl<const Q: u16> TerrainNeighbors<Q> {
+impl<const Q: usize> TerrainNeighbors<Q> {
     const NODES: usize = TerrainHierarchy::<Q>::NODE_END - 1;
     const RECORDS: usize = 4 * 2 * Self::NODES;
 
@@ -77,7 +77,7 @@ impl<const Q: u16> TerrainNeighbors<Q> {
         (context * 2 + tree) * Self::NODES + node - 1
     }
 
-    fn build() -> Result<Self, TryReserveError> {
+    pub(super) fn build() -> Result<Self, TryReserveError> {
         let mut links = Vec::new();
         links.try_reserve_exact(Self::RECORDS)?;
         links.resize(Self::RECORDS, [None; 3]);

@@ -1,41 +1,51 @@
-//! Conditional initial-load geometry preparation over a supplied q32 tile set.
+//! Conditional initial-load geometry preparation over supplied q16 or q32 tile sets.
 //!
 //! The caller must establish complete membership and source decoding separately.
 //! This CPU model uses conditional 53-bit/toward-zero arithmetic and fixed load
 //! controls. It enables no resource resolver, GLB publication or query route.
 
 use super::{
-    terrain_dependencies::Q32SplitStates,
-    terrain_hierarchy::Q32Hierarchy,
-    terrain_leaf_states::Q32QuadFlags,
-    terrain_neighbors::Q32Neighbors,
-    terrain_preparation::{prepare_self_53rz, PreparationError, Q32WorkingView},
-    terrain_split_stage::{Q32HeightGrid, SplitPreparationError},
+    terrain_hierarchy::{Q16Hierarchy, Q32Hierarchy, TerrainHierarchy},
+    terrain_neighbors::TerrainNeighbors,
+    terrain_preparation::{prepare_self, PreparationError, WorkingView},
+    terrain_split_stage::SplitPreparationError,
 };
+
+/// Decoded 16-by-16-quad terrain tile.
+pub type Q16TileInput = TileInput<16, 17>;
+/// Decoded 32-by-32-quad terrain tile.
+pub type Q32TileInput = TileInput<32, 33>;
+
+/// Prepared 16-by-16-quad terrain tile.
+pub type Q16PreparedTile = PreparedTile<16, 17, { Q16Hierarchy::NODE_END }>;
+/// Prepared 32-by-32-quad terrain tile.
+pub type Q32PreparedTile = PreparedTile<32, 33, { Q32Hierarchy::NODE_END }>;
+
+/// Logical budgets for the existing q32 preparation entry point.
+pub type Q32LoadLimits = TerrainLoadLimits;
 
 /// One decoded input in source-grid XY coordinates. Input order is immaterial;
 /// duplicate coordinate pairs are refused, including byte-identical duplicates.
 #[derive(Clone)]
-pub struct Q32TileInput {
+pub struct TileInput<const Q: usize, const SIDE: usize> {
     pub coordinate: [i32; 2],
-    pub heights: Q32HeightGrid,
-    pub flags: Q32QuadFlags,
+    pub heights: [[f32; SIDE]; SIDE],
+    pub flags: [[u8; Q]; Q],
 }
 
 /// Logical output budgets, excluding caller inputs, allocator overhead and RSS.
 /// Triangle usage is charged from actual emissions before compact reservation,
-/// after the current tile's bounded preparation and emission. The bound per
-/// update is [`Q32Emission::MAX_TRIANGLES`](super::terrain_emission::Q32Emission::MAX_TRIANGLES).
+/// after the current tile's bounded preparation and emission.
 /// A triangle budget does not bound preparation work or skip the whole-set
 /// working-copy/seam setup. Tile admission is checked before coordinates and
 /// duplicates; these logical budgets are not a total-memory guarantee.
 #[derive(Debug, Clone)]
-pub struct Q32LoadLimits {
+pub struct TerrainLoadLimits {
     pub max_tiles: usize,
     pub max_triangles: usize,
 }
 
-impl Default for Q32LoadLimits {
+impl Default for TerrainLoadLimits {
     fn default() -> Self {
         Self {
             max_tiles: 4096,
@@ -49,26 +59,26 @@ impl Default for Q32LoadLimits {
 /// These arrays do not certify source coverage, finite geometry, valid surfaces,
 /// render/collision equivalence or native arithmetic-control persistence.
 #[derive(Debug)]
-pub struct Q32PreparedTile {
+pub struct PreparedTile<const Q: usize, const SIDE: usize, const NODES: usize> {
     coordinate: [i32; 2],
-    heights: Q32HeightGrid,
-    flags: Q32QuadFlags,
-    states: Q32SplitStates,
+    heights: [[f32; SIDE]; SIDE],
+    flags: [[u8; Q]; Q],
+    states: [[u8; NODES]; 2],
     prepared: u8,
     triangles: Vec<[u16; 3]>,
 }
 
-impl Q32PreparedTile {
+impl<const Q: usize, const SIDE: usize, const NODES: usize> PreparedTile<Q, SIDE, NODES> {
     pub fn coordinate(&self) -> [i32; 2] {
         self.coordinate
     }
-    pub fn heights(&self) -> &Q32HeightGrid {
+    pub fn heights(&self) -> &[[f32; SIDE]; SIDE] {
         &self.heights
     }
-    pub fn flags(&self) -> &Q32QuadFlags {
+    pub fn flags(&self) -> &[[u8; Q]; Q] {
         &self.flags
     }
-    pub fn states(&self) -> &Q32SplitStates {
+    pub fn states(&self) -> &[[u8; NODES]; 2] {
         &self.states
     }
     pub fn prepared(&self) -> u8 {
@@ -78,8 +88,8 @@ impl Q32PreparedTile {
         &self.triangles
     }
 
-    fn view(&mut self) -> Q32WorkingView<'_> {
-        Q32WorkingView {
+    fn view(&mut self) -> WorkingView<'_, Q, SIDE, NODES> {
+        WorkingView {
             heights: &mut self.heights,
             flags: &mut self.flags,
             states: &mut self.states,
@@ -167,6 +177,32 @@ pub fn prepare_initial_load_53rz(
     input: &[Q32TileInput],
     limits: &Q32LoadLimits,
 ) -> Result<Vec<Q32PreparedTile>, InitialLoadError> {
+    prepare_initial_load::<32, 33, { Q32Hierarchy::NODE_END }, { 2 * (Q32Hierarchy::NODE_END - 1) }>(
+        input, limits,
+    )
+}
+
+/// Prepare a supplied q16 tile set under the same conditional controls and
+/// whole-set ordering as [`prepare_initial_load_53rz`]. Output indices address
+/// the tile's own 17-by-17 height grid. The caller owns source admission.
+pub fn prepare_q16_initial_load_53rz(
+    input: &[Q16TileInput],
+    limits: &TerrainLoadLimits,
+) -> Result<Vec<Q16PreparedTile>, InitialLoadError> {
+    prepare_initial_load::<16, 17, { Q16Hierarchy::NODE_END }, { 2 * (Q16Hierarchy::NODE_END - 1) }>(
+        input, limits,
+    )
+}
+
+fn prepare_initial_load<
+    const Q: usize,
+    const SIDE: usize,
+    const NODES: usize,
+    const CAPACITY: usize,
+>(
+    input: &[TileInput<Q, SIDE>],
+    limits: &TerrainLoadLimits,
+) -> Result<Vec<PreparedTile<Q, SIDE, NODES>>, InitialLoadError> {
     if input.len() > limits.max_tiles {
         return Err(InitialLoadError::TileLimit {
             requested: input.len(),
@@ -198,11 +234,11 @@ pub fn prepare_initial_load_53rz(
     let mut tiles = Vec::new();
     tiles.try_reserve_exact(input.len())?;
     for i in order {
-        tiles.push(Q32PreparedTile {
+        tiles.push(PreparedTile {
             coordinate: input[i].coordinate,
             heights: input[i].heights,
             flags: input[i].flags,
-            states: [[0; 2048]; 2],
+            states: [[0; NODES]; 2],
             prepared: 0,
             triangles: Vec::new(),
         });
@@ -210,7 +246,7 @@ pub fn prepare_initial_load_53rz(
     if tiles.is_empty() {
         return Ok(tiles);
     }
-    let find = |tiles: &[Q32PreparedTile], coordinate| {
+    let find = |tiles: &[PreparedTile<Q, SIDE, NODES>], coordinate| {
         tiles
             .binary_search_by_key(&coordinate, |t| t.coordinate)
             .ok()
@@ -218,16 +254,16 @@ pub fn prepare_initial_load_53rz(
     for i in 0..tiles.len() {
         let [x, y] = tiles[i].coordinate;
         if let Some(east) = find(&tiles, [x + 1, y]) {
-            for row in 0..33 {
-                tiles[i].heights[row][32] = tiles[east].heights[row][0];
+            for row in 0..SIDE {
+                tiles[i].heights[row][Q] = tiles[east].heights[row][0];
             }
         }
         if let Some(north) = find(&tiles, [x, y + 1]) {
-            tiles[i].heights[32] = tiles[north].heights[0];
+            tiles[i].heights[Q] = tiles[north].heights[0];
         }
     }
-    let hierarchy = Q32Hierarchy::try_new()?;
-    let topology = Q32Neighbors::try_new()?;
+    let hierarchy = TerrainHierarchy::<Q>::build()?;
+    let topology = TerrainNeighbors::<Q>::build()?;
     let mut total = 0usize;
     for i in 0..tiles.len() {
         let coordinate = tiles[i].coordinate;
@@ -244,7 +280,8 @@ pub fn prepare_initial_load_53rz(
         });
         ordered.sort_unstable();
         let emission = {
-            let mut views: [Option<Q32WorkingView<'_>>; 4] = std::array::from_fn(|_| None);
+            let mut views: [Option<WorkingView<'_, Q, SIDE, NODES>>; 4] =
+                std::array::from_fn(|_| None);
             let mut remainder = tiles.as_mut_slice();
             let mut offset = 0;
             for (index, context) in ordered {
@@ -258,7 +295,7 @@ pub fn prepare_initial_load_53rz(
                 offset = index + 1;
             }
             let [mut self_view, east, north, northeast] = views;
-            prepare_self_53rz(
+            prepare_self::<Q, SIDE, NODES, CAPACITY>(
                 &hierarchy,
                 &topology,
                 1.0,

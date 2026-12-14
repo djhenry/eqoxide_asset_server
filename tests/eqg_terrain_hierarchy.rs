@@ -83,7 +83,7 @@ fn leaves_partition_every_quad_into_two_clockwise_unit_triangles() {
     check_partition(Q32Hierarchy::try_new().unwrap(), 1024..2048);
 }
 
-fn check_partition<const Q: u16>(hierarchy: TerrainHierarchy<Q>, leaves: std::ops::Range<usize>) {
+fn check_partition<const Q: usize>(hierarchy: TerrainHierarchy<Q>, leaves: std::ops::Range<usize>) {
     let mut cells = BTreeMap::<[u16; 2], Vec<BTreeSet<[u16; 2]>>>::new();
     for tree in [0, 1] {
         for index in leaves.clone() {
@@ -92,7 +92,7 @@ fn check_partition<const Q: u16>(hierarchy: TerrainHierarchy<Q>, leaves: std::op
             let min_y = corners.iter().map(|p| p[1]).min().unwrap();
             let max_x = corners.iter().map(|p| p[0]).max().unwrap();
             let max_y = corners.iter().map(|p| p[1]).max().unwrap();
-            assert!(max_x <= Q && max_y <= Q);
+            assert!(max_x as usize <= Q && max_y as usize <= Q);
             assert_eq!([max_x - min_x, max_y - min_y], [1, 1]);
             assert_eq!(hierarchy.leaf_quad(tree, index), Some([min_x, min_y]));
             let [p, q, r] = corners.map(|p| p.map(i32::from));
@@ -103,9 +103,9 @@ fn check_partition<const Q: u16>(hierarchy: TerrainHierarchy<Q>, leaves: std::op
             cells.entry([min_x, min_y]).or_default().push(points);
         }
     }
-    assert_eq!(cells.len(), usize::from(Q).pow(2));
-    for x in 0..Q {
-        for y in 0..Q {
+    assert_eq!(cells.len(), Q.pow(2));
+    for x in 0..Q as u16 {
+        for y in 0..Q as u16 {
             let pair = &cells[&[x, y]];
             assert_eq!(pair.len(), 2);
             let common: Vec<_> = pair[0].intersection(&pair[1]).collect();
@@ -122,16 +122,19 @@ fn every_depth_preserves_clockwise_area_and_exact_parent_midpoints() {
     check_bisections(Q32Hierarchy::try_new().unwrap(), 1024, 2048);
 }
 
-fn check_bisections<const Q: u16>(
+fn check_bisections<const Q: usize>(
     hierarchy: TerrainHierarchy<Q>,
     first_leaf: usize,
     node_end: usize,
 ) {
-    let root_area = -i32::from(Q).pow(2);
+    let root_area = -(Q as i32).pow(2);
     for tree in [0, 1] {
         for node in 1..node_end {
             let corners = hierarchy.node(tree, node).unwrap();
-            assert!(corners.iter().flatten().all(|&coordinate| coordinate <= Q));
+            assert!(corners
+                .iter()
+                .flatten()
+                .all(|&coordinate| coordinate as usize <= Q));
             let [p, q, r] = corners.map(|point| point.map(i32::from));
             let area = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
             let depth = node.ilog2();

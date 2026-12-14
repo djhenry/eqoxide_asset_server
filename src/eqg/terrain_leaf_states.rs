@@ -3,7 +3,10 @@
 //! This does not choose cache policy, establish source admission or complete
 //! preparation reachability, evaluate errors, emit a surface or enable a route.
 
-use super::{terrain_dependencies::Q32SplitStates, terrain_hierarchy::Q32Hierarchy};
+use super::{
+    terrain_dependencies::Q32SplitStates,
+    terrain_hierarchy::{Q32Hierarchy, TerrainHierarchy},
+};
 
 /// Quad bytes indexed by `[y][x]`. Only masks 0x01 and 0x04 participate in this
 /// stage; unrelated bits retain their possible meanings in other stages.
@@ -30,6 +33,16 @@ pub fn seed_if_unprepared(
     prepared: u8,
     states: &mut Q32SplitStates,
 ) {
+    seed(hierarchy, flags, prepared, states);
+}
+
+pub(super) fn seed<const Q: usize, const NODES: usize>(
+    hierarchy: &TerrainHierarchy<Q>,
+    flags: Option<&[[u8; Q]; Q]>,
+    prepared: u8,
+    states: &mut [[u8; NODES]; 2],
+) {
+    debug_assert_eq!(NODES, TerrainHierarchy::<Q>::NODE_END);
     if prepared != 0 {
         return;
     }
@@ -39,7 +52,7 @@ pub fn seed_if_unprepared(
     let Some(flags) = flags else {
         return;
     };
-    for leaf in Q32Hierarchy::FIRST_LEAF..Q32Hierarchy::NODE_END {
+    for leaf in TerrainHierarchy::<Q>::FIRST_LEAF..TerrainHierarchy::<Q>::NODE_END {
         for (tree, tree_states) in states.iter_mut().enumerate() {
             // A constructed hierarchy has both complete, immutable trees. This
             // loop supplies only their valid leaf identifiers and tree indices.
