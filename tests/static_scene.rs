@@ -993,3 +993,103 @@ fn coverage_base_color_is_embedded_as_an_editable_pbr_texture() {
     assert_eq!(&image.pixels[..3], &[188, 188, 188]);
     assert!(glb_json(&path)["materials"][0].get("extensions").is_none());
 }
+
+#[test]
+fn coverage_resampling_aligns_edge_centers_and_preserves_row_order() {
+    use eqoxide_asset_server::source_material::coverage::{
+        bake_base_color_with_resampled_coverage, CoverageLayer,
+    };
+    use image::{GrayImage, Rgb, RgbImage};
+
+    let mask = GrayImage::from_raw(2, 2, vec![0, 255, 128, 64]).unwrap();
+    let bake = |width, height| {
+        let base = RgbImage::new(width, height);
+        let white = RgbImage::from_pixel(width, height, Rgb([255; 3]));
+        let texture = bake_base_color_with_resampled_coverage(
+            "test",
+            &base,
+            &[CoverageLayer {
+                color: &white,
+                coverage: &mask,
+            }],
+        )
+        .unwrap();
+        image::load_from_memory(&texture.png_bytes)
+            .unwrap()
+            .into_rgb8()
+            .pixels()
+            .map(|rgb| {
+                assert_eq!(rgb.0, [rgb[0]; 3]);
+                rgb[0]
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        bake(4, 3),
+        [0, 156, 213, 255, 137, 165, 188, 207, 188, 173, 156, 137]
+    );
+    assert_eq!(bake(1, 1), [177]);
+}
+
+#[test]
+fn coverage_resampling_retains_aligned_results_and_checks_mask_work() {
+    use eqoxide_asset_server::source_material::coverage::{
+        bake_base_color, bake_base_color_with_resampled_coverage, CoverageLayer,
+    };
+    use image::{GrayImage, Luma, Rgb, RgbImage};
+
+    let base = RgbImage::new(2, 1);
+    let white = RgbImage::from_pixel(2, 1, Rgb([255; 3]));
+    let aligned = GrayImage::from_raw(2, 1, vec![96, 96]).unwrap();
+    let constant = GrayImage::from_pixel(1, 1, Luma([96]));
+    let expected = bake_base_color(
+        "test",
+        &base,
+        &[CoverageLayer {
+            color: &white,
+            coverage: &aligned,
+        }],
+    )
+    .unwrap();
+
+    for coverage in [&aligned, &constant] {
+        let texture = bake_base_color_with_resampled_coverage(
+            "test",
+            &base,
+            &[CoverageLayer {
+                color: &white,
+                coverage,
+            }],
+        )
+        .unwrap();
+        assert_eq!(texture.png_bytes, expected.png_bytes);
+    }
+    let empty = GrayImage::new(0, 1);
+    let invalid = [
+        CoverageLayer {
+            color: &white,
+            coverage: &empty,
+        },
+        CoverageLayer {
+            color: &RgbImage::new(3, 1),
+            coverage: &aligned,
+        },
+    ];
+    for layer in invalid {
+        let error =
+            bake_base_color_with_resampled_coverage("invalid", &base, &[layer]).unwrap_err();
+        assert!(error.to_string().contains("dimensions"), "{error:#}");
+    }
+    let larger = RgbImage::new(2048, 2048);
+    let error = bake_base_color_with_resampled_coverage(
+        "too much work",
+        &larger,
+        &[CoverageLayer {
+            color: &larger,
+            coverage: &constant,
+        }],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("sample budget"), "{error:#}");
+}
