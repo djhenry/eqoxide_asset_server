@@ -1,4 +1,5 @@
 //! Resolve declared source texture and material facts for the common static profile.
+pub mod coverage;
 mod cube_dds;
 pub(crate) use cube_dds::{has_cube_marker, validate_environment_cube, MAX_VALIDATION_WORK_BYTES};
 pub use cube_dds::{validate_static_bc1_cube, Bc1CubeValidation, CubeValidationLimits};
@@ -80,6 +81,22 @@ pub fn decode_static_texture(
         "texture {name} normalized PNG exceeds encoded byte limit"
     );
     Ok(StaticTexture { name, png_bytes })
+}
+
+pub(crate) fn srgb_to_linear(value: f64) -> f64 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub(crate) fn linear_to_srgb(value: f64) -> f64 {
+    if value <= 0.0031308 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1. / 2.4) - 0.055
+    }
 }
 
 #[cfg(test)]
