@@ -375,6 +375,12 @@ The [initial-load terrain preparation candidate](eqg-terrain-preparation-design.
 - [ ] Bake Arcstone and Feerrott2; test Old Commons descriptor precedence and mixed-case project-name references.
 - [ ] Run live acceptance for seams, terrain holes, object collision, water boundaries, and zone transitions.
 
+The static base-color compositor accepts color samples and linear coverage
+on a shared grid. It applies overlays in the supplied order in linear light,
+then writes an opaque sRGB PNG for a standard glTF PBR material. The terrain
+adapter must still resolve ECO sources, sample their UVs and establish the
+terrain layer policy before assigning a composed texture to a zone.
+
 **Acceptance:** Representative text-project zones publish usable terrain without cracks, filled holes, duplicated objects, or false region results. Required unsupported versions and dependencies block publication with actionable diagnostics.
 
 ### M5 — Corpus validation and rollout

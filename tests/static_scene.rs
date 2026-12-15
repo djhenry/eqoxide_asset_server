@@ -875,3 +875,121 @@ fn static_writer_keeps_native_gray_and_rgb16_quota_boundaries() {
         );
     }
 }
+
+#[test]
+fn coverage_base_color_blends_in_linear_light_in_layer_order() {
+    use eqoxide_asset_server::source_material::coverage::{bake_base_color, CoverageLayer};
+    use image::{GrayImage, RgbImage};
+
+    let base = RgbImage::from_raw(2, 2, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 90, 220]).unwrap();
+    let lower =
+        RgbImage::from_raw(2, 2, vec![255, 255, 255, 255, 0, 0, 255, 0, 0, 1, 2, 3]).unwrap();
+    let upper =
+        RgbImage::from_raw(2, 2, vec![0, 0, 0, 0, 255, 0, 0, 255, 0, 255, 255, 255]).unwrap();
+    let lower_mask = GrayImage::from_raw(2, 2, vec![128, 255, 128, 0]).unwrap();
+    let upper_mask = GrayImage::from_raw(2, 2, vec![0, 255, 128, 0]).unwrap();
+    let below = CoverageLayer {
+        color: &lower,
+        coverage: &lower_mask,
+    };
+    let above = CoverageLayer {
+        color: &upper,
+        coverage: &upper_mask,
+    };
+    let render = |layers: &[CoverageLayer<'_>]| {
+        let texture = bake_base_color("matte terrain", &base, layers).unwrap();
+        image::load_from_memory(&texture.png_bytes)
+            .unwrap()
+            .into_rgb8()
+    };
+    let forward = render(&[below, above]);
+    assert_eq!(forward.dimensions(), (2, 2));
+    assert_eq!(
+        forward.into_raw(),
+        [188, 188, 188, 0, 255, 0, 137, 188, 0, 10, 90, 220]
+    );
+    assert_eq!(render(&[above, below]).get_pixel(1, 0).0, [255, 0, 0]);
+    assert_eq!(render(&[]), base);
+}
+
+#[test]
+fn coverage_base_color_rejects_invalid_grids_and_excess_sample_work() {
+    use eqoxide_asset_server::source_material::coverage::{bake_base_color, CoverageLayer};
+    use image::{GrayImage, RgbImage};
+
+    assert!(bake_base_color("empty", &RgbImage::new(0, 1), &[]).is_err());
+    let base = RgbImage::new(1, 1);
+    let mask = GrayImage::new(1, 1);
+    let bad_color = RgbImage::new(1, 2);
+    let bad_mask = GrayImage::new(2, 1);
+    for layer in [
+        CoverageLayer {
+            color: &bad_color,
+            coverage: &mask,
+        },
+        CoverageLayer {
+            color: &base,
+            coverage: &bad_mask,
+        },
+    ] {
+        let error = bake_base_color("misaligned", &base, &[layer]).unwrap_err();
+        assert!(error.to_string().contains("dimensions"), "{error:#}");
+    }
+
+    let color = RgbImage::new(256, 256);
+    let mask = GrayImage::new(256, 256);
+    let oversized = vec![
+        CoverageLayer {
+            color: &color,
+            coverage: &mask
+        };
+        256
+    ];
+    let error = bake_base_color("too much work", &color, &oversized).unwrap_err();
+    assert!(error.to_string().contains("sample budget"), "{error:#}");
+}
+
+#[test]
+fn coverage_base_color_is_embedded_as_an_editable_pbr_texture() {
+    use eqoxide_asset_server::source_material::coverage::{bake_base_color, CoverageLayer};
+    use image::{GrayImage, Luma, Rgb, RgbImage};
+
+    let black = RgbImage::from_pixel(1, 1, Rgb([0; 3]));
+    let white = RgbImage::from_pixel(1, 1, Rgb([255; 3]));
+    let mask = GrayImage::from_pixel(1, 1, Luma([128]));
+    let texture = bake_base_color(
+        "terrain base color",
+        &black,
+        &[CoverageLayer {
+            color: &white,
+            coverage: &mask,
+        }],
+    )
+    .unwrap();
+    let mut scene = scene();
+    scene.materials[0].texture_index = Some(0);
+    scene.materials[0].base_color = [1.; 4];
+    scene.materials[0].alpha_mode = StaticAlphaMode::Opaque;
+    scene.textures.push(texture);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("terrain.glb");
+    write_static_visual_with_material_policy(
+        &scene,
+        &StaticMaterialPolicy::default(),
+        REVISION,
+        &path,
+    )
+    .unwrap();
+    let (doc, _, images) = gltf::import(&path).unwrap();
+    let material = doc.materials().next().unwrap();
+    let pbr = material.pbr_metallic_roughness();
+    let image = pbr.base_color_texture().unwrap().texture().source();
+    assert_eq!(pbr.base_color_factor(), [1.; 4]);
+    assert_eq!(pbr.metallic_factor(), 0.);
+    assert_eq!(pbr.roughness_factor(), 1.);
+    assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Opaque);
+    let image = &images[image.index()];
+    assert_eq!((image.width, image.height), (1, 1));
+    assert_eq!(&image.pixels[..3], &[188, 188, 188]);
+    assert!(glb_json(&path)["materials"][0].get("extensions").is_none());
+}
