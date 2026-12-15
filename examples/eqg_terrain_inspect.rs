@@ -1,22 +1,68 @@
 use anyhow::Result;
-use clap::Parser;
-use eqoxide_asset_server::eqg::terrain_source::inspect_archive_terrain_53rz;
+use clap::{Parser, ValueEnum};
+use eqoxide_asset_server::eqg::terrain_source::{
+    inspect_archive_terrain_53rz, inspect_q16_archive_base_coverage_53rz,
+    inspect_q16_archive_materials_53rz, inspect_q16_archive_shared_boundary_coverage_53rz,
+    inspect_q16_archive_terrain_53rz,
+};
 use std::{io::Write, path::PathBuf};
 
-/// Inspect an archived EQTZP project with the conditional q32 initial-load model.
+/// Inspect an archived EQTZP project using a conditional initial-load profile.
 #[derive(Debug, Parser)]
 struct Arguments {
     #[arg(long)]
     descriptor_member: String,
+    #[arg(long, value_enum, default_value = "q32-v20")]
+    profile: Profile,
+    /// Resolve material providers for the q16-v21 inspection profile.
+    #[arg(long)]
+    materials: bool,
+    /// Sample base ecosystem eligibility on an N by N terrain grid per tile.
+    #[arg(long, requires = "materials")]
+    base_coverage_grid: Option<u32>,
+    /// Compare the original coverage report with shared edge inputs.
+    #[arg(long, requires = "base_coverage_grid")]
+    shared_boundaries: bool,
     archive: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Profile {
+    #[value(name = "q32-v20")]
+    Q32V20,
+    #[value(name = "q16-v21")]
+    Q16V21,
 }
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    let report = inspect_archive_terrain_53rz(&args.archive, &args.descriptor_member)?;
-    let stdout = std::io::stdout();
-    let mut stdout = stdout.lock();
-    serde_json::to_writer(&mut stdout, &report)?;
+    let report = match (args.profile, args.materials, args.base_coverage_grid) {
+        (Profile::Q32V20, true, _) => anyhow::bail!("--materials requires --profile q16-v21"),
+        (Profile::Q32V20, false, _) => serde_json::to_vec(&inspect_archive_terrain_53rz(
+            &args.archive,
+            &args.descriptor_member,
+        )?)?,
+        (Profile::Q16V21, true, Some(side)) if args.shared_boundaries => {
+            serde_json::to_vec(&inspect_q16_archive_shared_boundary_coverage_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                side,
+            )?)?
+        }
+        (Profile::Q16V21, true, Some(side)) => serde_json::to_vec(
+            &inspect_q16_archive_base_coverage_53rz(&args.archive, &args.descriptor_member, side)?,
+        )?,
+        (Profile::Q16V21, true, None) => serde_json::to_vec(&inspect_q16_archive_materials_53rz(
+            &args.archive,
+            &args.descriptor_member,
+        )?)?,
+        (Profile::Q16V21, false, _) => serde_json::to_vec(&inspect_q16_archive_terrain_53rz(
+            &args.archive,
+            &args.descriptor_member,
+        )?)?,
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(&report)?;
     writeln!(stdout)?;
     Ok(())
 }
