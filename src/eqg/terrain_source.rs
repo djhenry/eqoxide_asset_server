@@ -1,18 +1,38 @@
-//! Explicit byte-source binding for conditional q32 initial-load diagnostics.
+//! Explicit byte-source binding for conditional tiled terrain diagnostics.
 //!
 //! This composes the raw project/DAT readers with the ordered geometry model.
-//! Archive inspection resolves only the explicitly selected descriptor and DAT.
+//! Geometry-only inspection resolves the selected descriptor and DAT.
 //! Preparation stops at tile-local geometry before any world transform or bake.
 
 use super::{
     archive::{Archive, ArchiveLimits},
-    terrain_initial_load::{InitialLoadError, Q32LoadLimits, Q32PreparedTile},
+    terrain_initial_load::{
+        InitialLoadError, PreparedTile, Q32LoadLimits, Q32PreparedTile, TileInput,
+    },
 };
 use anyhow::{ensure, Context};
 use libeq_eqg::{terrain_dat, terrain_project};
 use serde::Serialize;
 use sha2::Digest;
 use std::path::Path;
+
+mod coverage;
+mod materials;
+mod q16;
+pub use coverage::{
+    BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, SharedBoundaryCoverage,
+};
+pub use materials::{
+    EcosystemSource, MaterialInterval, TerrainMaterialSources, TextureLayerSource, TileLayerSource,
+    TileMaterialSources,
+};
+pub use q16::{
+    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_materials_53rz,
+    inspect_q16_archive_shared_boundary_coverage_53rz, inspect_q16_archive_terrain_53rz,
+    prepare_explicit_q16_project_53rz, ProjectExtents, Q16SourceDiagnostic,
+    Q16TerrainArchiveReport, Q16TerrainCoverageReport, Q16TerrainMaterialReport,
+    Q16TerrainSharedBoundaryReport, SourceXyBounds,
+};
 
 /// One explicitly named borrowed byte resource; no IO or provider precedence.
 #[derive(Clone, Copy)]
@@ -55,9 +75,8 @@ pub struct Field<T> {
     pub value: T,
     pub origin: ValueOrigin,
 }
-/// Selected geometry fields. VERSION alone has supported default 1. Other
-/// recognized fields are consumed by arity and retained in the raw project,
-/// without interpreting their values or claiming full metadata equivalence.
+/// Geometry fields shared by both profiles. The q32 profile allows a default
+/// VERSION of 1. Each profile retains all other tokens in the raw project.
 #[derive(Debug)]
 pub struct Metadata<'a> {
     pub name: Field<&'a [u8]>,
@@ -65,12 +84,15 @@ pub struct Metadata<'a> {
     pub units: Field<f32>,
     pub version: Field<u32>,
     pub tile_width: f32,
-    /// Number of consumed value tokens outside NAME/q/units/VERSION.
+    /// Number of consumed value tokens outside fields interpreted by the selected profile.
     pub unmodeled_values: usize,
 }
+/// Borrowed source and prepared tiles for the q32/v20 profile.
+pub type SourceDiagnostic<'a> = TerrainSource<'a, terrain_dat::PackedV20<'a>, Q32PreparedTile>;
+
 /// Borrowed raw inputs and owned conditional geometry. Content digests are
-/// SHA256 over complete bytes. source_id hashes profile bytes
-/// `eqoxide/terrain-q32-initial-load/53rz/v1` plus NUL, then descriptor name,
+/// SHA256 over complete bytes. source_id hashes the preparation profile with a
+/// NUL terminator, then descriptor name,
 /// descriptor bytes, selected DAT name and DAT bytes, each with LE-u64 length.
 /// It identifies supplied content, not archive authenticity, provider
 /// completeness, complete-zone coverage or a native arithmetic certificate.
@@ -78,13 +100,13 @@ pub struct Metadata<'a> {
 /// for acceptance or prepared output: callers must revalidate their limits and
 /// bind any cached result to its preparation policy and implementation revision.
 #[derive(Debug)]
-pub struct SourceDiagnostic<'a> {
+pub struct TerrainSource<'a, Dat, Tile> {
     pub descriptor_name: &'a [u8],
     pub dat_name: &'a [u8],
     pub project: terrain_project::Project<'a>,
-    pub dat: terrain_dat::PackedV20<'a>,
+    pub dat: Dat,
     pub metadata: Metadata<'a>,
-    pub prepared: Vec<Q32PreparedTile>,
+    pub prepared: Vec<Tile>,
     pub source_id: [u8; 32],
     pub descriptor_hash: [u8; 32],
     pub dat_hash: [u8; 32],
@@ -127,6 +149,8 @@ pub enum SourceError {
     Dat(#[from] terrain_dat::ParseError),
     #[error("nonfinite grid0 height in tile {tile}, vertex {vertex}")]
     NonFiniteHeight { tile: usize, vertex: usize },
+    #[error("unsupported source-world bounds: {reason}")]
+    WorldBounds { reason: &'static str },
     #[error("allocation failed")]
     Allocation(#[from] std::collections::TryReserveError),
     #[error(transparent)]
@@ -164,6 +188,16 @@ pub fn prepare_explicit_project_53rz<'a>(
     resources: &[NamedSource<'a>],
     limits: &SourceLimits,
 ) -> Result<SourceDiagnostic<'a>, SourceError> {
+    let bound = bind_explicit(descriptor, resources, limits, Profile::Q32V20)?;
+    prepare_bound_project_53rz(bound, limits)
+}
+
+fn bind_explicit<'a>(
+    descriptor: NamedSource<'a>,
+    resources: &[NamedSource<'a>],
+    limits: &SourceLimits,
+    profile: Profile,
+) -> Result<BoundProject<'a>, SourceError> {
     check(
         "project bytes",
         descriptor.bytes.len(),
@@ -192,55 +226,78 @@ pub fn prepare_explicit_project_53rz<'a>(
             limits.max_namespace_bytes,
         )?;
     }
-    let (project, metadata) = parse_project(descriptor.bytes)?;
+    let project = parse_project(descriptor.bytes, profile)?;
     let mut matches = resources
         .iter()
-        .filter(|r| r.name.strip_suffix(b".dat") == Some(metadata.name.value));
-    let selected = matches.next().ok_or(SourceError::MissingDat)?;
+        .filter(|r| r.name.strip_suffix(b".dat") == Some(project.metadata.name.value));
+    let selected = *matches.next().ok_or(SourceError::MissingDat)?;
     if matches.next().is_some() {
         return Err(SourceError::AmbiguousDat);
     }
-    prepare_bound_project_53rz(descriptor, *selected, project, metadata, limits)
+    Ok(BoundProject {
+        descriptor,
+        selected,
+        project,
+    })
 }
 
-fn parse_project(
-    bytes: &[u8],
-) -> Result<(terrain_project::Project<'_>, Metadata<'_>), SourceError> {
-    let project = terrain_project::parse(bytes)?;
-    if let Some(suffix) = project.trailing_data().filter(|suffix| !suffix.is_empty()) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Q32V20,
+    Q16V21,
+}
+
+struct ParsedProject<'a> {
+    raw: terrain_project::Project<'a>,
+    metadata: Metadata<'a>,
+    extents: Option<ProjectExtents>,
+}
+
+struct BoundProject<'a> {
+    descriptor: NamedSource<'a>,
+    selected: NamedSource<'a>,
+    project: ParsedProject<'a>,
+}
+
+fn parse_project(bytes: &[u8], profile: Profile) -> Result<ParsedProject<'_>, SourceError> {
+    let raw = terrain_project::parse(bytes)?;
+    if let Some(suffix) = raw.trailing_data().filter(|suffix| !suffix.is_empty()) {
         return Err(SourceError::Suffix {
             resource: "project",
             bytes: suffix.len(),
         });
     }
-    let metadata = metadata(project)?;
-    Ok((project, metadata))
+    let (metadata, extents) = metadata(raw, profile)?;
+    Ok(ParsedProject {
+        raw,
+        metadata,
+        extents,
+    })
 }
 
-fn prepare_bound_project_53rz<'a>(
-    descriptor: NamedSource<'a>,
-    selected: NamedSource<'a>,
-    project: terrain_project::Project<'a>,
-    metadata: Metadata<'a>,
-    limits: &SourceLimits,
-) -> Result<SourceDiagnostic<'a>, SourceError> {
+fn dat_limits(limits: &SourceLimits) -> terrain_dat::Limits {
     let mut dat_limits = limits.dat;
     dat_limits.max_tiles = dat_limits.max_tiles.min(limits.preparation.max_tiles);
-    let dat = terrain_dat::parse_packed_v20_with_limits(
-        selected.bytes,
-        metadata.quads.value,
-        &dat_limits,
-    )?;
-    if !dat.trailing_data().is_empty() {
+    dat_limits
+}
+
+fn validate_dat_end(trailing: &[u8]) -> Result<(), SourceError> {
+    if !trailing.is_empty() {
         return Err(SourceError::Suffix {
             resource: "DAT",
-            bytes: dat.trailing_data().len(),
+            bytes: trailing.len(),
         });
     }
+    Ok(())
+}
+
+fn decode_tiles<'s, 'a: 's, const Q: usize, const SIDE: usize>(
+    tiles: impl ExactSizeIterator<Item = &'s terrain_dat::Tile<'a>>,
+) -> Result<Vec<TileInput<Q, SIDE>>, SourceError> {
     let mut input = Vec::new();
-    input.try_reserve_exact(dat.tiles().len())?;
-    for (tile, source) in dat.tiles().iter().enumerate() {
-        let mut heights = [[0.0; 33]; 33];
+    input.try_reserve_exact(tiles.len())?;
+    for (tile, source) in tiles.enumerate() {
+        let mut heights = [[0.0; SIDE]; SIDE];
         for (vertex, (height, bytes)) in heights
             .iter_mut()
             .flatten()
@@ -252,24 +309,53 @@ fn prepare_bound_project_53rz<'a>(
                 return Err(SourceError::NonFiniteHeight { tile, vertex });
             }
         }
-        input.push(super::terrain_initial_load::Q32TileInput {
-            // Raw words preserve signed two's-complement source coordinates;
-            // the load model independently checks its diagnostic admission bound.
-            coordinate: source
-                .coordinates
-                .map(|word| i32::from_le_bytes(word.to_le_bytes())),
+        input.push(TileInput {
+            coordinate: source.coordinates.map(|word| word as i32),
             heights,
             flags: std::array::from_fn(|y| {
-                source.quad_bytes[32 * y..32 * (y + 1)]
+                source.quad_bytes[Q * y..Q * (y + 1)]
                     .try_into()
-                    .expect("fixed q32 row")
+                    .expect("validated quad row")
             }),
         });
     }
+    Ok(input)
+}
+
+fn prepare_bound_project_53rz<'a>(
+    bound: BoundProject<'a>,
+    limits: &SourceLimits,
+) -> Result<SourceDiagnostic<'a>, SourceError> {
+    let dat = terrain_dat::parse_packed_v20_with_limits(
+        bound.selected.bytes,
+        bound.project.metadata.quads.value,
+        &dat_limits(limits),
+    )?;
+    validate_dat_end(dat.trailing_data())?;
+    let input = decode_tiles(dat.tiles().iter())?;
     let prepared =
         super::terrain_initial_load::prepare_initial_load_53rz(&input, &limits.preparation)?;
+    finish_source(
+        bound,
+        dat,
+        prepared,
+        b"eqoxide/terrain-q32-initial-load/53rz/v1\0",
+    )
+}
+
+fn finish_source<'a, Dat, Tile>(
+    bound: BoundProject<'a>,
+    dat: Dat,
+    prepared: Vec<Tile>,
+    domain: &[u8],
+) -> Result<TerrainSource<'a, Dat, Tile>, SourceError> {
+    let BoundProject {
+        descriptor,
+        selected,
+        project,
+    } = bound;
     let mut identity = sha2::Sha256::new();
-    identity.update(b"eqoxide/terrain-q32-initial-load/53rz/v1\0");
+    identity.update(domain);
     for bytes in [
         descriptor.name,
         descriptor.bytes,
@@ -282,12 +368,12 @@ fn prepare_bound_project_53rz<'a>(
         identity.update(length.to_le_bytes());
         identity.update(bytes);
     }
-    Ok(SourceDiagnostic {
+    Ok(TerrainSource {
         descriptor_name: descriptor.name,
         dat_name: selected.name,
-        project,
+        project: project.raw,
         dat,
-        metadata,
+        metadata: project.metadata,
         prepared,
         source_id: identity.finalize().into(),
         descriptor_hash: sha2::Sha256::digest(descriptor.bytes).into(),
@@ -295,19 +381,46 @@ fn prepare_bound_project_53rz<'a>(
     })
 }
 
-/// Summarize an explicitly selected archived EQTZP descriptor and its exact
-/// NAME+.dat member using the conditional q32 initial-load profile.
+/// Summarize an archived EQTZP project using the conditional q32/v20 profile.
 pub fn inspect_archive_terrain_53rz(
     path: &Path,
     descriptor_member: &str,
 ) -> anyhow::Result<TerrainArchiveReport> {
+    let (report, ()) = inspect_archive(
+        path,
+        descriptor_member,
+        Profile::Q32V20,
+        |bound, limits, _, _| {
+            let diagnostic = prepare_bound_project_53rz(bound, limits)?;
+            let summary = summarize(
+                &diagnostic,
+                diagnostic.dat.tiles().len(),
+                b"eqoxide/q32-prepared-geometry/53rz/v1\0",
+            );
+            Ok((summary, ()))
+        },
+    )?;
+    Ok(report)
+}
+
+fn inspect_archive<T>(
+    path: &Path,
+    descriptor_member: &str,
+    profile: Profile,
+    prepare: impl for<'a> FnOnce(
+        BoundProject<'a>,
+        &SourceLimits,
+        &mut Archive,
+        &ArchiveLimits,
+    ) -> anyhow::Result<(TerrainSummary, T)>,
+) -> anyhow::Result<(TerrainArchiveReport, T)> {
     let archive_limits = ArchiveLimits::default();
     let limits = SourceLimits::default();
     let mut archive = Archive::open(path, &archive_limits)?;
     let (descriptor_member, _) = archive.exact(descriptor_member, archive_limits.max_name_bytes)?;
     let descriptor = archive.read(&descriptor_member, limits.max_project_bytes)?;
-    let (project, metadata) = parse_project(&descriptor)?;
-    let name = std::str::from_utf8(metadata.name.value)?;
+    let project = parse_project(&descriptor, profile)?;
+    let name = std::str::from_utf8(project.metadata.name.value)?;
     let requested = format!("{name}.dat");
     let (dat_member, _) = archive
         .exact(&requested, archive_limits.max_name_bytes)
@@ -317,47 +430,87 @@ pub fn inspect_archive_terrain_53rz(
         "terrain DAT provider {dat_member:?} does not have exact spelling {requested:?}"
     );
     let dat = archive.read(&dat_member, limits.max_namespace_bytes)?;
-    let diagnostic = prepare_bound_project_53rz(
-        NamedSource {
-            name: descriptor_member.as_bytes(),
-            bytes: &descriptor,
+    let (summary, extra) = prepare(
+        BoundProject {
+            descriptor: NamedSource {
+                name: descriptor_member.as_bytes(),
+                bytes: &descriptor,
+            },
+            selected: NamedSource {
+                name: dat_member.as_bytes(),
+                bytes: &dat,
+            },
+            project,
         },
-        NamedSource {
-            name: dat_member.as_bytes(),
-            bytes: &dat,
-        },
-        project,
-        metadata,
         &limits,
+        &mut archive,
+        &archive_limits,
     )?;
+    archive.snapshot.verify()?;
+    Ok((
+        TerrainArchiveReport {
+            schema: match profile {
+                Profile::Q32V20 => "eqg-terrain-archive-inspection-v1",
+                Profile::Q16V21 => "eqg-terrain-q16-v21-archive-inspection-v1",
+            },
+            readiness: "not-evaluated",
+            archive_blake3: archive.snapshot.hash,
+            descriptor_member,
+            dat_member,
+            descriptor_sha256: summary.descriptor_sha256,
+            dat_sha256: summary.dat_sha256,
+            source_id: summary.source_id,
+            prepared_geometry_sha256: summary.prepared_geometry_sha256,
+            project: summary.project,
+            counted_tiles: summary.counted_tiles,
+            prepared_tiles: summary.prepared_tiles,
+            emitted_triangles: summary.emitted_triangles,
+            tile_coordinate_bounds: summary.tile_coordinate_bounds,
+        },
+        extra,
+    ))
+}
 
-    let project = TerrainProjectReport {
-        name: name.to_owned(),
-        quads_per_tile: diagnostic.metadata.quads.value,
-        units_per_vertex: diagnostic.metadata.units.value,
-        tile_width: diagnostic.metadata.tile_width,
-        version: diagnostic.metadata.version.value,
-        version_defaulted: diagnostic.metadata.version.origin == ValueOrigin::Default,
-        unmodeled_values: diagnostic.metadata.unmodeled_values,
+struct TerrainSummary {
+    descriptor_sha256: String,
+    dat_sha256: String,
+    source_id: String,
+    prepared_geometry_sha256: String,
+    project: TerrainProjectReport,
+    counted_tiles: usize,
+    prepared_tiles: usize,
+    emitted_triangles: usize,
+    tile_coordinate_bounds: Option<TileCoordinateBounds>,
+}
+
+fn tile_bounds<const Q: usize, const SIDE: usize, const NODES: usize>(
+    tiles: &[PreparedTile<Q, SIDE, NODES>],
+) -> Option<TileCoordinateBounds> {
+    let first = tiles.first()?.coordinate();
+    let mut bounds = TileCoordinateBounds {
+        min: first,
+        max: first,
     };
-    let prepared = &diagnostic.prepared;
-    let mut tile_coordinate_bounds = prepared.first().map(|tile| TileCoordinateBounds {
-        min: tile.coordinate(),
-        max: tile.coordinate(),
-    });
-    let mut geometry = sha2::Sha256::new();
-    geometry.update(b"eqoxide/q32-prepared-geometry/53rz/v1\0");
-    geometry.update((prepared.len() as u64).to_le_bytes());
-    let mut emitted_triangles = 0;
-    for tile in prepared {
-        let coordinate = tile.coordinate();
-        if let Some(bounds) = &mut tile_coordinate_bounds {
-            for (axis, value) in coordinate.into_iter().enumerate() {
-                bounds.min[axis] = bounds.min[axis].min(value);
-                bounds.max[axis] = bounds.max[axis].max(value);
-            }
+    for tile in tiles {
+        for (axis, value) in tile.coordinate().into_iter().enumerate() {
+            bounds.min[axis] = bounds.min[axis].min(value);
+            bounds.max[axis] = bounds.max[axis].max(value);
         }
-        for value in coordinate {
+    }
+    Some(bounds)
+}
+
+fn summarize<Dat, const Q: usize, const SIDE: usize, const NODES: usize>(
+    diagnostic: &TerrainSource<'_, Dat, PreparedTile<Q, SIDE, NODES>>,
+    counted_tiles: usize,
+    domain: &[u8],
+) -> TerrainSummary {
+    let mut geometry = sha2::Sha256::new();
+    geometry.update(domain);
+    geometry.update((diagnostic.prepared.len() as u64).to_le_bytes());
+    let mut emitted_triangles = 0;
+    for tile in &diagnostic.prepared {
+        for value in tile.coordinate() {
             geometry.update(value.to_le_bytes());
         }
         for height in tile.heights().iter().flatten() {
@@ -374,30 +527,28 @@ pub fn inspect_archive_terrain_53rz(
         }
         emitted_triangles += tile.triangles().len();
     }
-
-    let descriptor_sha256 = hex(diagnostic.descriptor_hash);
-    let dat_sha256 = hex(diagnostic.dat_hash);
-    let source_id = hex(diagnostic.source_id);
-    let counted_tiles = diagnostic.dat.tiles().len();
-    let prepared_tiles = prepared.len();
-    drop(diagnostic);
-    archive.snapshot.verify()?;
-    Ok(TerrainArchiveReport {
-        schema: "eqg-terrain-archive-inspection-v1",
-        readiness: "not-evaluated",
-        archive_blake3: archive.snapshot.hash,
-        descriptor_member,
-        dat_member,
-        descriptor_sha256,
-        dat_sha256,
-        source_id,
+    let metadata = &diagnostic.metadata;
+    TerrainSummary {
+        descriptor_sha256: hex(diagnostic.descriptor_hash),
+        dat_sha256: hex(diagnostic.dat_hash),
+        source_id: hex(diagnostic.source_id),
         prepared_geometry_sha256: format!("{:x}", geometry.finalize()),
-        project,
+        project: TerrainProjectReport {
+            name: std::str::from_utf8(metadata.name.value)
+                .expect("validated ASCII project name")
+                .to_owned(),
+            quads_per_tile: metadata.quads.value,
+            units_per_vertex: metadata.units.value,
+            tile_width: metadata.tile_width,
+            version: metadata.version.value,
+            version_defaulted: metadata.version.origin == ValueOrigin::Default,
+            unmodeled_values: metadata.unmodeled_values,
+        },
         counted_tiles,
-        prepared_tiles,
+        prepared_tiles: diagnostic.prepared.len(),
         emitted_triangles,
-        tile_coordinate_bounds,
-    })
+        tile_coordinate_bounds: tile_bounds(&diagnostic.prepared),
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -527,7 +678,10 @@ fn bounded_token(token: terrain_project::Token<'_>, key: &'static str) -> Result
     }
     Ok(())
 }
-fn metadata<'a>(project: terrain_project::Project<'a>) -> Result<Metadata<'a>, SourceError> {
+fn metadata<'a>(
+    project: terrain_project::Project<'a>,
+    profile: Profile,
+) -> Result<(Metadata<'a>, Option<ProjectExtents>), SourceError> {
     let mut tokens = project.tokens();
     bounded_token(tokens.next().expect("validated project header"), "EQTZP")?;
     let (mut name, mut quads, mut unit) = (None, None, None);
@@ -536,6 +690,7 @@ fn metadata<'a>(project: terrain_project::Project<'a>) -> Result<Metadata<'a>, S
         origin: ValueOrigin::Default,
     };
     let mut unmodeled_values = 0;
+    let (mut min_extents, mut max_extents) = (None, None);
     while let Some(token) = tokens.next() {
         bounded_token(token, "directive")?;
         let (key, count) = match token.bytes {
@@ -563,11 +718,12 @@ fn metadata<'a>(project: terrain_project::Project<'a>) -> Result<Metadata<'a>, S
             offset: token.byte_offset,
         })?;
         bounded_token(first, key)?;
-        for _ in 1..count {
-            let value = tokens.next().ok_or(SourceError::TruncatedField {
+        let mut values = [first; 3];
+        for value in &mut values[1..count] {
+            *value = tokens.next().ok_or(SourceError::TruncatedField {
                 offset: token.byte_offset,
             })?;
-            bounded_token(value, key)?;
+            bounded_token(*value, key)?;
         }
         match key {
             "*NAME" => {
@@ -589,38 +745,73 @@ fn metadata<'a>(project: terrain_project::Project<'a>) -> Result<Metadata<'a>, S
             "*QUADSPERTILE" => quads = Some(field(first, integer(first, key)?)),
             "*UNITSPERVERT" => unit = Some(field(first, units(first)?)),
             "*VERSION" => version = field(first, integer(first, key)?),
+            "*MIN_EXTENTS" if profile == Profile::Q16V21 => {
+                min_extents = Some(q16::extents(values, key)?)
+            }
+            "*MAX_EXTENTS" if profile == Profile::Q16V21 => {
+                max_extents = Some(q16::extents(values, key)?)
+            }
             _ => unmodeled_values += count,
         }
     }
     let name = name.ok_or(SourceError::MissingField("*NAME"))?;
     let quads = quads.ok_or(SourceError::MissingField("*QUADSPERTILE"))?;
     let units = unit.ok_or(SourceError::MissingField("*UNITSPERVERT"))?;
-    if quads.value != 32 {
+    let (required_quads, required_version, quad_error, version_error) = match profile {
+        Profile::Q32V20 => (
+            32,
+            1,
+            "only q32 is admitted",
+            "only effective project version 1 is admitted",
+        ),
+        Profile::Q16V21 => (
+            16,
+            4,
+            "only q16 is admitted",
+            "only project version 4 is admitted",
+        ),
+    };
+    if quads.value != required_quads {
         return Err(SourceError::Metadata {
             offset: match quads.origin {
                 ValueOrigin::Token(o) => o,
                 _ => 0,
             },
             key: "*QUADSPERTILE",
-            reason: "only q32 is admitted",
+            reason: quad_error,
         });
     }
-    if version.value != 1 {
+    if version.value != required_version {
         return Err(SourceError::Metadata {
             offset: match version.origin {
                 ValueOrigin::Token(o) => o,
                 _ => 0,
             },
             key: "*VERSION",
-            reason: "only effective project version 1 is admitted",
+            reason: version_error,
         });
     }
-    Ok(Metadata {
-        name,
-        quads,
-        units,
-        version,
-        tile_width: 32.0 * units.value,
-        unmodeled_values,
-    })
+    let extents = if profile == Profile::Q16V21 {
+        let min = min_extents.ok_or(SourceError::MissingField("*MIN_EXTENTS"))?;
+        let max = max_extents.ok_or(SourceError::MissingField("*MAX_EXTENTS"))?;
+        if min.into_iter().zip(max).any(|(a, b)| a > b) {
+            return Err(SourceError::WorldBounds {
+                reason: "authored minimum exceeds maximum",
+            });
+        }
+        Some(ProjectExtents { min, max })
+    } else {
+        None
+    };
+    Ok((
+        Metadata {
+            name,
+            quads,
+            units,
+            version,
+            tile_width: quads.value as f32 * units.value,
+            unmodeled_values,
+        },
+        extents,
+    ))
 }

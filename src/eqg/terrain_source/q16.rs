@@ -1,0 +1,319 @@
+use super::coverage::{
+    inspect_base_coverage, validate_side, BaseTerrainCoverage, SharedBoundaryCoverage,
+};
+use super::materials::{bind_materials, TerrainMaterialSources};
+use super::{
+    bind_explicit, dat_limits, decode_tiles, finish_source, inspect_archive, invalid, summarize,
+    tile_bounds, validate_dat_end, BoundProject, NamedSource, Profile, SourceError, SourceLimits,
+    TerrainArchiveReport, TerrainSource,
+};
+use crate::eqg::archive::{Archive, ArchiveLimits};
+use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16PreparedTile};
+use libeq_eqg::{terrain_dat, terrain_project};
+use serde::Serialize;
+use std::path::Path;
+
+/// Authored version 4 extent tokens read as finite decimal values in source XYZ.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ProjectExtents {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+/// Exact integer source-world XY bounds of the tile envelopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SourceXyBounds {
+    pub min: [i64; 2],
+    pub max: [i64; 2],
+}
+
+/// Borrowed packed v21 input, preserved tile extension and layer records, and
+/// conditional q16 initial-load output. Source XY bounds cover the tile
+/// envelopes, including holes and gaps between tiles.
+#[derive(Debug)]
+pub struct Q16SourceDiagnostic<'a> {
+    pub source: TerrainSource<'a, terrain_dat::PackedV21<'a>, Q16PreparedTile>,
+    pub authored_extents: ProjectExtents,
+    pub source_xy_bounds: Option<SourceXyBounds>,
+}
+
+/// Read-only summary of one archived q16, project v4, DAT v21 project.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Q16TerrainArchiveReport {
+    #[serde(flatten)]
+    pub common: TerrainArchiveReport,
+    pub dat_version: u32,
+    pub authored_extents: ProjectExtents,
+    pub source_xy_bounds: Option<SourceXyBounds>,
+    pub tiles_with_rectangles: usize,
+    pub hole_quads: usize,
+}
+
+/// Geometry and material source bindings from one archive snapshot.
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainMaterialReport {
+    pub schema: &'static str,
+    pub terrain: Q16TerrainArchiveReport,
+    pub materials: TerrainMaterialSources,
+}
+
+/// Geometry, materials and base-layer coverage from one archive snapshot.
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainCoverageReport {
+    pub schema: &'static str,
+    pub terrain: Q16TerrainArchiveReport,
+    pub materials: TerrainMaterialSources,
+    pub coverage: BaseTerrainCoverage,
+}
+
+/// Original coverage and an opt-in shared-boundary comparison.
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainSharedBoundaryReport {
+    pub schema: &'static str,
+    pub baseline: Q16TerrainCoverageReport,
+    pub shared_boundary: SharedBoundaryCoverage,
+}
+
+/// Bind a supplied version 4 q16 descriptor to its exact NAME+.dat provider.
+/// Extents must be finite and ordered. With nonempty input, the declared
+/// horizontal extents must contain the prepared tile envelopes in the exact
+/// binary32 integer domain.
+pub fn prepare_explicit_q16_project_53rz<'a>(
+    descriptor: NamedSource<'a>,
+    resources: &[NamedSource<'a>],
+    limits: &SourceLimits,
+) -> Result<Q16SourceDiagnostic<'a>, SourceError> {
+    prepare_bound(
+        bind_explicit(descriptor, resources, limits, Profile::Q16V21)?,
+        limits,
+    )
+}
+
+/// Inspect a local archive with the explicit q16/v21 profile.
+pub fn inspect_q16_archive_terrain_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<Q16TerrainArchiveReport> {
+    let (report, ()) = inspect_q16(path, descriptor_member, |_, _, _| Ok(()))?;
+    Ok(report)
+}
+
+/// Bind the q16 terrain's ordered DAT layers to exact members in one archive.
+/// This checks the supported ecosystem fields and resolves their texture
+/// references. It does not decode or evaluate texture or coverage samples.
+pub fn inspect_q16_archive_materials_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<Q16TerrainMaterialReport> {
+    let (terrain, materials) = inspect_q16(path, descriptor_member, |source, archive, limits| {
+        bind_materials(&source.dat, archive, limits)
+    })?;
+    Ok(Q16TerrainMaterialReport {
+        schema: "eqg-terrain-q16-v21-material-sources-v1",
+        terrain,
+        materials,
+    })
+}
+
+/// Evaluate base ecosystem eligibility on an endpoint-aligned q16 surface grid.
+pub fn inspect_q16_archive_base_coverage_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+) -> anyhow::Result<Q16TerrainCoverageReport> {
+    inspect_q16_archive_coverage(path, descriptor_member, side, None)
+}
+
+/// Compare base eligibility at exposed edge samples with shared height and slope inputs.
+pub fn inspect_q16_archive_shared_boundary_coverage_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+) -> anyhow::Result<Q16TerrainSharedBoundaryReport> {
+    let mut shared_boundary = SharedBoundaryCoverage::default();
+    let baseline =
+        inspect_q16_archive_coverage(path, descriptor_member, side, Some(&mut shared_boundary))?;
+    Ok(Q16TerrainSharedBoundaryReport {
+        schema: "eqg-terrain-q16-v21-shared-boundary-coverage-v1",
+        baseline,
+        shared_boundary,
+    })
+}
+
+fn inspect_q16_archive_coverage(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+    shared_boundary: Option<&mut SharedBoundaryCoverage>,
+) -> anyhow::Result<Q16TerrainCoverageReport> {
+    validate_side(side)?;
+    let (terrain, (materials, coverage)) =
+        inspect_q16(path, descriptor_member, |source, archive, limits| {
+            let materials = bind_materials(&source.dat, archive, limits)?;
+            let coverage = inspect_base_coverage(
+                &source.prepared,
+                source.metadata.units.value,
+                &materials,
+                side,
+                shared_boundary,
+            )?;
+            Ok((materials, coverage))
+        })?;
+    Ok(Q16TerrainCoverageReport {
+        schema: "eqg-terrain-q16-v21-base-coverage-v1",
+        terrain,
+        materials,
+        coverage,
+    })
+}
+
+fn inspect_q16<T>(
+    path: &Path,
+    descriptor_member: &str,
+    inspect: impl FnOnce(
+        &TerrainSource<'_, terrain_dat::PackedV21<'_>, Q16PreparedTile>,
+        &mut Archive,
+        &ArchiveLimits,
+    ) -> anyhow::Result<T>,
+) -> anyhow::Result<(Q16TerrainArchiveReport, T)> {
+    let (
+        common,
+        (dat_version, authored_extents, source_xy_bounds, tiles_with_rectangles, hole_quads, extra),
+    ) = inspect_archive(
+        path,
+        descriptor_member,
+        Profile::Q16V21,
+        |bound, limits, archive, archive_limits| {
+            let diagnostic = prepare_bound(bound, limits)?;
+            let source = &diagnostic.source;
+            let tiles = source.dat.tiles();
+            let summary = summarize(
+                source,
+                tiles.len(),
+                b"eqoxide/q16-v21-prepared-geometry/53rz/v1\0",
+            );
+            let tiles_with_rectangles = tiles
+                .iter()
+                .filter(|tile| tile.extension.rectangle_words.is_some())
+                .count();
+            let hole_quads = tiles
+                .iter()
+                .map(|tile| {
+                    tile.common
+                        .quad_bytes
+                        .iter()
+                        .filter(|&&flag| flag & 1 != 0)
+                        .count()
+                })
+                .sum();
+            Ok((
+                summary,
+                (
+                    source.dat.header().words[0],
+                    diagnostic.authored_extents,
+                    diagnostic.source_xy_bounds,
+                    tiles_with_rectangles,
+                    hole_quads,
+                    inspect(source, archive, archive_limits)?,
+                ),
+            ))
+        },
+    )?;
+    Ok((
+        Q16TerrainArchiveReport {
+            common,
+            dat_version,
+            authored_extents,
+            source_xy_bounds,
+            tiles_with_rectangles,
+            hole_quads,
+        },
+        extra,
+    ))
+}
+
+fn prepare_bound<'a>(
+    bound: BoundProject<'a>,
+    limits: &SourceLimits,
+) -> Result<Q16SourceDiagnostic<'a>, SourceError> {
+    let dat = terrain_dat::parse_packed_v21_with_limits(
+        bound.selected.bytes,
+        bound.project.metadata.quads.value,
+        &dat_limits(limits),
+    )?;
+    validate_dat_end(dat.trailing_data())?;
+    let input = decode_tiles(dat.tiles().iter().map(|tile| &tile.common))?;
+    let prepared = prepare_q16_initial_load_53rz(&input, &limits.preparation)?;
+    let authored_extents = bound
+        .project
+        .extents
+        .expect("validated q16 project extent fields");
+    let source_xy_bounds = source_xy_bounds(
+        &prepared,
+        bound.project.metadata.tile_width,
+        authored_extents,
+    )?;
+    let source = finish_source(
+        bound,
+        dat,
+        prepared,
+        b"eqoxide/terrain-q16-v21-initial-load/53rz/v1\0",
+    )?;
+    Ok(Q16SourceDiagnostic {
+        source,
+        authored_extents,
+        source_xy_bounds,
+    })
+}
+
+pub(super) fn extents(
+    tokens: [terrain_project::Token<'_>; 3],
+    key: &'static str,
+) -> Result<[f64; 3], SourceError> {
+    let mut values = [0.0; 3];
+    for (value, token) in values.iter_mut().zip(tokens) {
+        *value = std::str::from_utf8(token.bytes)
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.abs() <= f64::from(f32::MAX))
+            .ok_or_else(|| {
+                invalid(
+                    token,
+                    key,
+                    "expected a finite decimal extent within binary32 range",
+                )
+            })?;
+    }
+    Ok(values)
+}
+
+fn source_xy_bounds(
+    prepared: &[Q16PreparedTile],
+    tile_width: f32,
+    authored: ProjectExtents,
+) -> Result<Option<SourceXyBounds>, SourceError> {
+    let Some(bounds) = tile_bounds(prepared) else {
+        return Ok(None);
+    };
+    // Project admission supplies positive integer units and q16.
+    // The preparation pass restricts the coordinate inputs to +/-200000.
+    let width = tile_width as i64;
+    let min = bounds.min.map(|raw| (i64::from(raw) - 100_000) * width);
+    let max = bounds.max.map(|raw| (i64::from(raw) - 99_999) * width);
+    for axis in 0..2 {
+        let low = min[axis];
+        let high = max[axis];
+        const EXACT_LIMIT: i64 = 1 << 24;
+        if low.abs() > EXACT_LIMIT || high.abs() > EXACT_LIMIT || high - low > EXACT_LIMIT {
+            return Err(SourceError::WorldBounds {
+                reason: "horizontal tile positions exceed the exact binary32 integer interval",
+            });
+        }
+        if (low as f64) < authored.min[axis] || (high as f64) > authored.max[axis] {
+            return Err(SourceError::WorldBounds {
+                reason: "tile envelope is outside the authored horizontal extents",
+            });
+        }
+    }
+    Ok(Some(SourceXyBounds { min, max }))
+}

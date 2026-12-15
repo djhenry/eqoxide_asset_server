@@ -607,3 +607,445 @@ fn archive_inspection_refuses_unsafe_descriptor_and_unsupported_dat() {
         assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
     }
 }
+
+const PROJECT_Q16: &[u8] = b"EQTZP
+*NAME Custom
+*QUADSPERTILE 16
+*UNITSPERVERT 4.0
+*VERSION 4
+*MIN_EXTENTS -64 -64 -200.5
+*MAX_EXTENTS 128 128 200.5
+";
+
+fn dat_v21(tiles: &[([i32; 2], Option<[u32; 4]>)]) -> Vec<u8> {
+    dat_v21_with_layers(tiles, &[])
+}
+
+fn dat_v21_with_layers(tiles: &[([i32; 2], Option<[u32; 4]>)], names: &[&str]) -> Vec<u8> {
+    dat_v21_with_heights(tiles, names, |_, _, _| 5.0)
+}
+
+fn dat_v21_with_heights(
+    tiles: &[([i32; 2], Option<[u32; 4]>)],
+    names: &[&str],
+    height: impl Fn([i32; 2], usize, usize) -> f32,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for word in [21u32, 0, 7] {
+        bytes.extend(word.to_le_bytes());
+    }
+    bytes.extend(b"v21-header\0");
+    bytes.extend((tiles.len() as u32).to_le_bytes());
+    for &(coordinate, rectangle) in tiles {
+        for word in [coordinate[0] as u32, coordinate[1] as u32, 123] {
+            bytes.extend(word.to_le_bytes());
+        }
+        for y in 0..17 {
+            for x in 0..17 {
+                bytes.extend(height(coordinate, x, y).to_le_bytes());
+            }
+        }
+        for _ in 0..2 * 289 {
+            bytes.extend(5.0_f32.to_le_bytes());
+        }
+        let mut flags = [4; 256];
+        flags[7 * 16 + 11] = 5;
+        bytes.extend(flags);
+        bytes.extend(2.0_f32.to_le_bytes());
+        bytes.extend(91_u32.to_le_bytes());
+        bytes.push(if rectangle.is_some() { 128 } else { 0 });
+        for word in rectangle.into_iter().flatten() {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend((names.len() as u32).to_le_bytes());
+        for (index, name) in names.iter().enumerate() {
+            bytes.extend(name.as_bytes());
+            bytes.push(0);
+            if index > 0 {
+                bytes.extend(2_u32.to_le_bytes());
+                bytes.extend([0, 64, 128, 255]);
+            }
+        }
+        for _ in 0..4 {
+            bytes.extend(0_u32.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+#[test]
+fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,
+    };
+    let words = [1, 2, 3, 4];
+    let bytes = dat_v21(&[([100_001, 100_000], Some(words)), ([99_999, 100_001], None)]);
+    let (_tmp, path) = archive(&[
+        ("Source.zon", PROJECT_Q16),
+        ("Source.dat", b"wrong provider"),
+        ("Custom.dat", &bytes),
+    ]);
+    let observed = inspect_q16_archive_terrain_53rz(&path, "source.ZON").unwrap();
+    let report = &observed.common;
+    assert_eq!(
+        observed,
+        inspect_q16_archive_terrain_53rz(&path, "Source.zon").unwrap()
+    );
+    assert_eq!(report.descriptor_member, "Source.zon");
+    assert_eq!(report.dat_member, "Custom.dat");
+    assert_eq!(report.project.version, 4);
+    assert!(!report.project.version_defaulted);
+    assert_eq!(report.project.quads_per_tile, 16);
+    assert_eq!(report.project.tile_width, 64.0);
+    assert_eq!(report.counted_tiles, 2);
+    assert_eq!(report.prepared_tiles, 2);
+    assert_eq!(report.emitted_triangles, 1_020);
+    assert_eq!(observed.dat_version, 21);
+    assert_eq!(observed.tiles_with_rectangles, 1);
+    assert_eq!(observed.hole_quads, 2);
+    assert_eq!(observed.authored_extents.min, [-64.0, -64.0, -200.5]);
+    let bounds = observed.source_xy_bounds.unwrap();
+    assert_eq!(bounds.min, [-64, 0]);
+    assert_eq!(bounds.max, [128, 128]);
+
+    let direct = prepare_explicit_q16_project_53rz(
+        NamedSource {
+            name: b"Source.zon",
+            bytes: PROJECT_Q16,
+        },
+        &[provider(&bytes)],
+        &SourceLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        direct.source.dat.tiles()[0].extension.rectangle_words,
+        Some(words)
+    );
+    assert_eq!(direct.source.prepared[0].coordinate(), [99_999, 100_001]);
+    assert_eq!(
+        report.source_id,
+        blake3::Hash::from_bytes(direct.source.source_id)
+            .to_hex()
+            .as_str()
+    );
+}
+
+#[test]
+fn q16_refuses_wrong_project_dat_suffix_and_extent_inputs() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,
+    };
+    let bytes = dat_v21(&[([100_001, 100_000], None)]);
+    let with_suffix = [&bytes[..], b"tail"].concat();
+    let no_extents = b"EQTZP *NAME Custom *QUADSPERTILE 16 *UNITSPERVERT 4 *VERSION 4";
+    let invalid_extent = [
+        no_extents.as_slice(),
+        b" *MIN_EXTENTS NaN 0 0 *MAX_EXTENTS 128 128 128",
+    ]
+    .concat();
+    let reversed_extent = [
+        no_extents.as_slice(),
+        b" *MIN_EXTENTS 0 0 5 *MAX_EXTENTS 128 128 4",
+    ]
+    .concat();
+    let out_of_bounds = dat_v21(&[([100_002, 100_001], None)]);
+    let inexact = dat_v21(&[([200_000, 100_000], None)]);
+    let wide_units = String::from_utf8(PROJECT_Q16.to_vec())
+        .unwrap()
+        .replace("4.0", "512");
+    let v20 = dat(&[]);
+    for (desc, payload, expected) in [
+        (PROJECT, bytes.as_slice(), "only q16"),
+        (
+            b"EQTZP *NAME Custom *QUADSPERTILE 16 *UNITSPERVERT 4".as_slice(),
+            &bytes,
+            "version 4",
+        ),
+        (PROJECT_Q16, v20.as_slice(), "version 20"),
+        (PROJECT_Q16, &with_suffix, "DAT suffix"),
+        (no_extents.as_slice(), &bytes, "missing *MIN_EXTENTS"),
+        (&invalid_extent, &bytes, "finite"),
+        (&reversed_extent, &bytes, "minimum"),
+        (PROJECT_Q16, &out_of_bounds, "outside the authored"),
+        (wide_units.as_bytes(), &inexact, "exact binary32"),
+    ] {
+        let result = prepare_explicit_q16_project_53rz(
+            descriptor(desc),
+            &[provider(payload)],
+            &SourceLimits::default(),
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    let (_tmp, path) = archive(&[("Entry.zon", PROJECT_Q16), ("custom.dat", &bytes)]);
+    assert!(format!(
+        "{:#}",
+        inspect_q16_archive_terrain_53rz(&path, "Entry.zon").unwrap_err()
+    )
+    .contains("exact spelling"));
+}
+
+#[test]
+fn q16_checks_full_horizontal_span_and_reports_empty_bounds() {
+    use eqoxide_asset_server::eqg::terrain_source::prepare_explicit_q16_project_53rz;
+    let desc = b"EQTZP *NAME Custom *QUADSPERTILE 16 *UNITSPERVERT 32 *VERSION 4
+        *MIN_EXTENTS -16777216 -16777216 -128 *MAX_EXTENTS 16777216 16777216 128";
+    let bytes = dat_v21(&[([70_000, 100_000], None), ([130_000, 100_000], None)]);
+    let limits = SourceLimits::default();
+    let error = prepare_explicit_q16_project_53rz(descriptor(desc), &[provider(&bytes)], &limits)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exact binary32"), "{error}");
+    let empty = dat_v21(&[]);
+    let observed =
+        prepare_explicit_q16_project_53rz(descriptor(desc), &[provider(&empty)], &limits).unwrap();
+    assert!(observed.source.prepared.is_empty());
+    assert_eq!(observed.source_xy_bounds, None);
+}
+
+const TEXTURE_LAYER: &str = "*LAYER {name}
+*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10
+*MINSLOPE 0 *MAXSLOPE 120 *SLOPETOL 8
+*COVERMAP {cover} *DETAILMAP dust.dds *NORMALMAP wind.dds
+*DETAILREPEAT 6 *NORMALREPEAT 12
+*BLENDMAP default.bmp *LAYERINGMAP default.bmp
+*END_LAYER";
+
+fn ecosystem(layers: &[(&str, &str)]) -> String {
+    let mut text = String::from("*TEXTUREPART\n");
+    for (label, cover) in layers {
+        text.push_str(
+            &TEXTURE_LAYER
+                .replace("{name}", label)
+                .replace("{cover}", cover),
+        );
+        text.push('\n');
+    }
+    text.push_str("*END_TEXTUREPART\n");
+    text
+}
+
+#[test]
+fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
+
+    let dat = dat_v21_with_layers(
+        &[([100_000, 100_000], None), ([100_001, 100_000], None)],
+        &["ZBase", "AOverlay"],
+    );
+    let base = ecosystem(&[("Sand", "Cover.DDS"), ("Clay", "Ridge.dds")]);
+    let overlay = ecosystem(&[("Dust", "Ridge.dds")]);
+    let (_tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("zbase.ECO", base.as_bytes()),
+        ("AOverlay.eco", overlay.as_bytes()),
+        ("ZBase.dds", b"decoy"),
+        ("Sand.dds", b"decoy"),
+        ("unreferenced.eco", b"bad syntax"),
+        ("cover.dds", b"cover"),
+        ("Ridge.dds", b"ridge"),
+        ("dust.dds", b"detail"),
+        ("wind.dds", b"normal"),
+    ]);
+
+    let report = inspect_q16_archive_materials_53rz(&path, "Project.zon").unwrap();
+    assert_eq!(report.schema, "eqg-terrain-q16-v21-material-sources-v1");
+    assert_eq!(report.terrain.common.counted_tiles, 2);
+    assert_eq!(report.materials.ecosystems.len(), 2);
+    assert_eq!(report.materials.ecosystems[0].member, "zbase.ECO");
+    assert_eq!(report.materials.ecosystems[1].member, "AOverlay.eco");
+    let layers = &report.materials.ecosystems[0].texture_layers;
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0].name, "Sand");
+    assert_eq!(layers[0].cover_member, "cover.dds");
+    assert_eq!(layers[0].detail_member, "dust.dds");
+    assert_eq!(layers[0].normal_member, "wind.dds");
+    assert_eq!(layers[0].detail_repeat, 6);
+    assert_eq!(layers[0].normal_repeat, 12);
+    assert_eq!(layers[0].height.minimum, -80.0);
+    assert_eq!(layers[0].slope.maximum, 120.0);
+    assert_eq!(layers[0].slope.tolerance, 8.0);
+    assert_eq!(layers[1].name, "Clay");
+    assert_eq!(layers[1].cover_member, "Ridge.dds");
+    for tile in &report.materials.tiles {
+        assert_eq!(tile.layers[0].ecosystem, 0);
+        assert_eq!(tile.layers[0].coverage_resolution, None);
+        assert_eq!(tile.layers[1].ecosystem, 1);
+        assert_eq!(tile.layers[1].coverage_resolution, Some(2));
+    }
+}
+
+#[test]
+fn q16_material_sources_refuse_unbound_or_unsupported_inputs() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
+
+    let dat = dat_v21_with_layers(&[([100_000, 100_000], None)], &["Ground"]);
+    let valid = ecosystem(&[("Sand", "cover.dds")]);
+    let cases = [
+        (
+            valid.replace("cover.dds", "absent.dds"),
+            "missing archive member",
+        ),
+        (
+            valid.replace("cover.dds", "../cover.dds"),
+            "unsafe resource name",
+        ),
+        (
+            valid.replace("default.bmp", "custom.bmp"),
+            "unsupported *BLENDMAP",
+        ),
+        (
+            valid.replace("*NORMALREPEAT 12", "*NORMALREPEAT 0"),
+            "positive",
+        ),
+        (
+            valid.replace("*MINHEIGHT -80", "*MINHEIGHT 500"),
+            "height interval",
+        ),
+        (
+            valid.replace("*MAXSLOPE 120", "*MAXSLOPE NaN"),
+            "slope interval",
+        ),
+        (
+            valid.replace("*NORMALMAP wind.dds", ""),
+            "missing *NORMALMAP",
+        ),
+        (
+            valid.replace(
+                "*NORMALMAP wind.dds",
+                "*NORMALMAP wind.dds *NORMALMAP wind.dds",
+            ),
+            "duplicate",
+        ),
+        (
+            valid.replace("*END_LAYER", "*CHILDLAYER Child *END_CHILDLAYER *END_LAYER"),
+            "child texture layers",
+        ),
+    ];
+    for (eco, expected) in cases {
+        let (_tmp, path) = archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("Ground.eco", eco.as_bytes()),
+            ("cover.dds", b"cover"),
+            ("dust.dds", b"detail"),
+            ("wind.dds", b"normal"),
+        ]);
+        let error = inspect_q16_archive_materials_53rz(&path, "Project.zon").unwrap_err();
+        assert!(
+            format!("{error:#}").contains(expected),
+            "{expected}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn q16_base_coverage_samples_tilted_surface_and_hole_in_source_axes() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_base_coverage_53rz;
+
+    let dat = dat_v21_with_heights(
+        &[([100_000, 100_000], None), ([100_001, 100_000], None)],
+        &["Base"],
+        |[x_tile, _], x, y| 2.0 * ((x_tile - 100_000) * 16 + x as i32) as f32 + y as f32,
+    );
+    let mut base = ecosystem(&[("Base", "cover.dds"), ("Slope", "ridge.dds")]);
+    let from = "*LAYER Slope\n*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10\n*MINSLOPE 0 *MAXSLOPE 120 *SLOPETOL 8";
+    let to = "*LAYER Slope\n*MINHEIGHT 24 *MAXHEIGHT 60 *HEIGHTTOL 4\n*MINSLOPE 28 *MAXSLOPE 35 *SLOPETOL 0";
+    assert!(base.contains(from));
+    base = base.replace(from, to);
+    let (_tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Base.eco", base.as_bytes()),
+        ("cover.dds", b"cover"),
+        ("ridge.dds", b"ridge"),
+        ("dust.dds", b"detail"),
+        ("wind.dds", b"normal"),
+    ]);
+    for side in [0, 1, 257, u32::MAX] {
+        let error = inspect_q16_archive_base_coverage_53rz(&path, "Project.zon", side).unwrap_err();
+        assert!(format!("{error:#}").contains("coverage grid side"));
+    }
+    let report = inspect_q16_archive_base_coverage_53rz(&path, "Project.zon", 33).unwrap();
+    let result = report.coverage;
+    let mut nonzero = 0;
+    let mut partial = 0;
+    for x_start in [0, 32] {
+        for y in 0..33 {
+            for x in 0..33 {
+                if (x, y) == (23, 15) {
+                    continue;
+                }
+                let height = x_start as f64 + x as f64 + y as f64 / 2.0;
+                if 20.0 < height && height < 64.0 {
+                    nonzero += 1;
+                    partial += u64::from(!(24.0..=60.0).contains(&height));
+                }
+            }
+        }
+    }
+    assert_eq!(result.sample_side, 33);
+    assert_eq!(result.surface_samples, 2 * 33 * 33 - 2);
+    assert_eq!(result.absent_samples, 2);
+    assert_eq!(result.uncovered_samples, 0);
+    assert_eq!(result.shared_edge_samples, 33);
+    assert_eq!(result.different_edge_heights, 0);
+    assert_eq!(result.different_edge_slopes, 0);
+    assert!(result.max_edge_slope_difference_degrees < 1e-12);
+    assert_eq!(result.same_base_edge_weight_steps, 0);
+    assert_eq!(result.ambiguous_surface_samples, 0);
+    let counts = &result.layers_by_ecosystem[0];
+    assert_eq!(counts[0].nonzero_samples, result.surface_samples);
+    assert_eq!(counts[1].nonzero_samples, nonzero);
+    assert_eq!(counts[1].partial_samples, partial);
+    assert_eq!(counts[1].quantized_weight_differences, 0);
+}
+
+#[test]
+fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_shared_boundary_coverage_53rz;
+
+    let dat = dat_v21_with_heights(
+        &[([100_000, 100_000], None), ([100_001, 100_000], None)],
+        &["Base"],
+        |[tile_x, _], x, _| {
+            if tile_x == 100_001 {
+                4.0 * x as f32
+            } else {
+                0.0
+            }
+        },
+    );
+    let mut base = ecosystem(&[("Base", "cover.dds"), ("Slope", "ridge.dds")]);
+    let from = "*LAYER Slope\n*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10\n*MINSLOPE 0 *MAXSLOPE 120 *SLOPETOL 8";
+    let to = "*LAYER Slope\n*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10\n*MINSLOPE 30 *MAXSLOPE 60 *SLOPETOL 0";
+    assert!(base.contains(from));
+    base = base.replace(from, to);
+    let (_tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Base.eco", base.as_bytes()),
+        ("cover.dds", b"cover"),
+        ("ridge.dds", b"ridge"),
+        ("dust.dds", b"detail"),
+        ("wind.dds", b"normal"),
+    ]);
+
+    let report =
+        inspect_q16_archive_shared_boundary_coverage_53rz(&path, "Project.zon", 33).unwrap();
+    let before = &report.baseline.coverage;
+    assert_eq!(before.shared_edge_samples, 33);
+    assert_eq!(before.different_edge_heights, 0);
+    assert_eq!(before.same_base_edge_weight_steps, 33);
+    assert!((before.max_edge_slope_difference_degrees - 45.0).abs() < 1.0e-9);
+
+    let after = report.shared_boundary;
+    assert_eq!(after.reconciled_groups, 33);
+    assert_eq!(after.reconciled_samples, 66);
+    assert_eq!(after.refused_groups, 0);
+    assert_eq!(after.differences.different_edge_slopes, 0);
+    assert_eq!(after.differences.same_base_edge_weight_steps, 0);
+    assert_eq!(after.differences.max_same_base_edge_weight_difference, 0.0);
+}

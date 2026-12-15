@@ -74,3 +74,76 @@ SHA-256 covers the tile coordinates, height bits, flags and emitted triangle
 indices in preparation order. It helps compare two runs of this inspection
 profile. The report records readiness as unevaluated. World placement,
 rendering, collision and native-client equivalence require separate validation.
+
+The default profile, `q32-v20`, pairs a 32-quad project with a packed DAT
+version 20. Select `--profile q16-v21` for a 16-quad project with authored
+project version 4 and packed DAT version 21. The reader checks both version
+fields and reports a mismatched profile as an error.
+
+The q16 profile requires finite, ordered authored extents. Its source-world
+XY report covers every tile envelope, including holes and gaps. Tile width,
+the biased integer tile lattice and the horizontal extents are checked before
+reporting integer coordinates. The report has a distinct schema and source
+and geometry digest domains. Counts of marked rectangles and authored holes
+describe the source input. Tile extension words and layer records remain
+available through the borrowed source reader.
+
+### Material source inspection
+
+Add `--materials` to the `--profile q16-v21` invocation to bind the
+DAT layers to the same archive's ecosystem definitions. The material
+report includes the original geometry report, a catalog of referenced
+ecosystems and the ordered catalog indices for each tile. The first
+tile layer supplies the base ecosystem. Later entries record the source
+coverage grid size. Lookups use the archive's unique ASCII
+case-insensitive names and report the selected member's spelling.
+
+The supported material profile requires a single texture part per
+ecosystem. It records ordered top-level texture layers, explicit cover,
+detail and normal DDS members, separate detail and normal repeat counts
+and height and slope intervals with their tolerances. It recognizes the
+explicit default marker for blend and layering maps. Other map values,
+child texture layers and missing or duplicate required data cause
+refusal. The report validates references to DDS members. Texture decoding,
+material weights, mesh UVs and preview rendering are later stages.
+
+### Base ecosystem coverage inspection
+
+Add `--base-coverage-grid 64` to the q16 materials invocation to
+evaluate a 64-by-64 sample grid for each prepared tile. The grid includes
+each tile edge. Sample membership uses the emitted triangles in source XY.
+Elevation is interpolated within the triangle. Slope comes from interpolated,
+upward area-weighted vertex normals calculated per tile. Samples outside
+the emitted triangles remain absent. The earliest emitted triangle supplies
+a sample at a shared boundary. The report counts overlapping interiors
+and duplicate samples with differing elevations.
+
+For each base ecosystem texture layer, the sample weight multiplies
+the height and slope eligibility. Each interval is inclusive and its
+tolerance extends it with a linear feather. The report counts nonzero
+and partial weights, samples without an eligible base layer, and the
+change from rounding the same slope cosine to the nearest thousandth.
+This comparison isolates slope quantization on the prepared mesh.
+
+Shared-edge counts compare two independently sampled tiles. Elevation and
+slope comparisons use a relative tolerance of 1e-10 with an absolute floor
+of 1e-10. For matching base ecosystems the report also counts pairs where
+any raw layer weight differs by at least 1/255. The diagnostics inform the
+seam treatment before material baking. DAT overlay composition and PBR
+texture creation remain downstream stages. Grid sides range from 2 to
+256 subject to the archive-wide sample, triangle and layer work limits.
+
+Add `--shared-boundaries` to compare a shared-edge material sampling
+policy. The report embeds the original coverage results and adds
+reconciled edge counts. At each grid point, present samples on
+cardinally adjoining tiles form connected groups. Matching elevations
+use the height from the first tile in coordinate order and the normalized
+sum of their upward normals. The complete group determines a corner
+sample. If any pair of elevations disagrees or any member has ambiguous
+geometry, the group retains its original inputs and is counted as
+refused. Empty sites stay empty, and isolated samples keep their inputs.
+
+The comparison applies the common height and slope only to material
+weight calculations at the outermost texel centers. Evaluating visual
+seams also requires checking the surrounding texels, DAT overlay masks,
+texture repeat phase and mip filtering in the PBR bake.
