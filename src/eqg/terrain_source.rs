@@ -1,12 +1,19 @@
 //! Explicit byte-source binding for conditional q32 initial-load diagnostics.
 //!
 //! This composes the raw project/DAT readers with the ordered geometry model.
-//! It does not choose a filesystem/archive provider, convert world coordinates,
-//! publish a GLB, interpret materials or establish native/query equivalence.
+//! Archive inspection resolves only the explicitly selected descriptor and DAT.
+//! Preparation stops at tile-local geometry before any world transform or bake.
 
-use super::terrain_initial_load::{InitialLoadError, Q32LoadLimits, Q32PreparedTile};
+use super::{
+    archive::{Archive, ArchiveLimits},
+    terrain_initial_load::{InitialLoadError, Q32LoadLimits, Q32PreparedTile},
+};
+use anyhow::{ensure, Context};
 use libeq_eqg::{terrain_dat, terrain_project};
+use serde::Serialize;
 use sha2::Digest;
+use std::path::Path;
+
 /// One explicitly named borrowed byte resource; no IO or provider precedence.
 #[derive(Clone, Copy)]
 pub struct NamedSource<'a> {
@@ -185,14 +192,7 @@ pub fn prepare_explicit_project_53rz<'a>(
             limits.max_namespace_bytes,
         )?;
     }
-    let project = terrain_project::parse(descriptor.bytes)?;
-    if let Some(suffix) = project.trailing_data().filter(|suffix| !suffix.is_empty()) {
-        return Err(SourceError::Suffix {
-            resource: "project",
-            bytes: suffix.len(),
-        });
-    }
-    let metadata = metadata(project)?;
+    let (project, metadata) = parse_project(descriptor.bytes)?;
     let mut matches = resources
         .iter()
         .filter(|r| r.name.strip_suffix(b".dat") == Some(metadata.name.value));
@@ -200,6 +200,30 @@ pub fn prepare_explicit_project_53rz<'a>(
     if matches.next().is_some() {
         return Err(SourceError::AmbiguousDat);
     }
+    prepare_bound_project_53rz(descriptor, *selected, project, metadata, limits)
+}
+
+fn parse_project(
+    bytes: &[u8],
+) -> Result<(terrain_project::Project<'_>, Metadata<'_>), SourceError> {
+    let project = terrain_project::parse(bytes)?;
+    if let Some(suffix) = project.trailing_data().filter(|suffix| !suffix.is_empty()) {
+        return Err(SourceError::Suffix {
+            resource: "project",
+            bytes: suffix.len(),
+        });
+    }
+    let metadata = metadata(project)?;
+    Ok((project, metadata))
+}
+
+fn prepare_bound_project_53rz<'a>(
+    descriptor: NamedSource<'a>,
+    selected: NamedSource<'a>,
+    project: terrain_project::Project<'a>,
+    metadata: Metadata<'a>,
+    limits: &SourceLimits,
+) -> Result<SourceDiagnostic<'a>, SourceError> {
     let mut dat_limits = limits.dat;
     dat_limits.max_tiles = dat_limits.max_tiles.min(limits.preparation.max_tiles);
     let dat = terrain_dat::parse_packed_v20_with_limits(
@@ -269,6 +293,151 @@ pub fn prepare_explicit_project_53rz<'a>(
         descriptor_hash: sha2::Sha256::digest(descriptor.bytes).into(),
         dat_hash: sha2::Sha256::digest(selected.bytes).into(),
     })
+}
+
+/// Summarize an explicitly selected archived EQTZP descriptor and its exact
+/// NAME+.dat member using the conditional q32 initial-load profile.
+pub fn inspect_archive_terrain_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<TerrainArchiveReport> {
+    let archive_limits = ArchiveLimits::default();
+    let limits = SourceLimits::default();
+    let mut archive = Archive::open(path, &archive_limits)?;
+    let (descriptor_member, _) = archive.exact(descriptor_member, archive_limits.max_name_bytes)?;
+    let descriptor = archive.read(&descriptor_member, limits.max_project_bytes)?;
+    let (project, metadata) = parse_project(&descriptor)?;
+    let name = std::str::from_utf8(metadata.name.value)?;
+    let requested = format!("{name}.dat");
+    let (dat_member, _) = archive
+        .exact(&requested, archive_limits.max_name_bytes)
+        .with_context(|| format!("missing exact terrain DAT provider {requested:?}"))?;
+    ensure!(
+        dat_member == requested,
+        "terrain DAT provider {dat_member:?} does not have exact spelling {requested:?}"
+    );
+    let dat = archive.read(&dat_member, limits.max_namespace_bytes)?;
+    let diagnostic = prepare_bound_project_53rz(
+        NamedSource {
+            name: descriptor_member.as_bytes(),
+            bytes: &descriptor,
+        },
+        NamedSource {
+            name: dat_member.as_bytes(),
+            bytes: &dat,
+        },
+        project,
+        metadata,
+        &limits,
+    )?;
+
+    let project = TerrainProjectReport {
+        name: name.to_owned(),
+        quads_per_tile: diagnostic.metadata.quads.value,
+        units_per_vertex: diagnostic.metadata.units.value,
+        tile_width: diagnostic.metadata.tile_width,
+        version: diagnostic.metadata.version.value,
+        version_defaulted: diagnostic.metadata.version.origin == ValueOrigin::Default,
+        unmodeled_values: diagnostic.metadata.unmodeled_values,
+    };
+    let prepared = &diagnostic.prepared;
+    let mut tile_coordinate_bounds = prepared.first().map(|tile| TileCoordinateBounds {
+        min: tile.coordinate(),
+        max: tile.coordinate(),
+    });
+    let mut geometry = sha2::Sha256::new();
+    geometry.update(b"eqoxide/q32-prepared-geometry/53rz/v1\0");
+    geometry.update((prepared.len() as u64).to_le_bytes());
+    let mut emitted_triangles = 0;
+    for tile in prepared {
+        let coordinate = tile.coordinate();
+        if let Some(bounds) = &mut tile_coordinate_bounds {
+            for (axis, value) in coordinate.into_iter().enumerate() {
+                bounds.min[axis] = bounds.min[axis].min(value);
+                bounds.max[axis] = bounds.max[axis].max(value);
+            }
+        }
+        for value in coordinate {
+            geometry.update(value.to_le_bytes());
+        }
+        for height in tile.heights().iter().flatten() {
+            geometry.update(height.to_bits().to_le_bytes());
+        }
+        for row in tile.flags() {
+            geometry.update(row);
+        }
+        geometry.update((tile.triangles().len() as u64).to_le_bytes());
+        for triangle in tile.triangles() {
+            for index in triangle {
+                geometry.update(index.to_le_bytes());
+            }
+        }
+        emitted_triangles += tile.triangles().len();
+    }
+
+    let descriptor_sha256 = hex(diagnostic.descriptor_hash);
+    let dat_sha256 = hex(diagnostic.dat_hash);
+    let source_id = hex(diagnostic.source_id);
+    let counted_tiles = diagnostic.dat.tiles().len();
+    let prepared_tiles = prepared.len();
+    drop(diagnostic);
+    archive.snapshot.verify()?;
+    Ok(TerrainArchiveReport {
+        schema: "eqg-terrain-archive-inspection-v1",
+        readiness: "not-evaluated",
+        archive_blake3: archive.snapshot.hash,
+        descriptor_member,
+        dat_member,
+        descriptor_sha256,
+        dat_sha256,
+        source_id,
+        prepared_geometry_sha256: format!("{:x}", geometry.finalize()),
+        project,
+        counted_tiles,
+        prepared_tiles,
+        emitted_triangles,
+        tile_coordinate_bounds,
+    })
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct TerrainArchiveReport {
+    pub schema: &'static str,
+    pub readiness: &'static str,
+    pub archive_blake3: String,
+    pub descriptor_member: String,
+    pub dat_member: String,
+    pub descriptor_sha256: String,
+    pub dat_sha256: String,
+    pub source_id: String,
+    pub prepared_geometry_sha256: String,
+    pub project: TerrainProjectReport,
+    pub counted_tiles: usize,
+    pub prepared_tiles: usize,
+    pub emitted_triangles: usize,
+    pub tile_coordinate_bounds: Option<TileCoordinateBounds>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct TerrainProjectReport {
+    pub name: String,
+    pub quads_per_tile: u32,
+    pub units_per_vertex: f32,
+    pub tile_width: f32,
+    pub version: u32,
+    pub version_defaulted: bool,
+    pub unmodeled_values: usize,
+}
+
+/// Inclusive bounds of the signed tile coordinate pairs from the DAT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TileCoordinateBounds {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+fn hex(bytes: [u8; 32]) -> String {
+    format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(bytes))
 }
 
 fn check(resource: &'static str, requested: usize, limit: usize) -> Result<(), SourceError> {

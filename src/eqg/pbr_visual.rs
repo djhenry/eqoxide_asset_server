@@ -4,7 +4,7 @@
 //! cube validation preflights all face/mip work before decoding one image at a time.
 //! Inputs must be trusted, stable local regular files. The existing PFS inflater
 //! remains a dependency ceiling; these guards do not establish peak process RAM.
-mod archive;
+use super::archive::{self, charge};
 mod inventory;
 mod lod_lighting;
 mod materials;
@@ -62,15 +62,16 @@ pub struct EqgPbrLimits {
 }
 impl Default for EqgPbrLimits {
     fn default() -> Self {
+        let archive = archive::ArchiveLimits::default();
         Self {
-            max_archive_bytes: 134217728,
+            max_archive_bytes: archive.max_archive_bytes,
             max_descriptor_bytes: 16777216,
-            max_member_bytes: 67108864,
-            max_archive_uncompressed_bytes: 268435456,
-            max_directory_bytes: 4194304,
-            max_archive_members: 100000,
-            max_name_bytes: 256,
-            max_total_name_bytes: 4194304,
+            max_member_bytes: archive.max_member_bytes,
+            max_archive_uncompressed_bytes: archive.max_archive_uncompressed_bytes,
+            max_directory_bytes: archive.max_directory_bytes,
+            max_archive_members: archive.max_archive_members,
+            max_name_bytes: archive.max_name_bytes,
+            max_total_name_bytes: archive.max_total_name_bytes,
             max_preserved_resource_bytes: 134217728,
             max_source_records: 1000000,
             max_report_records: 1000000,
@@ -84,6 +85,17 @@ impl Default for EqgPbrLimits {
     }
 }
 impl EqgPbrLimits {
+    fn archive_limits(&self) -> archive::ArchiveLimits {
+        archive::ArchiveLimits {
+            max_archive_bytes: self.max_archive_bytes,
+            max_member_bytes: self.max_member_bytes,
+            max_archive_uncompressed_bytes: self.max_archive_uncompressed_bytes,
+            max_directory_bytes: self.max_directory_bytes,
+            max_archive_members: self.max_archive_members,
+            max_name_bytes: self.max_name_bytes,
+            max_total_name_bytes: self.max_total_name_bytes,
+        }
+    }
     fn validate(&self) -> Result<()> {
         let d = Self::default();
         macro_rules! check {($a:expr,$b:expr,$($f:ident),+)=>{$(ensure!($a.$f<=$b.$f,"limit {} exceeds implementation maximum",stringify!($f));)+}}
@@ -163,13 +175,6 @@ const NORMAL_ABSENCE_DECISION: &str =
     "source absence: optional e_TextureNormal0 is exact \"None\"; no image requested";
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
-}
-fn charge(total: &mut usize, n: usize, cap: usize, what: &str) -> Result<()> {
-    *total = total
-        .checked_add(n)
-        .with_context(|| format!("{what} arithmetic overflow"))?;
-    ensure!(*total <= cap, "{what} limit exceeded");
-    Ok(())
 }
 fn text(table: &[u8], offset: u32, l: &EqgPbrLimits) -> Result<String> {
     let b = table
@@ -360,7 +365,7 @@ fn read_descriptor(
             Ok((bytes, identity, Some(snapshot), None))
         }
         DescriptorSource::Archive(n) => {
-            let (exact, _) = archive.exact(n, l)?;
+            let (exact, _) = archive.exact(n, l.max_name_bytes)?;
             let bytes = archive.read(&exact, l.max_descriptor_bytes)?;
             let identity = DescriptorIdentity::ArchiveMember {
                 exact_name: exact.clone(),
@@ -378,7 +383,7 @@ pub fn load_eqg_pbr_preview(
     l: &EqgPbrLimits,
 ) -> Result<ResolvedEqgPbrPreview> {
     l.validate()?;
-    let mut archive = archive::Archive::open(path, l)?;
+    let mut archive = archive::Archive::open(path, &l.archive_limits())?;
     let (descriptor_bytes, identity, mut loose, selected) =
         read_descriptor(&mut archive, descriptor, l)?;
     let parsed = libeq_eqg::zone::parse(&descriptor_bytes)?;
@@ -387,7 +392,7 @@ pub fn load_eqg_pbr_preview(
         "static PBR preview requires descriptor version 1 or 2"
     );
     for o in parsed.models.iter().flatten() {
-        archive::safe_name(std::str::from_utf8(parsed.string(*o)?)?, l)?;
+        archive::safe_name(std::str::from_utf8(parsed.string(*o)?)?, l.max_name_bytes)?;
     }
     let source = load_binary_zone(
         path,
@@ -491,7 +496,7 @@ pub fn load_eqg_pbr_preview(
                         normal_source_absence = Some(report::NormalSourceAbsence::ExactNone);
                         continue;
                     }
-                    let (exact, len) = archive.exact(&requested, l)?;
+                    let (exact, len) = archive.exact(&requested, l.max_name_bytes)?;
                     let ri = if let Some(&i) = resource_index.get(&exact) {
                         i
                     } else {
@@ -827,7 +832,7 @@ fn implementation_revision() -> String {
     h.update(b"eqg-static-pbr-preview-implementation-v1");
     for b in [
         include_bytes!("pbr_visual.rs").as_slice(),
-        include_bytes!("pbr_visual/archive.rs"),
+        include_bytes!("archive.rs"),
         include_bytes!("pbr_visual/lod_lighting.rs"),
         include_bytes!("pbr_visual/materials.rs"),
         include_bytes!("pbr_visual/report.rs"),

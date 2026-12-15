@@ -76,7 +76,7 @@ pub fn inspect_eqg_pbr_materials(
     l: &EqgPbrLimits,
 ) -> Result<EqgPbrMaterialInventory> {
     l.validate()?;
-    let mut archive = archive::Archive::open(path, l)?;
+    let mut archive = archive::Archive::open(path, &l.archive_limits())?;
     let (bytes, identity, mut loose, selected) = read_descriptor(&mut archive, descriptor, l)?;
     let (source, models) = assemble_source(
         path,
@@ -117,7 +117,7 @@ pub fn inspect_eqg_pbr_materials(
                                 l.max_report_records,
                                 "inventory lookup record",
                             )?;
-                            let fact = if archive::safe_name(requested, l).is_err() {
+                            let fact = if archive::safe_name(requested, l.max_name_bytes).is_err() {
                                 ArchiveMemberLookup::UnsafeName
                             } else if let Some((exact_name, advertised_bytes)) =
                                 archive.members.get(&requested.to_ascii_lowercase())
@@ -241,7 +241,7 @@ pub(super) fn assemble_source(
     impl super::super::zon::ZoneMembers for Members<'_> {
         fn exact(&self, requested: &str) -> Result<String> {
             self.archive
-                .exact(requested, self.limits)
+                .exact(requested, self.limits.max_name_bytes)
                 .map(|(name, _)| name)
         }
         fn read(&mut self, exact: &str) -> Result<Vec<u8>> {
@@ -298,7 +298,7 @@ fn implementation_revision() -> String {
     for bytes in [
         include_bytes!("inventory.rs").as_slice(),
         include_bytes!("../pbr_visual.rs"),
-        include_bytes!("archive.rs"),
+        include_bytes!("../archive.rs"),
         include_bytes!("materials.rs"),
         include_bytes!("report.rs"),
         include_bytes!("../zon.rs"),

@@ -4,7 +4,7 @@ This proposal follows [issue #100](https://github.com/djhenry/eqoxide_asset_serv
 
 ## Source findings and evidence limits
 
-Raw format decoding is separate from scene preparation. The proposed library readers for [EQTZP metadata](https://github.com/djhenry/libeq/pull/18) and [packed DAT v20](https://github.com/djhenry/libeq/pull/20) preserve source bytes and record boundaries. They do not establish a prepared surface, tile membership, resource precedence or gameplay collision. Neither contribution is treated here as merged or as a producer dependency update. A later proof must bind its selected reader revision and exact fixture bytes, including expected record boundaries. A reader change invalidates the affected acceptance evidence until those fixtures are rechecked. If a required reader or framing rule is unavailable or unsupported, refuse that profile; do not silently substitute another reader, default metadata or a partial decode.
+The pinned `libeq_eqg` readers for [EQTZP metadata](https://github.com/djhenry/libeq/pull/18) and [packed DAT v20](https://github.com/djhenry/libeq/pull/20) preserve source bytes and record boundaries. The conditional inspection profile prepares every counted tile. Native membership, resource precedence and gameplay collision still require evidence. A later proof must bind its selected reader revision and exact fixture bytes, including expected record boundaries. Recheck those fixtures after a reader change, and refuse unsupported readers or framing rules.
 
 The following preparation facts were checked against the native RoF2 client through source inspection. They are not captured native-run results or certification of a whole tile set. Detailed provenance is retained privately; public documentation does not reproduce internal symbols, addresses, tooling paths, excerpts or game assets. The independent native-output fixtures required for admission are still outstanding:
 
@@ -57,3 +57,20 @@ No new GLB schema, manifest requirement, producer route, dependency pin, materia
 The additional cost is bake-side hierarchy, neighbor-state and numerical verification. Runtime terrain work is only a contingency if a required surface-changing runtime dependency is later demonstrated. A deliberately forced-detail policy or a source-height inspection approximation would be a separate fidelity choice to explain before adoption. The material/lighting scope decision remains independent.
 
 This proposal enables neither production publication nor a native-query certificate. Raw readers and a plausible visual preview do not close M4; representative source, geometry, delivery and gameplay acceptance remain separate gates.
+
+## Archive inspection
+
+Run `cargo run --locked --example eqg_terrain_inspect -- --descriptor-member MEMBER.zon ARCHIVE.eqg`
+to inspect one explicitly selected, trusted local EQG archive. The selector matches the
+descriptor member with ASCII case folding. The DAT must appear in that archive
+with the exact spelling specified by the project's `*NAME` followed by `.dat`.
+The archive reader rejects ambiguous ASCII case matches and applies its bounded
+PFS directory and member checks. Preparation applies the existing project, DAT,
+tile and triangle limits.
+
+A successful run writes one JSON record with source hashes, parsed project
+settings, counts and signed tile coordinate bounds. The prepared geometry
+SHA-256 covers the tile coordinates, height bits, flags and emitted triangle
+indices in preparation order. It helps compare two runs of this inspection
+profile. The report records readiness as unevaluated. World placement,
+rendering, collision and native-client equivalence require separate validation.
