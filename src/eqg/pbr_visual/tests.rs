@@ -19,6 +19,7 @@ mod mplbump2uv_profile;
 mod addalpha_profile;
 mod mplbumpat_profile;
 mod near_unit_normals;
+mod maxce1_profile;
 
 // These fixtures author source bytes independently of the resolver's schema table.
 const FAMILIES: &[(&str, &[(&str, u32)])] = &[
