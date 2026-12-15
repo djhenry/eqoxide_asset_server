@@ -1,6 +1,7 @@
 use super::*;
 
 const SHADER: &str = "Chroma_MPLBasicAT.fx";
+const ALPHA_SHADER: &str = "Alpha_MPLBasicA.fx";
 const PROPERTIES: &[(&str, u32)] = &[("e_TextureDiffuse0", 2)];
 const RAW_COLORS: [u32; 3] = [0x00a1b2c3, 0x60718293, 0xff123456];
 
@@ -43,7 +44,31 @@ fn fixture(object: Vec<u8>) -> Fixture {
 
 #[test]
 fn mplbasicat_mask_uses_mesh_alpha_in_both_descriptor_versions() {
-    let f = fixture(model_with_shared_primitives(SHADER));
+    assert_mesh_alpha(
+        SHADER,
+        "MASK",
+        gltf::material::AlphaMode::Mask,
+        Some(96. / 255.),
+    );
+}
+
+#[test]
+fn alpha_mplbasic_blend_uses_mesh_alpha_in_both_descriptor_versions() {
+    assert_mesh_alpha(
+        ALPHA_SHADER,
+        "BLEND",
+        gltf::material::AlphaMode::Blend,
+        None,
+    );
+}
+
+fn assert_mesh_alpha(
+    shader: &str,
+    coverage: &str,
+    alpha_mode: gltf::material::AlphaMode,
+    cutoff: Option<f32>,
+) {
+    let f = fixture(model_with_shared_primitives(shader));
     let expected = RAW_COLORS.map(|raw| [1., 1., 1., (raw >> 24) as f32 / 255.]);
     for version in [1, 2] {
         if version == 1 {
@@ -56,6 +81,12 @@ fn mplbasicat_mask_uses_mesh_alpha_in_both_descriptor_versions() {
         assert_eq!(source_inventory.unsupported_required_materials, 0);
         assert_eq!(source_inventory.readiness, "not-evaluated");
         let r = f.load().unwrap();
+        assert!(r
+            .report
+            .limitations
+            .iter()
+            .any(|entry| entry
+                .starts_with("Selected materials use packed mesh alpha through COLOR_0")));
         let object = &r.scene.meshes[1];
         assert_eq!(
             object.primitives[0].colors.as_deref(),
@@ -78,13 +109,13 @@ fn mplbasicat_mask_uses_mesh_alpha_in_both_descriptor_versions() {
             assert!(!r.report.lighting.is_empty());
         }
         let row = &r.report.materials[1];
-        assert_eq!(row.coverage, "MASK");
-        assert_eq!(row.cutoff, Some(96. / 255.));
+        assert_eq!(row.coverage, coverage);
+        assert_eq!(row.cutoff, cutoff);
         assert_eq!(row.base_color_factor, Some([1.; 4]));
         assert_eq!(row.double_sided, Some(false));
         assert!(row.decisions.iter().any(|d| d.contains("COLOR_0")));
 
-        let output = f._tmp.path().join("cutout.glb");
+        let output = f._tmp.path().join("profile.glb");
         let requirements = crate::static_scene::write_static_visual_with_surface_profile(
             &r.scene,
             &r.recommended_material_policy,
@@ -102,14 +133,12 @@ fn mplbasicat_mask_uses_mesh_alpha_in_both_descriptor_versions() {
         let gltf = gltf::Gltf::from_slice(&bytes).unwrap();
         let mesh = gltf.meshes().nth(1).unwrap();
         let mut primitives = mesh.primitives();
-        let masked = primitives.next().unwrap();
+        let alpha_primitive = primitives.next().unwrap();
+        assert_eq!(alpha_primitive.material().alpha_mode(), alpha_mode);
+        assert_eq!(alpha_primitive.material().alpha_cutoff(), cutoff);
+        assert!(!alpha_primitive.material().double_sided());
         assert_eq!(
-            masked.material().alpha_mode(),
-            gltf::material::AlphaMode::Mask
-        );
-        assert_eq!(masked.material().alpha_cutoff(), Some(96. / 255.));
-        assert_eq!(
-            masked
+            alpha_primitive
                 .material()
                 .pbr_metallic_roughness()
                 .base_color_texture()
@@ -117,7 +146,7 @@ fn mplbasicat_mask_uses_mesh_alpha_in_both_descriptor_versions() {
                 .tex_coord(),
             0
         );
-        let colors: Vec<_> = masked
+        let colors: Vec<_> = alpha_primitive
             .reader(|_| gltf.blob.as_deref())
             .read_colors(0)
             .unwrap()
@@ -130,13 +159,24 @@ fn mplbasicat_mask_uses_mesh_alpha_in_both_descriptor_versions() {
             opaque.material().alpha_mode(),
             gltf::material::AlphaMode::Opaque
         );
+        #[cfg(feature = "editable-visual")]
+        crate::editable_visual::export_editable_visual(&bytes, &Default::default()).unwrap();
     }
 }
 
 #[test]
 fn mplbasicat_charges_one_full_pool_of_rgba_in_the_bridge_budget() {
+    assert_mesh_alpha_budget(SHADER);
+}
+
+#[test]
+fn alpha_mplbasic_charges_one_full_pool_of_rgba_in_the_bridge_budget() {
+    assert_mesh_alpha_budget(ALPHA_SHADER);
+}
+
+fn assert_mesh_alpha_budget(shader: &str) {
     let control = fixture(model_with_shared_primitives("Opaque_MPLBasic.fx"));
-    let cutout = fixture(model_with_shared_primitives(SHADER));
+    let with_alpha = fixture(model_with_shared_primitives(shader));
     let load = |fixture: &Fixture, max_output_bytes| {
         let mut limits = EqgPbrLimits::default();
         limits.bridge.max_output_bytes = max_output_bytes;
@@ -157,14 +197,23 @@ fn mplbasicat_charges_one_full_pool_of_rgba_in_the_bridge_budget() {
     }
     load(&control, lower).unwrap();
     let exact_limit = lower + 3 * 16;
-    load(&cutout, exact_limit).unwrap();
-    let error = load(&cutout, exact_limit - 1).unwrap_err();
+    load(&with_alpha, exact_limit).unwrap();
+    let error = load(&with_alpha, exact_limit - 1).unwrap_err();
     assert!(error.to_string().contains("output payload budget exceeded"));
 }
 
 #[test]
 fn mplbasicat_refuses_older_mesh_layout_without_vertex_alpha() {
-    let mut bytes = model(SHADER, PROPERTIES, false);
+    assert_requires_packed_alpha(SHADER);
+}
+
+#[test]
+fn alpha_mplbasic_refuses_older_mesh_layout_without_vertex_alpha() {
+    assert_requires_packed_alpha(ALPHA_SHADER);
+}
+
+fn assert_requires_packed_alpha(shader: &str) {
+    let mut bytes = model(shader, PROPERTIES, false);
     let vertices = bytes.len() - 2 * 20 - 3 * 44;
     let triangles = bytes.split_off(vertices + 3 * 44);
     let source = bytes.split_off(vertices);
