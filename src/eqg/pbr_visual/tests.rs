@@ -3,6 +3,7 @@ mod untextured_basic;
 
 use super::*;
 mod descriptor_versions;
+mod exact_zero_area;
 mod lod_lighting;
 mod waterfall_profile;
 use crate::{

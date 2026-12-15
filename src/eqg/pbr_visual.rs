@@ -19,9 +19,8 @@ use super::{
 };
 use crate::{
     source_material::{
-        derive_additive_rgba16, encode_static_texture,
-        has_cube_marker, validate_environment_cube, AdditiveCoverage, CubeValidationLimits,
-        TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
+        derive_additive_rgba16, encode_static_texture, has_cube_marker, validate_environment_cube,
+        AdditiveCoverage, CubeValidationLimits, TextureDecodePolicy, MAX_VALIDATION_WORK_BYTES,
     },
     static_scene::{StaticEmission, StaticMaterialPolicy, StaticScene},
 };
@@ -349,6 +348,10 @@ fn used_materials(
                 .render_reference
             {
                 super::surface::RenderReference::Material => {
+                    let positions = static_scene::face_positions(m, t.vertex_indices)?;
+                    if static_scene::exact_zero_area_face(positions).is_some() {
+                        continue;
+                    }
                     let ordinal = t.material_index as usize;
                     let first_use = keys.insert((mi, ordinal));
                     if let Some(limits) = preview_limits {
@@ -1075,14 +1078,14 @@ pub fn load_eqg_pbr_preview(
             },
         );
     }
-    let mut normalized_normals = Vec::new();
+    let mut geometry_policy = static_scene::PreviewGeometry::default();
     let (bridged, lighting, lod_lighting) = match source.version {
         1 => (
-            static_scene::build_static_scene_with_normal_policy(
+            static_scene::build_static_scene_with_geometry_policy(
                 &source,
                 resolved,
                 &l.bridge,
-                static_scene::NormalPolicy::NormalizeNearUnit(&mut normalized_normals),
+                static_scene::GeometryPolicy::Preview(&mut geometry_policy),
             )?,
             Vec::new(),
             Vec::new(),
@@ -1093,7 +1096,7 @@ pub fn load_eqg_pbr_preview(
                 resolved,
                 &l.bridge,
                 &l.lighting,
-                static_scene::NormalPolicy::NormalizeNearUnit(&mut normalized_normals),
+                static_scene::GeometryPolicy::Preview(&mut geometry_policy),
                 |diagnostics, usage| {
                     lod_lighting::verify(&source, diagnostics, &mut archive, l, &mut budget, usage)
                 },
@@ -1103,7 +1106,7 @@ pub fn load_eqg_pbr_preview(
         }
         _ => bail!("static PBR preview requires descriptor version 1 or 2"),
     };
-    let geometry = report::geometry(&source, &bridged, used.len(), &normalized_normals)?;
+    let geometry = report::geometry(&source, &bridged, used.len(), &geometry_policy)?;
     let scene = bridged.scene;
     let mut models = Vec::new();
     for (i, m) in source.meshes.iter().enumerate() {

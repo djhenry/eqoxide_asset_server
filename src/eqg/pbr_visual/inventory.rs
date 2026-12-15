@@ -64,7 +64,8 @@ pub struct EqgPbrMaterialInventory {
 }
 
 /// Inventory explicit binary descriptor v1/v2 materials without decoding resources
-/// or constructing geometry/lighting. Schema failures accumulate per required row;
+/// or constructing geometry/lighting. Schema failures accumulate per required row.
+/// A required row has a surviving material face in selected preview geometry.
 /// Parse/assembly errors, invalid required material references, ambiguous archive
 /// names and exceeded limits refuse. Unselected triangle material references and
 /// geometry completeness are not checked. Exactly one distinct terrain is required.
@@ -303,6 +304,7 @@ fn implementation_revision() -> String {
         include_bytes!("report.rs"),
         include_bytes!("../zon.rs"),
         include_bytes!("../surface.rs"),
+        include_bytes!("../static_scene.rs"),
         include_bytes!("../../../Cargo.lock"),
         include_bytes!("../mod.rs"),
     ] {

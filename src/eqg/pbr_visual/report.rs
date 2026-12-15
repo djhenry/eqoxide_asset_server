@@ -134,6 +134,8 @@ pub struct MeshReport {
     pub sentinel_triangles: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normalized_normals: Option<std::num::NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_exact_zero_area_faces: Option<static_scene::ExactZeroAreaFaceCounts>,
     pub output_mesh_index: Option<usize>,
     pub output_primitives: usize,
     pub output_indices: usize,
@@ -334,7 +336,7 @@ pub(super) fn geometry(
     s: &BinaryZoneScene,
     b: &super::super::static_scene::BridgedStaticScene,
     used: usize,
-    normalized_normals: &[usize],
+    preview: &static_scene::PreviewGeometry,
 ) -> Result<GeometryReport> {
     let r = &b.report;
     let scene = &b.scene;
@@ -372,10 +374,16 @@ pub(super) fn geometry(
                     source_triangles: m.triangles.len(),
                     source_materials: m.materials.len(),
                     sentinel_triangles: r.sentinel_triangles[i],
-                    normalized_normals: normalized_normals
+                    normalized_normals: preview
+                        .normalized_normals
                         .get(i)
                         .copied()
                         .and_then(std::num::NonZeroUsize::new),
+                    excluded_exact_zero_area_faces: preview
+                        .excluded_faces
+                        .get(i)
+                        .copied()
+                        .filter(|counts| !counts.is_empty()),
                     output_mesh_index: r.source_to_visual_mesh[i],
                     output_primitives: output.map_or(0, |m| m.primitives.len()),
                     output_indices: output
