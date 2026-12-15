@@ -1,10 +1,13 @@
-//! One in-place dependency sweep over a fixed q32 neighbor template.
+//! One in-place dependency sweep over a fixed terrain neighbor template.
 //!
 //! This operates on caller-seeded state, not on heights, source availability or
 //! prepared-cache markers. It neither establishes that a state is reachable
 //! through full terrain preparation nor emits a surface or activates a bake.
 
-use super::{terrain_hierarchy::Q32Hierarchy, terrain_neighbors::Q32Neighbors};
+use super::{
+    terrain_hierarchy::{Q32Hierarchy, TerrainHierarchy},
+    terrain_neighbors::{Q32Neighbors, TerrainNeighbors},
+};
 
 /// Raw states for two trees, including reserved parent slot zero. Geometric
 /// node lookup still excludes zero. Nonzero source bytes trigger propagation;
@@ -24,7 +27,15 @@ pub type Q32SplitStates = [[u8; Q32Hierarchy::NODE_END]; 2];
 /// are not visited as sources. Fixed array lengths and exclusive borrows enforce
 /// complete, disjoint views. The sweep allocates no memory.
 pub fn propagate_once(topology: &Q32Neighbors, views: &mut [Option<&mut Q32SplitStates>; 4]) {
-    for node in (1..Q32Hierarchy::FIRST_LEAF).rev() {
+    propagate(topology, views);
+}
+
+pub(super) fn propagate<const Q: usize, const NODES: usize>(
+    topology: &TerrainNeighbors<Q>,
+    views: &mut [Option<&mut [[u8; NODES]; 2]>; 4],
+) {
+    debug_assert_eq!(NODES, TerrainHierarchy::<Q>::NODE_END);
+    for node in (1..TerrainHierarchy::<Q>::FIRST_LEAF).rev() {
         for context in 0..4 {
             for tree in 0..2 {
                 let Some(source) = views[context].as_deref() else {

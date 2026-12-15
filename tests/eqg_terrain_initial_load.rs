@@ -1,7 +1,8 @@
 use eqoxide_asset_server::eqg::{
     terrain_hierarchy::Q32Hierarchy,
     terrain_initial_load::{
-        prepare_initial_load_53rz, InitialLoadError, Q32LoadLimits, Q32PreparedTile, Q32TileInput,
+        prepare_initial_load_53rz, prepare_q16_initial_load_53rz, InitialLoadError, Q16TileInput,
+        Q32LoadLimits, Q32PreparedTile, Q32TileInput,
     },
     terrain_leaf_states::Q32QuadFlags,
     terrain_neighbors::Q32Neighbors,
@@ -451,4 +452,104 @@ fn tile_budget_precedes_coordinate_and_duplicate_validation() {
         );
         assert_eq!(before, input_bits(&input));
     }
+}
+
+fn q16_tile(coordinate: [i32; 2], height: f32) -> Q16TileInput {
+    Q16TileInput {
+        coordinate,
+        heights: [[height; 17]; 17],
+        flags: [[0; 16]; 16],
+    }
+}
+
+#[test]
+fn q16_flat_tile_uses_17_wide_indices_and_512_state_slots() {
+    let result = prepare_q16_initial_load_53rz(&[q16_tile([1, -2], 5.0)], &limits()).unwrap();
+    let tile = &result[0];
+    assert_eq!(tile.coordinate(), [1, -2]);
+    assert_eq!(tile.heights(), &[[5.0; 17]; 17]);
+    assert_eq!(tile.states().map(|tree| tree.len()), [512; 2]);
+    assert_eq!(tile.prepared(), 1);
+    assert_eq!(tile.triangles(), [[272, 16, 0], [16, 272, 288]]);
+    for (y, row) in tile.flags().iter().enumerate() {
+        for (x, &flag) in row.iter().enumerate() {
+            assert_eq!(flag, if x + y == 15 { 0x80 } else { 0 });
+        }
+    }
+}
+
+#[test]
+fn q16_forced_detail_omits_hole_and_keeps_ordered_seam_corners() {
+    let hole = [11, 7];
+    let mut sw = q16_tile([0, 0], 0.0);
+    let mut n = q16_tile([0, 1], 20.0);
+    let mut e = q16_tile([1, 0], 10.0);
+    let mut ne = q16_tile([1, 1], 30.0);
+    for t in [&mut sw, &mut n, &mut e, &mut ne] {
+        t.flags = [[4; 16]; 16];
+    }
+    sw.flags[hole[1]][hole[0]] = 5;
+    n.heights[0][16] = 123.0;
+    e.heights[16][0] = 456.0;
+    ne.heights[0][0] = 789.0;
+    let input = [ne, sw, e, n];
+
+    let result = prepare_q16_initial_load_53rz(&input, &limits()).unwrap();
+    let tile = &result[0];
+    assert_eq!(tile.coordinate(), [0, 0]);
+    assert_eq!(tile.heights()[16][16], 123.0);
+    assert_eq!(tile.heights()[12][16], 10.0);
+    assert_eq!(tile.heights()[16][12], 20.0);
+    assert_eq!(result[1].heights()[0][16], 789.0);
+    assert_eq!(input[1].heights[16][16], 0.0);
+    assert_eq!(input[3].heights[0][16], 123.0);
+    assert_eq!(tile.flags()[hole[1]][hole[0]] & 0x7f, 5);
+    assert_eq!(tile.triangles().len(), 510);
+    let mut counts = [[0; 16]; 16];
+    for tri in tile.triangles() {
+        let xs = tri.map(|index| usize::from(index % 17));
+        let ys = tri.map(|index| usize::from(index / 17));
+        let x = xs.into_iter().min().unwrap();
+        let y = ys.into_iter().min().unwrap();
+        assert_eq!(xs.into_iter().max().unwrap(), x + 1);
+        assert_eq!(ys.into_iter().max().unwrap(), y + 1);
+        counts[y][x] += 1;
+    }
+    for (y, row) in counts.iter().enumerate() {
+        for (x, &count) in row.iter().enumerate() {
+            assert_eq!(count, if [x, y] == hole { 0 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn q16_refuses_after_actual_emission_without_changing_input() {
+    let mut input = [q16_tile([0, 0], 1.0), q16_tile([2, 2], -3.0)];
+    input[1].heights[0][16] = f32::from_bits(0x7fc01234);
+    let bits = input[1].heights[0][16].to_bits();
+    assert!(matches!(
+        prepare_q16_initial_load_53rz(&input, &limits()),
+        Err(InitialLoadError::Preparation {
+            coordinate: [2, 2],
+            context_coordinate: Some([2, 2]),
+            ..
+        })
+    ));
+    assert_eq!(input[1].heights[0][16].to_bits(), bits);
+    input[1].heights[0][16] = -3.0;
+    assert!(matches!(
+        prepare_q16_initial_load_53rz(
+            &input,
+            &Q32LoadLimits {
+                max_triangles: 3,
+                ..limits()
+            }
+        ),
+        Err(InitialLoadError::TriangleLimit {
+            coordinate: [2, 2],
+            requested: 4,
+            limit: 3
+        })
+    ));
+    assert_eq!(input[1].heights, [[-3.0; 17]; 17]);
 }

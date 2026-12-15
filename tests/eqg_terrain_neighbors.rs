@@ -72,13 +72,13 @@ fn every_template_link_matches_a_whole_geometric_edge_at_its_depth() {
     );
 }
 
-fn check_edges<const Q: u16>(
+fn check_edges<const Q: usize>(
     graph: TerrainNeighbors<Q>,
     hierarchy: TerrainHierarchy<Q>,
     node_end: usize,
     last_depth: usize,
 ) {
-    let edge = i32::from(Q);
+    let edge = Q as i32;
     let origins = [[0, 0], [edge, 0], [0, edge], [edge, edge]];
     type Edge = (u32, [[i32; 2]; 2]);
     let mut edges = BTreeMap::<Edge, Vec<(NeighborNode, usize)>>::new();

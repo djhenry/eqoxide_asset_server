@@ -1,4 +1,4 @@
-//! Conditional, value-only split preparation for four q32 views.
+//! Conditional, value-only split preparation for four terrain views.
 //!
 //! This composes leaf seeding, internal refinement and prepared-marker updates.
 //! It does not select a source/bake profile, establish cache reachability, run
@@ -8,10 +8,9 @@
 
 use super::{
     terrain_arithmetic::{deviation_exceeds_53rz, NonFiniteOperand},
-    terrain_dependencies::Q32SplitStates,
-    terrain_hierarchy::Q32Hierarchy,
-    terrain_leaf_states::{seed_if_unprepared, Q32QuadFlags},
-    terrain_neighbors::Q32Neighbors,
+    terrain_hierarchy::{Q32Hierarchy, TerrainHierarchy},
+    terrain_leaf_states::seed,
+    terrain_neighbors::{Q32Neighbors, TerrainNeighbors},
 };
 
 /// Caller-supplied working heights indexed by `[y][x]`, before world scaling.
@@ -21,13 +20,16 @@ pub type Q32HeightGrid = [[f32; 33]; 33];
 /// recommended/default tolerance or a source-admission policy.
 pub const USE_GLOBAL_TOLERANCE: f32 = f32::from_bits(0x4f80_0000);
 
+/// Working split view for a 32-by-32-quad tile.
+pub type Q32SplitView<'a> = SplitView<'a, 32, 33, { Q32Hierarchy::NODE_END }>;
+
 /// One present context with disjoint writable state and prepared marker.
 /// `flags: None` explicitly means no flag view, not malformed-data fallback.
-pub struct Q32SplitView<'a> {
-    pub heights: &'a Q32HeightGrid,
-    pub flags: Option<&'a Q32QuadFlags>,
+pub struct SplitView<'a, const Q: usize, const SIDE: usize, const NODES: usize> {
+    pub heights: &'a [[f32; SIDE]; SIDE],
+    pub flags: Option<&'a [[u8; Q]; Q]>,
     pub prepared: &'a mut u8,
-    pub states: &'a mut Q32SplitStates,
+    pub states: &'a mut [[u8; NODES]; 2],
     pub local_tolerance: f32,
     pub override_tolerance: f32,
 }
@@ -119,11 +121,22 @@ pub fn prepare_splits_53rz(
     global_tolerance: f32,
     views: &mut [Option<Q32SplitView<'_>>; 4],
 ) -> Result<(), SplitPreparationError> {
-    let mut working: [Option<Q32SplitStates>; 4] =
+    prepare_splits(hierarchy, topology, global_tolerance, views)
+}
+
+pub(super) fn prepare_splits<const Q: usize, const SIDE: usize, const NODES: usize>(
+    hierarchy: &TerrainHierarchy<Q>,
+    topology: &TerrainNeighbors<Q>,
+    global_tolerance: f32,
+    views: &mut [Option<SplitView<'_, Q, SIDE, NODES>>; 4],
+) -> Result<(), SplitPreparationError> {
+    debug_assert_eq!(SIDE, Q + 1);
+    debug_assert_eq!(NODES, TerrainHierarchy::<Q>::NODE_END);
+    let mut working: [Option<[[u8; NODES]; 2]>; 4] =
         std::array::from_fn(|c| views[c].as_ref().map(|view| *view.states));
     for (context, view) in views.iter().enumerate() {
         if let Some(view) = view {
-            seed_if_unprepared(
+            seed(
                 hierarchy,
                 view.flags,
                 *view.prepared,
@@ -144,7 +157,7 @@ pub fn prepare_splits_53rz(
             view.local_tolerance,
             view.override_tolerance,
         )?;
-        for node in (1..Q32Hierarchy::FIRST_LEAF).rev() {
+        for node in (1..TerrainHierarchy::<Q>::FIRST_LEAF).rev() {
             for tree in 0..2 {
                 let states = &working[context]
                     .as_ref()

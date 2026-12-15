@@ -1,4 +1,4 @@
-//! One conditional per-self preparation transaction for supplied q32 views.
+//! One conditional per-self preparation transaction for supplied terrain views.
 //!
 //! This composes split preparation, dependency propagation, emission and current
 //! diagonal reconstruction. It does not select project membership, schedule
@@ -6,22 +6,23 @@
 //! arithmetic remains conditional; no complete surface or query route is enabled.
 
 use super::{
-    terrain_dependencies::{propagate_once, Q32SplitStates},
-    terrain_emission::{emit_53rz, MidpointError, Q32Emission},
-    terrain_hierarchy::Q32Hierarchy,
+    terrain_dependencies::propagate,
+    terrain_emission::{emit, MidpointError, Q32Emission, TerrainEmission},
+    terrain_hierarchy::{Q32Hierarchy, TerrainHierarchy},
     terrain_leaf_states::Q32QuadFlags,
-    terrain_neighbors::Q32Neighbors,
-    terrain_split_stage::{
-        prepare_splits_53rz, Q32HeightGrid, Q32SplitView, SplitPreparationError,
-    },
+    terrain_neighbors::{Q32Neighbors, TerrainNeighbors},
+    terrain_split_stage::{prepare_splits, SplitPreparationError, SplitView},
 };
+
+/// Working preparation view for a 32-by-32-quad tile.
+pub type Q32WorkingView<'a> = WorkingView<'a, 32, 33, { Q32Hierarchy::NODE_END }>;
 
 /// A present working view with disjoint mutable arrays and raw control inputs.
 /// Concrete grids are required; missing metadata is not replaced by defaults.
-pub struct Q32WorkingView<'a> {
-    pub heights: &'a mut Q32HeightGrid,
-    pub flags: &'a mut Q32QuadFlags,
-    pub states: &'a mut Q32SplitStates,
+pub struct WorkingView<'a, const Q: usize, const SIDE: usize, const NODES: usize> {
+    pub heights: &'a mut [[f32; SIDE]; SIDE],
+    pub flags: &'a mut [[u8; Q]; Q],
+    pub states: &'a mut [[u8; NODES]; 2],
     pub prepared: &'a mut u8,
     pub local_tolerance: f32,
     pub override_tolerance: f32,
@@ -46,6 +47,14 @@ pub enum PreparationError {
 /// triangle slice would need separate validation. No heights or FP mode enter
 /// this phase. This does not certify render/collision surface equivalence.
 pub fn rebuild_diagonal_flags(emission: &Q32Emission, flags: &mut Q32QuadFlags) {
+    rebuild_diagonals(emission, flags);
+}
+
+fn rebuild_diagonals<const Q: usize, const CAPACITY: usize>(
+    emission: &TerrainEmission<CAPACITY>,
+    flags: &mut [[u8; Q]; Q],
+) {
+    let stride = (Q + 1) as u16;
     for row in flags.iter_mut() {
         for flag in row {
             *flag &= 0x7f;
@@ -55,8 +64,8 @@ pub fn rebuild_diagonal_flags(emission: &Q32Emission, flags: &mut Q32QuadFlags) 
         for edge in 0..3 {
             let a = triangle[edge];
             let b = triangle[(edge + 1) % 3];
-            let (ax, ay) = (a % 33, a / 33);
-            let (bx, by) = (b % 33, b / 33);
+            let (ax, ay) = (a % stride, a / stride);
+            let (bx, by) = (b % stride, b / stride);
             let (right_x, right_y, left_x) = if ax < bx && ay > by {
                 (bx, by, ax)
             } else if bx < ax && by > ay {
@@ -97,7 +106,22 @@ pub fn prepare_self_53rz(
     self_view: &mut Q32WorkingView<'_>,
     neighbors: &mut [Option<Q32WorkingView<'_>>; 3],
 ) -> Result<Q32Emission, PreparationError> {
-    let mut states: [Option<Q32SplitStates>; 4] = std::array::from_fn(|context| {
+    prepare_self(hierarchy, topology, global, self_view, neighbors)
+}
+
+pub(super) fn prepare_self<
+    const Q: usize,
+    const SIDE: usize,
+    const NODES: usize,
+    const CAPACITY: usize,
+>(
+    hierarchy: &TerrainHierarchy<Q>,
+    topology: &TerrainNeighbors<Q>,
+    global: f32,
+    self_view: &mut WorkingView<'_, Q, SIDE, NODES>,
+    neighbors: &mut [Option<WorkingView<'_, Q, SIDE, NODES>>; 3],
+) -> Result<TerrainEmission<CAPACITY>, PreparationError> {
+    let mut states: [Option<[[u8; NODES]; 2]>; 4] = std::array::from_fn(|context| {
         if context == 0 {
             Some(*self_view.states)
         } else {
@@ -128,7 +152,7 @@ pub fn prepare_self_53rz(
                     .as_ref()
                     .expect("present scratch source")
             };
-            Some(Q32SplitView {
+            Some(SplitView {
                 heights: &*source.heights,
                 flags: Some(&*source.flags),
                 states,
@@ -137,20 +161,20 @@ pub fn prepare_self_53rz(
                 override_tolerance: source.override_tolerance,
             })
         });
-        prepare_splits_53rz(hierarchy, topology, global, &mut views)?;
+        prepare_splits(hierarchy, topology, global, &mut views)?;
     }
     {
         let mut views = states.each_mut().map(Option::as_mut);
-        propagate_once(topology, &mut views);
+        propagate(topology, &mut views);
     }
     let mut heights = *self_view.heights;
-    let output = emit_53rz(
+    let output = emit(
         hierarchy,
         states[0].as_ref().expect("self is present"),
         &mut heights,
     )?;
     let mut flags = *self_view.flags;
-    rebuild_diagonal_flags(&output, &mut flags);
+    rebuild_diagonals(&output, &mut flags);
 
     *self_view.states = states[0].take().expect("self is present");
     *self_view.prepared = prepared[0];
