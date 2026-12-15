@@ -377,9 +377,20 @@ The [initial-load terrain preparation candidate](eqg-terrain-preparation-design.
 
 The static base-color compositor accepts color samples and linear coverage
 on a shared grid. It applies overlays in the supplied order in linear light,
-then writes an opaque sRGB PNG for a standard glTF PBR material. The terrain
-adapter must still resolve ECO sources, sample their UVs and establish the
-terrain layer policy before assigning a composed texture to a zone.
+then writes an opaque sRGB PNG for a standard glTF PBR material. Its
+resampling entry point also aligns coverage and color planes at the centers
+of their edge texels. It interpolates linear coverage before the blend,
+preserving fractional weights. The terrain adapter will bind this texture
+with a half-texel inset so that adjoining tiles sample their edge texels.
+
+A packed v21 archive survey supports row-major coverage in its source XY
+frame. Some neighboring authored masks disagree at the edge even with
+that alignment. The native texture upload path contains neighbor edge
+averaging, so a terrain preview needs a seam check in addition to correct
+orientation. The same survey found a two-layer base ecosystem on every
+tile. The adapter must account for height and slope coverage inside an
+ecosystem before applying the ordered DAT overlays, and must resolve the
+cover, detail, and normal inputs before packaging the result.
 
 **Acceptance:** Representative text-project zones publish usable terrain without cracks, filled holes, duplicated objects, or false region results. Required unsupported versions and dependencies block publication with actionable diagnostics.
 

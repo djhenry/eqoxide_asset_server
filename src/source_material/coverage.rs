@@ -9,8 +9,8 @@ use crate::{
     static_scene::{StaticTexture, MAX_TEXTURE_BYTES, MAX_TEXTURE_DIMENSION},
 };
 
-/// One layer on the output grid. RGB samples use sRGB. Coverage samples use
-/// linear weights from zero to one, encoded as bytes from 0 to 255.
+/// One layer with RGB samples on the output grid in sRGB. Coverage samples
+/// use linear weights from zero to one, encoded as bytes from 0 to 255.
 #[derive(Debug, Clone, Copy)]
 pub struct CoverageLayer<'a> {
     pub color: &'a RgbImage,
@@ -34,32 +34,58 @@ pub fn bake_base_color(
     base: &RgbImage,
     layers: &[CoverageLayer<'_>],
 ) -> Result<StaticTexture> {
+    bake(name, base, layers, false)
+}
+
+/// Bake a base-color texture with bilinear resampling of coverage grids.
+///
+/// Every RGB plane is already aligned to the output grid. Each input mask
+/// spans the same rectangle as the output. The centers of the first and last
+/// texels on each axis coincide across the grids. A one-texel input is
+/// constant on that axis, and a one-texel output samples the input midpoint.
+/// Rows and columns retain their original order. The blend uses fractional
+/// coverage directly, without rounding it to a byte before composition.
+///
+/// Apply the output texture to the same rectangle with a half-texel inset at
+/// each edge. Each resampled mask counts as up to four reads per output pixel
+/// under the compositor's sample budget.
+pub fn bake_base_color_with_resampled_coverage(
+    name: impl Into<String>,
+    base: &RgbImage,
+    layers: &[CoverageLayer<'_>],
+) -> Result<StaticTexture> {
+    bake(name, base, layers, true)
+}
+
+fn bake(
+    name: impl Into<String>,
+    base: &RgbImage,
+    layers: &[CoverageLayer<'_>],
+    resample_coverage: bool,
+) -> Result<StaticTexture> {
     let (width, height) = base.dimensions();
     ensure!(
-        (1..=MAX_TEXTURE_DIMENSION).contains(&width)
-            && (1..=MAX_TEXTURE_DIMENSION).contains(&height),
+        valid_dimensions((width, height)),
         "invalid coverage bake dimensions {width}x{height}"
     );
     let pixels = width as usize * height as usize;
-    let sample_passes = layers
-        .len()
-        .checked_add(1)
-        .context("coverage layer count overflow")?;
-    let samples = pixels
-        .checked_mul(sample_passes)
-        .context("coverage sample count overflow")?;
-    ensure!(
-        samples <= MAX_TEXTURE_BYTES / 4,
-        "coverage bake sample budget exceeded"
-    );
+    let pass_limit = (MAX_TEXTURE_BYTES / 4) / pixels;
+    ensure!(pass_limit > 0, "coverage bake sample budget exceeded");
+    let mut sample_passes = 1usize;
     for (index, layer) in layers.iter().enumerate() {
+        let mask_dimensions = layer.coverage.dimensions();
+        let aligned = mask_dimensions == (width, height);
         ensure!(
             layer.color.dimensions() == (width, height)
-                && layer.coverage.dimensions() == (width, height),
-            "coverage layer {index} dimensions differ from the base grid"
+                && (aligned || (resample_coverage && valid_dimensions(mask_dimensions))),
+            "coverage layer {index} dimensions are incompatible with the base grid"
+        );
+        sample_passes += if aligned { 1 } else { 4 };
+        ensure!(
+            sample_passes <= pass_limit,
+            "coverage bake sample budget exceeded"
         );
     }
-
     let linear = std::array::from_fn::<_, 256, _>(|byte| srgb_to_linear(byte as f64 / 255.0));
     let mut data = Vec::new();
     data.try_reserve_exact(pixels * 3)
@@ -67,11 +93,17 @@ pub fn bake_base_color(
     for (index, base_color) in base.pixels().enumerate() {
         let mut rgb = base_color.0.map(|byte| linear[usize::from(byte)]);
         for layer in layers {
-            let coverage = layer.coverage.as_raw()[index];
-            if coverage == 0 {
+            let coverage = if layer.coverage.dimensions() == (width, height) {
+                f64::from(layer.coverage.as_raw()[index])
+            } else {
+                let x = (index % width as usize) as u32;
+                let y = (index / width as usize) as u32;
+                interpolated_coverage(layer.coverage, (x, y), (width, height))
+            };
+            if coverage == 0.0 {
                 continue;
             }
-            let weight = f64::from(coverage) / 255.0;
+            let weight = coverage / 255.0;
             let samples = &layer.color.as_raw()[3 * index..3 * index + 3];
             for (dest, &sample) in rgb.iter_mut().zip(samples) {
                 *dest = *dest * (1.0 - weight) + linear[usize::from(sample)] * weight;
@@ -90,4 +122,29 @@ pub fn bake_base_color(
         "coverage bake PNG exceeds static texture limit"
     );
     Ok(StaticTexture { name, png_bytes })
+}
+
+fn valid_dimensions((width, height): (u32, u32)) -> bool {
+    (1..=MAX_TEXTURE_DIMENSION).contains(&width) && (1..=MAX_TEXTURE_DIMENSION).contains(&height)
+}
+
+fn interpolated_coverage(mask: &GrayImage, (x, y): (u32, u32), (width, height): (u32, u32)) -> f64 {
+    let (left, right, horizontal) = sample_axis(x, width, mask.width());
+    let (top, bottom, vertical) = sample_axis(y, height, mask.height());
+    let interpolate_row = |row| {
+        f64::from(mask.get_pixel(left, row)[0]) * (1.0 - horizontal)
+            + f64::from(mask.get_pixel(right, row)[0]) * horizontal
+    };
+    interpolate_row(top) * (1.0 - vertical) + interpolate_row(bottom) * vertical
+}
+
+fn sample_axis(index: u32, output_size: u32, input_size: u32) -> (u32, u32, f64) {
+    let last = input_size - 1;
+    let position = if output_size == 1 {
+        f64::from(last) * 0.5
+    } else {
+        f64::from(index * last) / f64::from(output_size - 1)
+    };
+    let lower = position as u32;
+    (lower, (lower + 1).min(last), position - f64::from(lower))
 }
