@@ -66,6 +66,14 @@ pub struct ResourceReport {
     pub normalized_png_bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_cube: Option<EnvironmentCubeReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additive_preview: Option<AdditiveTextureReport>,
+}
+#[derive(Debug, Serialize)]
+pub struct AdditiveTextureReport {
+    pub output_texture_index: usize,
+    pub normalized_png_bytes: usize,
+    pub normalized_png_blake3: String,
 }
 /// The CPU digest covers framed, cropped RGBA8 rows in DDS face/mip order.
 #[derive(Debug, Serialize)]

@@ -7,7 +7,6 @@ mod lod_lighting;
 mod waterfall_profile;
 use crate::{
     eqg::DescriptorSource,
-    source_material::decode_static_texture,
     static_scene::{StaticAlphaMode, StaticSurfaceModel},
 };
 use libeq_pfs::PfsWriter;
@@ -17,6 +16,7 @@ mod cbse_profile;
 mod maxcg1_profile;
 mod mplbasicat_profile;
 mod mplbump2uv_profile;
+mod addalpha_profile;
 mod mplbumpat_profile;
 mod near_unit_normals;
 

@@ -5,6 +5,9 @@ use eqoxide_asset_server::{
         pbr_visual::{bounded_json, load_eqg_pbr_preview, EqgPbrLimits},
         DescriptorSource,
     },
+    source_material::portable::{
+        prepare_portable_textures, PortableTextureLimits, PortableTextureReport,
+    },
     static_scene::{
         write_static_visual_with_emission, ResolvedStaticMaterialPolicy, StaticEmission,
         StaticMaterialPolicy, StaticMaterialPolicySource, StaticMaterialProfile, StaticScene,
@@ -20,6 +23,7 @@ use std::{
 const PROFILE: &str = "scalar-pbr-hdr-blend-v1";
 struct Arguments {
     inspect: bool,
+    portable_png8: bool,
     archive: PathBuf,
     descriptor_file: Option<PathBuf>,
     descriptor_member: Option<String>,
@@ -28,6 +32,7 @@ struct Arguments {
 fn parse_args(args: Vec<OsString>) -> Result<Arguments> {
     let (mut preview, mut inspect, mut positional, mut file, mut member) =
         (false, false, Vec::new(), None, None);
+    let mut portable_png8 = false;
     let mut it = args.into_iter();
     let mut ended = false;
     while let Some(a) = it.next() {
@@ -41,6 +46,9 @@ fn parse_args(args: Vec<OsString>) -> Result<Arguments> {
         } else if !ended && a == "--inspect" {
             ensure!(!inspect, "duplicate --inspect");
             inspect = true;
+        } else if !ended && a == "--portable-png8" {
+            ensure!(!portable_png8, "duplicate --portable-png8");
+            portable_png8 = true;
         } else if !ended && (a == "--descriptor-file" || a == "--descriptor-member") {
             ensure!(
                 file.is_none() && member.is_none(),
@@ -79,6 +87,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Arguments> {
     );
     Ok(Arguments {
         inspect,
+        portable_png8,
         archive: positional.remove(0),
         descriptor_file: file,
         descriptor_member: member,
@@ -128,6 +137,8 @@ fn choices(
 #[derive(Serialize)]
 struct Envelope<'a, T: Serialize> {
     conversion: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    texture_preparation: Option<&'a PortableTextureReport>,
     material_policy: &'a [ResolvedStaticMaterialPolicy],
     writer_profile: &'static str,
     glb_bake_revision: Option<&'a str>,
@@ -135,6 +146,11 @@ struct Envelope<'a, T: Serialize> {
     glb_written: bool,
     production_publication: bool,
     gameplay_ready: bool,
+}
+struct Conversion<'a, T> {
+    report: &'a T,
+    revision: &'a str,
+    texture_preparation: Option<&'a PortableTextureReport>,
 }
 fn final_revision(conversion: &str, profile: &str, policy: &impl Serialize) -> Result<String> {
     let mut h = blake3::Hasher::new();
@@ -156,16 +172,21 @@ fn publish<T: Serialize>(
     scene: &StaticScene,
     policy: &StaticMaterialPolicy,
     emission: &BTreeMap<usize, StaticEmission>,
-    conversion: &T,
-    conversion_revision: &str,
+    conversion: &Conversion<'_, T>,
     l: &EqgPbrLimits,
     output: &Path,
 ) -> Result<Vec<u8>> {
     let actual = choices(scene, policy);
-    let revision = if emission.is_empty() {
-        final_revision(conversion_revision, PROFILE, &actual)?
+    let revision = if let Some(preparation) = conversion.texture_preparation {
+        final_revision(
+            conversion.revision,
+            PROFILE,
+            &(&actual, emission, preparation),
+        )?
+    } else if emission.is_empty() {
+        final_revision(conversion.revision, PROFILE, &actual)?
     } else {
-        final_revision(conversion_revision, PROFILE, &(&actual, emission))?
+        final_revision(conversion.revision, PROFILE, &(&actual, emission))?
     };
     let parent = output
         .parent()
@@ -189,7 +210,8 @@ fn publish<T: Serialize>(
     );
     let bytes = bounded_json(
         &Envelope {
-            conversion,
+            conversion: conversion.report,
+            texture_preparation: conversion.texture_preparation,
             material_policy: &written.materials,
             writer_profile: PROFILE,
             glb_bake_revision: Some(&revision),
@@ -214,16 +236,35 @@ fn main() -> Result<()> {
     } else {
         DescriptorSource::Archive(a.descriptor_member.as_deref().unwrap())
     };
-    let resolved = load_eqg_pbr_preview(&a.archive, descriptor, &l)?;
+    let mut resolved = load_eqg_pbr_preview(&a.archive, descriptor, &l)?;
+    let texture_preparation = if a.portable_png8 {
+        let prepared =
+            prepare_portable_textures(&resolved.scene, &PortableTextureLimits::default())
+                .context("prepare portable PNG8 textures")?;
+        resolved.scene.textures = prepared.textures;
+        Some(prepared.report)
+    } else {
+        None
+    };
+    let conversion = Conversion {
+        report: &resolved.report,
+        revision: &resolved.report.conversion_revision,
+        texture_preparation: texture_preparation.as_ref(),
+    };
     let bytes = if a.inspect {
         let actual = choices(&resolved.scene, &resolved.recommended_material_policy);
         bounded_json(
             &Envelope {
                 conversion: &resolved.report,
+                texture_preparation: texture_preparation.as_ref(),
                 material_policy: &actual,
                 writer_profile: PROFILE,
                 glb_bake_revision: None,
-                stage: "cpu-source-inspection",
+                stage: if texture_preparation.is_some() {
+                    "cpu-portable-texture-inspection"
+                } else {
+                    "cpu-source-inspection"
+                },
                 glb_written: false,
                 production_publication: false,
                 gameplay_ready: false,
@@ -235,8 +276,7 @@ fn main() -> Result<()> {
             &resolved.scene,
             &resolved.recommended_material_policy,
             &resolved.recommended_emission,
-            &resolved.report,
-            &resolved.report.conversion_revision,
+            &conversion,
             &l,
             a.output.as_deref().unwrap(),
         )?
@@ -322,6 +362,22 @@ mod tests {
         }
     }
     #[test]
+    fn portable_png8_is_explicit_and_refuses_duplicates() {
+        let input = [
+            "--static-preview",
+            "--portable-png8",
+            "--inspect",
+            "--descriptor-member",
+            "unit.zon",
+            "unit.eqg",
+        ];
+        assert!(parse_args(args(&input)).is_ok());
+        let mut duplicate = input.to_vec();
+        duplicate.insert(1, "--portable-png8");
+        assert!(parse_args(args(&duplicate)).is_err());
+    }
+
+    #[test]
     fn outer_publication_preserves_prior_output_on_glb_and_report_caps() {
         use eqoxide_asset_server::static_scene::{
             StaticAlphaMode, StaticInstance, StaticMaterial, StaticMesh, StaticPrimitive,
@@ -357,12 +413,16 @@ mod tests {
         let emission = BTreeMap::new();
         let report = serde_json::json!({"static":true});
         let revision = "0".repeat(64);
+        let conversion = Conversion {
+            report: &report,
+            revision: &revision,
+            texture_preparation: None,
+        };
         let envelope = publish(
             &scene,
             &policy,
             &emission,
-            &report,
-            &revision,
+            &conversion,
             &EqgPbrLimits::default(),
             &output,
         )
@@ -372,7 +432,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            publish(&scene, &policy, &emission, &report, &revision, &exact, &output).unwrap(),
+            publish(&scene, &policy, &emission, &conversion, &exact, &output).unwrap(),
             envelope
         );
         for report_cap in [false, true] {
@@ -383,16 +443,7 @@ mod tests {
             } else {
                 l.max_glb_bytes = 1;
             }
-            assert!(publish(
-                &scene,
-                &policy,
-                &emission,
-                &report,
-                &"0".repeat(64),
-                &l,
-                &output
-            )
-            .is_err());
+            assert!(publish(&scene, &policy, &emission, &conversion, &l, &output).is_err());
             assert_eq!(std::fs::read(&output).unwrap(), b"prior");
             assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
         }
@@ -400,8 +451,7 @@ mod tests {
             &scene,
             &policy,
             &emission,
-            &report,
-            &"0".repeat(64),
+            &conversion,
             &EqgPbrLimits::default(),
             &output,
         )
@@ -421,6 +471,7 @@ mod tests {
         for target in [&source, &descriptor, &t.path().join("./input.eqg"), &alias] {
             let a = Arguments {
                 inspect: false,
+                portable_png8: false,
                 archive: source.clone(),
                 descriptor_file: Some(descriptor.clone()),
                 descriptor_member: None,

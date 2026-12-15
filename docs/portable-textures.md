@@ -5,11 +5,13 @@
 It applies to the current base-color texture slots. Future normal, metallic or
 roughness data maps need their own semantics before using this policy.
 
-The WLD example opts in explicitly:
+Both preview examples opt in explicitly:
 
 ```sh
 cargo run --locked --offline --example wld_pbr_zone -- \
   --preview-snapshot --portable-png8 MAIN.s3d OUTPUT.glb OBJECTS.s3d
+cargo run --locked --offline --example eqg_pbr_zone -- \
+  --static-preview --portable-png8 --descriptor-member zone.zon zone.eqg OUTPUT.glb
 ```
 
 `--portable-png8` also works with strict mode and `--inspect`. Inspection actually
