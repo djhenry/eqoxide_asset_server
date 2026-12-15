@@ -4,6 +4,7 @@ mod untextured_basic;
 use super::*;
 mod descriptor_versions;
 mod exact_zero_area;
+mod geometry_repair;
 mod lod_lighting;
 mod waterfall_profile;
 use crate::{
@@ -13,14 +14,14 @@ use crate::{
 use libeq_pfs::PfsWriter;
 use std::{io::Cursor, path::PathBuf};
 
+mod addalpha_profile;
 mod cbse_profile;
+mod maxce1_profile;
 mod maxcg1_profile;
 mod mplbasicat_profile;
 mod mplbump2uv_profile;
-mod addalpha_profile;
 mod mplbumpat_profile;
 mod near_unit_normals;
-mod maxce1_profile;
 
 // These fixtures author source bytes independently of the resolver's schema table.
 const FAMILIES: &[(&str, &[(&str, u32)])] = &[

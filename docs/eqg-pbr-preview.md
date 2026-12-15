@@ -37,21 +37,26 @@ repeated terrain placements are reported as exclusions. A placement that points
 to a null model-table slot refuses.
 
 The static preview accepts finite source normals with lengths from 0.99 to
-1.01. Normals outside the writer's unit-length tolerance are normalized in the
-visual output. The source normal words stay intact. When an emitted mesh has
-repairs, its geometry report counts them in `normalized_normals`. The public
-EQG bridge entry points still require unit-length source normals.
+1.01 and reconstructs exactly zero normals from each surviving face's winding.
+Normals outside the writer's unit-length tolerance are normalized in the
+visual output and counted in `normalized_normals`. Each reconstructed corner
+gets its own vertex, preserving opposite face normals, position, UV0 and
+applicable vertex alpha. Lighting records still refer to the source vertex
+pools. The public EQG bridge entry points require unit-length source normals
+and nondegenerate source triangles.
 
-The static preview omits faces with coincident stored positions or three
-positions on one coordinate axis. The `excluded_exact_zero_area_faces` report
-counts both reasons per source mesh and distinguishes material faces from
-sentinels. Sentinel totals include the excluded subset. Other zero-area
-faces still fail validation. Source triangles and vertex pools are retained.
+The preview omits exactly zero-area render faces. The
+`excluded_exact_zero_area_faces` report counts coincident stored positions
+and axis-collinear triples per source mesh, including sentinel faces.
+Sentinel totals include their excluded subset. The `repair` report counts
+all omitted render faces of emitted meshes, including those covered by
+the narrower report, and records missing source normals and generated
+corners. Source geometry stays available for collision and inspection.
 
-Materials used only on omitted faces remain in the source and inventory
-rows without a visual binding or texture lookup. Inventory `required` counts
-materials with surviving source references in selected meshes. The public EQG
-geometry bridge retains strict source triangle validation.
+Materials used only on omitted faces retain their source rows. The
+inventory accounts for the coincident and axis-collinear exclusions.
+Preview construction also checks other exactly collinear render faces
+before resolving visual bindings and textures.
 
 The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`,
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLGB2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`,
