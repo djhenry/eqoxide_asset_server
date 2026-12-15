@@ -20,7 +20,7 @@ consumer supporting `pbr-metallic-roughness-blend-v1` and the shared HDR referen
 lighting profile.
 
 The library entry point is `eqg::pbr_visual::load_eqg_pbr_preview`. Its owned result
-contains the scene, recommended scalar material policy, conversion report,
+contains the scene, recommended scalar material policy and emission bindings, conversion report,
 unchanged parsed source, and unique referenced raw texture resources. Materials
 are keyed by source mesh and material table ordinal, independently of declared
 IDs. Both versions use the same geometry bridge and emit terrain once at
@@ -40,7 +40,7 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MPLBump2UV.fx`, `Opaque_MPLGB2UV.fx`, `Opaque_MPLBasic.fx`, `Opaque_MPLSB.fx`,
 `Opaque_MaxCB1.fx`,
 `Opaque_MaxCBSGE1.fx`, `Opaque_MaxCBSE1.fx`, `Opaque_MaxC1.fx`, `Alpha_MPLBasicA.fx`,
-`Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
+`Opaque_MaxCBSG1.fx`, `Opaque_MaxCBS1.fx`, `Opaque_MaxCG1.fx`, `Chroma_MaxC1.fx`, `Chroma_MaxCB1.fx`,
 `Chroma_MPLBasicAT.fx`, `Chroma_MPLBumpAT.fx`,
 `Opaque_MaxWater.fx`, `Opaque_MaxWaterFall.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
@@ -109,6 +109,15 @@ normal and fallback textures remain preserved and unapplied. The cutoff
 represents the primary bump pass's alpha equation in real arithmetic for the
 accepted inputs. The original diffuse-only pass uses 96/255 with unity tint.
 
+`Opaque_MaxCG1.fx` requires kind-2 `e_TextureDiffuse0` and `e_TextureGlow0`.
+The glow image must have constant decoded RGB at its base level. The writer
+binds the existing diffuse texture to both base color and emission on UV0. It
+converts the constant glow RGB from sRGB to the linear `emissiveFactor` and
+ignores the glow alpha. This keeps the diffuse tint while using shared PBR
+lighting. The report retains the original glow resource and records the emitted
+factor and texture index. This approximate mapping requires a consumer that
+supports `pbr-emission-v1`. Nonuniform glow refuses the preview.
+
 The two additional opaque spellings use the existing opaque scalar PBR defaults,
 with source interpretation verified against the native RoF2 client. The CB1
 spelling requires diffuse and normal texture properties; the CBGG1 spelling also
@@ -120,11 +129,11 @@ resource. Its raw source string/value remains unchanged, `resource_index` stays
 null, and `normal_source_absence: "ExactNone"` plus a decision records why no image
 is requested. Even a present archive member named `None` is ignored for that
 normal property. Other strings (including `none`, `NONE`, and `NoneExtra.PNG`)
-remain ordinary required image names. Diffuse, coverage, fallback, and environment
-properties receive no absence exemption. Unknown unused materials remain
+remain ordinary required image names. Diffuse, coverage, fallback, environment
+and glow properties receive no absence exemption. Unknown unused materials remain
 uninterpreted.
 
-All required diffuse, normal, coverage, fallback, and environment resources resolve only
+All required diffuse, normal, coverage, fallback, environment and glow resources resolve only
 against the selected archive, using ASCII case folding with ambiguous member
 names refused. Selected path-bearing names and missing resources refuse. Each
 unique required 2D image passes the static RGBA decoder.

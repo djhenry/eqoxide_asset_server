@@ -3,8 +3,8 @@ mod untextured_basic;
 
 use super::*;
 mod descriptor_versions;
-mod waterfall_profile;
 mod lod_lighting;
+mod waterfall_profile;
 use crate::{
     eqg::DescriptorSource,
     source_material::decode_static_texture,
@@ -14,6 +14,7 @@ use libeq_pfs::PfsWriter;
 use std::{io::Cursor, path::PathBuf};
 
 mod cbse_profile;
+mod maxcg1_profile;
 mod mplbasicat_profile;
 mod mplbump2uv_profile;
 mod mplbumpat_profile;

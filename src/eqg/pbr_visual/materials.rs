@@ -35,6 +35,8 @@ const WATER_PROPERTIES: [(&str, u32); 13] = [
     ("e_fSlide2X", 0),
     ("e_fSlide2Y", 0),
 ];
+pub(super) const OPAQUE_MAX_CG1: &str = "Opaque_MaxCG1.fx";
+pub(super) const GLOW: &str = "e_TextureGlow0";
 
 fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str, u32)]> {
     Ok(match shader {
@@ -57,6 +59,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
         CHROMA_MPL_BASIC_AT => &[D],
         WATERFALL => &[D, SLIDE_1_X, SLIDE_1_Y, SLIDE_2_X, SLIDE_2_Y],
         CHROMA_MPL_BUMP_AT => &[C, D, F, N, CS],
+        OPAQUE_MAX_CG1 => &[D, (GLOW, 2)],
         "Opaque_MaxWater.fx" => match property_count {
             9 => &WATER_PROPERTIES[..9],
             13 => &WATER_PROPERTIES,
@@ -89,6 +92,7 @@ pub(super) fn role(name: &str) -> Result<TextureRole> {
         "e_TextureCoverage0" => TextureRole::Coverage,
         "e_TextureEnvironment0" => TextureRole::Environment,
         "e_TextureFallback0" => TextureRole::Fallback,
+        GLOW => TextureRole::Glow,
         _ => bail!("unsupported texture property"),
     })
 }
@@ -124,5 +128,31 @@ pub(super) fn surface(shader: &str) -> StaticSurfaceModel {
         } else {
             1.
         },
+    }
+}
+
+pub(super) fn glow_factor(image: &image::DynamicImage) -> Result<[f32; 3]> {
+    fn constant_rgb<T: Copy + PartialEq + Into<f64>>(samples: &[T], max: f64) -> Result<[f32; 3]> {
+        let mut pixels = samples.chunks_exact(4);
+        let first = pixels.next().context("empty glow image")?;
+        ensure!(
+            pixels.all(|pixel| pixel[..3] == first[..3]),
+            "constant decoded glow RGB required"
+        );
+        Ok([first[0], first[1], first[2]].map(|sample| {
+            let srgb = sample.into() / max;
+            (if srgb <= 0.04045 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).powf(2.4)
+            }) as f32
+        }))
+    }
+    match image {
+        image::DynamicImage::ImageRgba8(image) => constant_rgb(image.as_raw(), f64::from(u8::MAX)),
+        image::DynamicImage::ImageRgba16(image) => {
+            constant_rgb(image.as_raw(), f64::from(u16::MAX))
+        }
+        _ => bail!("unsupported decoded glow samples"),
     }
 }

@@ -49,6 +49,8 @@ pub struct MaterialReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal_source_absence: Option<NormalSourceAbsence>,
     pub base_color_factor: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emission: Option<crate::static_scene::StaticEmission>,
     pub surface: Option<crate::static_scene::StaticSurfaceModel>,
     pub double_sided: Option<bool>,
 }
