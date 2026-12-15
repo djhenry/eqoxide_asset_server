@@ -101,7 +101,6 @@ fn preview_refuses_unrepairable_normals_and_omits_zero_repair_counts() {
     for invalid in [
         [0.0, 0.0, 0.989],
         [0.0, 0.0, 1.011],
-        [0.0; 3],
         [f32::MAX, 0.0, 0.0],
         [f32::INFINITY, 0.0, 0.0],
         [f32::NAN, 0.0, 0.0],
@@ -128,26 +127,29 @@ fn preview_refuses_unrepairable_normals_and_omits_zero_repair_counts() {
 }
 
 #[test]
-fn public_bridges_still_refuse_near_unit_source_normals() {
+fn public_bridges_still_refuse_near_unit_and_missing_source_normals() {
     for version in [1, 2] {
-        let f = fixture(version, [SHORT, UNIT, UNIT], [UNIT; 3]);
-        let source = load_binary_zone(&f.archive, DescriptorSource::Loose(&f.descriptor)).unwrap();
-        let error = if version == 1 {
-            crate::eqg::static_scene::build_static_scene(
-                &source,
-                Default::default(),
-                &Default::default(),
-            )
-            .unwrap_err()
-        } else {
-            crate::eqg::static_scene::build_static_scene_with_unapplied_v2_lighting(
-                &source,
-                Default::default(),
-                &Default::default(),
-                &Default::default(),
-            )
-            .unwrap_err()
-        };
-        assert!(format!("{error:#}").contains("source normals must be unit length"));
+        for invalid in [SHORT, [0.0; 3]] {
+            let f = fixture(version, [invalid, UNIT, UNIT], [UNIT; 3]);
+            let source =
+                load_binary_zone(&f.archive, DescriptorSource::Loose(&f.descriptor)).unwrap();
+            let error = if version == 1 {
+                crate::eqg::static_scene::build_static_scene(
+                    &source,
+                    Default::default(),
+                    &Default::default(),
+                )
+                .unwrap_err()
+            } else {
+                crate::eqg::static_scene::build_static_scene_with_unapplied_v2_lighting(
+                    &source,
+                    Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .unwrap_err()
+            };
+            assert!(format!("{error:#}").contains("source normals must be unit length"));
+        }
     }
 }
