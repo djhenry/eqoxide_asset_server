@@ -6,12 +6,13 @@ use eqoxide_asset_server::{
         DescriptorSource,
     },
     static_scene::{
-        write_static_visual_with_surface_profile, ResolvedStaticMaterialPolicy,
+        write_static_visual_with_emission, ResolvedStaticMaterialPolicy, StaticEmission,
         StaticMaterialPolicy, StaticMaterialPolicySource, StaticMaterialProfile, StaticScene,
     },
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io::Write,
     path::{Path, PathBuf},
@@ -154,13 +155,18 @@ fn final_revision(conversion: &str, profile: &str, policy: &impl Serialize) -> R
 fn publish<T: Serialize>(
     scene: &StaticScene,
     policy: &StaticMaterialPolicy,
+    emission: &BTreeMap<usize, StaticEmission>,
     conversion: &T,
     conversion_revision: &str,
     l: &EqgPbrLimits,
     output: &Path,
 ) -> Result<Vec<u8>> {
     let actual = choices(scene, policy);
-    let revision = final_revision(conversion_revision, PROFILE, &actual)?;
+    let revision = if emission.is_empty() {
+        final_revision(conversion_revision, PROFILE, &actual)?
+    } else {
+        final_revision(conversion_revision, PROFILE, &(&actual, emission))?
+    };
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -168,10 +174,11 @@ fn publish<T: Serialize>(
     // into_temp_path closes the initial descriptor. The common writer replaces
     // this pathname, so all inspection/sync must reopen its resulting inode.
     let candidate = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
-    let written = write_static_visual_with_surface_profile(
+    let written = write_static_visual_with_emission(
         scene,
         policy,
         StaticMaterialProfile::ScalarPbrHdrBlendV1,
+        emission,
         &revision,
         &candidate,
     )?;
@@ -227,6 +234,7 @@ fn main() -> Result<()> {
         publish(
             &resolved.scene,
             &resolved.recommended_material_policy,
+            &resolved.recommended_emission,
             &resolved.report,
             &resolved.report.conversion_revision,
             &l,
@@ -346,11 +354,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let output = tmp.path().join("out.glb");
         let policy = StaticMaterialPolicy::default();
+        let emission = BTreeMap::new();
         let report = serde_json::json!({"static":true});
         let revision = "0".repeat(64);
         let envelope = publish(
             &scene,
             &policy,
+            &emission,
             &report,
             &revision,
             &EqgPbrLimits::default(),
@@ -362,7 +372,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            publish(&scene, &policy, &report, &revision, &exact, &output).unwrap(),
+            publish(&scene, &policy, &emission, &report, &revision, &exact, &output).unwrap(),
             envelope
         );
         for report_cap in [false, true] {
@@ -373,13 +383,23 @@ mod tests {
             } else {
                 l.max_glb_bytes = 1;
             }
-            assert!(publish(&scene, &policy, &report, &"0".repeat(64), &l, &output).is_err());
+            assert!(publish(
+                &scene,
+                &policy,
+                &emission,
+                &report,
+                &"0".repeat(64),
+                &l,
+                &output
+            )
+            .is_err());
             assert_eq!(std::fs::read(&output).unwrap(), b"prior");
             assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
         }
         publish(
             &scene,
             &policy,
+            &emission,
             &report,
             &"0".repeat(64),
             &EqgPbrLimits::default(),

@@ -55,6 +55,13 @@ pub struct StaticMaterial {
     pub double_sided: bool,
 }
 
+/// Core glTF emissive color and optional UV0 texture on a lit material.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct StaticEmission {
+    pub factor: [f32; 3],
+    pub texture_index: Option<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StaticAlphaMode {
     Opaque,
@@ -160,6 +167,26 @@ pub fn write_static_visual_with_surface_profile(
     bake_revision: &str,
     output: &Path,
 ) -> Result<StaticVisualPolicyReport> {
+    write_static_visual_with_emission(
+        scene,
+        policy,
+        profile,
+        &BTreeMap::new(),
+        bake_revision,
+        output,
+    )
+}
+
+/// Write standard emissive fields for the selected lit scene-local materials.
+/// Actual emission entries require `pbr-emission-v1` in the output header.
+pub fn write_static_visual_with_emission(
+    scene: &StaticScene,
+    policy: &StaticMaterialPolicy,
+    profile: StaticMaterialProfile,
+    emission: &BTreeMap<usize, StaticEmission>,
+    bake_revision: &str,
+    output: &Path,
+) -> Result<StaticVisualPolicyReport> {
     validate_surface(policy.default).context("invalid default material policy")?;
     for (&index, &surface) in &policy.overrides {
         ensure!(
@@ -191,8 +218,35 @@ pub fn write_static_visual_with_surface_profile(
             })
         })
         .collect::<Result<_>>()?;
-    let requirements =
-        write_static_visual_profile(scene, Some((profile, &materials)), bake_revision, output)?;
+    for (&index, binding) in emission {
+        let material = materials
+            .get(index)
+            .with_context(|| format!("emissive material {index} out of bounds"))?;
+        ensure!(
+            matches!(material.surface, StaticSurfaceModel::Pbr { .. }),
+            "emissive material {index} must use lit PBR"
+        );
+        ensure!(
+            binding.factor.into_iter().all(normalized),
+            "emissive material {index} factors must be finite and within 0..=1"
+        );
+        ensure!(
+            binding
+                .texture_index
+                .is_none_or(|index| index < scene.textures.len()),
+            "emissive material {index} texture out of bounds"
+        );
+    }
+    let requirements = write_static_visual_profile(
+        scene,
+        Some(ResolvedVisualProfile {
+            kind: profile,
+            materials: &materials,
+            emission,
+        }),
+        bake_revision,
+        output,
+    )?;
     Ok(StaticVisualPolicyReport {
         requirements,
         materials,
@@ -225,9 +279,15 @@ pub fn write_static_visual(
     write_static_visual_profile(scene, None, bake_revision, output)
 }
 
+struct ResolvedVisualProfile<'a> {
+    kind: StaticMaterialProfile,
+    materials: &'a [ResolvedStaticMaterialPolicy],
+    emission: &'a BTreeMap<usize, StaticEmission>,
+}
+
 fn write_static_visual_profile(
     scene: &StaticScene,
-    surface_profile: Option<(StaticMaterialProfile, &[ResolvedStaticMaterialPolicy])>,
+    surface_profile: Option<ResolvedVisualProfile<'_>>,
     bake_revision: &str,
     output: &Path,
 ) -> Result<ReaderRequirements> {
@@ -241,14 +301,17 @@ fn write_static_visual_profile(
     if has_colors {
         capabilities.push("vertex-rgba-v1".into());
     }
-    if let Some((profile, _)) = surface_profile {
+    if let Some(profile) = &surface_profile {
         capabilities.push("pbr-metallic-roughness-factors-v1".into());
-        if profile == StaticMaterialProfile::ScalarPbrHdrBlendV1 {
+        if profile.kind == StaticMaterialProfile::ScalarPbrHdrBlendV1 {
             capabilities.push("pbr-metallic-roughness-blend-v1".into());
+        }
+        if !profile.emission.is_empty() {
+            capabilities.push("pbr-emission-v1".into());
         }
         capabilities.sort();
     }
-    let surfaces = surface_profile.map(|(_, materials)| materials);
+    let surfaces = surface_profile.as_ref().map(|profile| profile.materials);
     let requirements = ReaderRequirements {
         reader_version: 2,
         capabilities,
@@ -306,6 +369,15 @@ fn write_static_visual_profile(
                     json["extensions"] = serde_json::json!({"KHR_materials_unlit": {}});
                 }
                 None => {}
+            }
+            if let Some(emission) = surface_profile
+                .as_ref()
+                .and_then(|profile| profile.emission.get(&index))
+            {
+                json["emissiveFactor"] = serde_json::json!(emission.factor);
+                if let Some(texture) = emission.texture_index {
+                    json["emissiveTexture"] = serde_json::json!({"index": texture, "texCoord": 0});
+                }
             }
             json
         })

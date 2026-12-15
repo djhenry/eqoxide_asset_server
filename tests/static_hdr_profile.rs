@@ -199,3 +199,162 @@ fn hdr_invalid_unused_material_policy_preserves_previous_file() {
         assert_eq!(std::fs::read(&p).unwrap(), b"last-good");
     }
 }
+
+#[test]
+fn writer_emits_core_material_emission_only_when_requested() {
+    use eqoxide_asset_server::static_scene::{write_static_visual_with_emission, StaticEmission};
+    let tmp = tempfile::tempdir().unwrap();
+    let existing = tmp.path().join("existing.glb");
+    let unchanged = tmp.path().join("unchanged.glb");
+    let emitted = tmp.path().join("emissive.glb");
+    let scene = scene(StaticAlphaMode::Blend);
+    let policy = StaticMaterialPolicy::default();
+    let profile = StaticMaterialProfile::ScalarPbrHdrBlendV1;
+    write_static_visual_with_surface_profile(&scene, &policy, profile, REV, &existing).unwrap();
+    write_static_visual_with_emission(
+        &scene,
+        &policy,
+        profile,
+        &Default::default(),
+        REV,
+        &unchanged,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(&existing).unwrap(),
+        std::fs::read(&unchanged).unwrap()
+    );
+
+    let emission = StaticEmission {
+        factor: [0.5, 0.25, 0.],
+        texture_index: None,
+    };
+    let report = write_static_visual_with_emission(
+        &scene,
+        &policy,
+        profile,
+        &[(0, emission)].into(),
+        REV,
+        &emitted,
+    )
+    .unwrap();
+    assert!(report
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == "pbr-emission-v1"));
+    let (doc, bin) = chunks(&emitted);
+    assert_eq!(
+        doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"],
+        serde_json::json!(report.requirements.capabilities)
+    );
+    assert_eq!(
+        doc["materials"][0]["emissiveFactor"],
+        serde_json::json!([0.5, 0.25, 0.])
+    );
+    assert!(doc["materials"][0].get("emissiveTexture").is_none());
+    assert!(doc.get("extensionsUsed").is_none());
+    assert_eq!(bin, chunks(&existing).1);
+}
+
+#[test]
+fn writer_refuses_invalid_or_unlit_emission_before_replacing_output() {
+    use eqoxide_asset_server::static_scene::{write_static_visual_with_emission, StaticEmission};
+    let tmp = tempfile::tempdir().unwrap();
+    let disk = tmp.path().join("keep.glb");
+    let scene = scene(StaticAlphaMode::Opaque);
+    let policy = StaticMaterialPolicy::default();
+    let profile = StaticMaterialProfile::ScalarPbrV1;
+    write_static_visual_with_surface_profile(&scene, &policy, profile, REV, &disk).unwrap();
+    let expected = std::fs::read(&disk).unwrap();
+    let lit = StaticEmission {
+        factor: [1., 0., 0.],
+        texture_index: None,
+    };
+    for (index, emission) in [
+        (1, lit),
+        (
+            0,
+            StaticEmission {
+                factor: [f32::NAN, 0., 0.],
+                ..lit
+            },
+        ),
+        (
+            0,
+            StaticEmission {
+                texture_index: Some(0),
+                ..lit
+            },
+        ),
+    ] {
+        assert!(write_static_visual_with_emission(
+            &scene,
+            &policy,
+            profile,
+            &[(index, emission)].into(),
+            REV,
+            &disk
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&disk).unwrap(), expected);
+    }
+    let unlit = StaticMaterialPolicy {
+        default: StaticSurfaceModel::Unlit,
+        overrides: Default::default(),
+    };
+    assert!(write_static_visual_with_emission(
+        &scene,
+        &unlit,
+        profile,
+        &[(0, lit)].into(),
+        REV,
+        &disk
+    )
+    .is_err());
+    assert_eq!(std::fs::read(&disk).unwrap(), expected);
+}
+
+#[test]
+fn static_emission_can_share_the_base_color_texture_without_duplicate_payloads() {
+    use eqoxide_asset_server::static_scene::{
+        write_static_visual_with_emission, StaticEmission, StaticTexture,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("emissive.glb");
+    let mut scene = scene(StaticAlphaMode::Opaque);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([80, 128, 160, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    scene.textures.push(StaticTexture {
+        name: "synthetic shared image".into(),
+        png_bytes: png.into_inner(),
+    });
+    scene.materials[0].texture_index = Some(0);
+    let emission = StaticEmission {
+        factor: [0.5, 1., 0.25],
+        texture_index: Some(0),
+    };
+    write_static_visual_with_emission(
+        &scene,
+        &Default::default(),
+        StaticMaterialProfile::ScalarPbrV1,
+        &[(0, emission)].into(),
+        REV,
+        &file,
+    )
+    .unwrap();
+    let (doc, _) = chunks(&file);
+    assert_eq!(
+        doc["materials"][0]["emissiveTexture"],
+        serde_json::json!({"index":0,"texCoord":0})
+    );
+    assert_eq!(
+        doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+        0
+    );
+    assert_eq!(doc["textures"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["images"].as_array().unwrap().len(), 1);
+    assert!(gltf::Gltf::open(&file).is_ok());
+}

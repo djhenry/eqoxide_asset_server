@@ -86,7 +86,14 @@ pub(crate) fn decode_static_texture_checked(
         crate::convert::TextureDecodeProfile::Static,
     )?;
     inspect(&rgba)?;
-    let png_bytes = crate::convert::encode_texture_rgba_png(&rgba, &name)?;
+    encode_static_texture(name, &rgba)
+}
+
+pub(crate) fn encode_static_texture(
+    name: String,
+    rgba: &image::DynamicImage,
+) -> Result<StaticTexture> {
+    let png_bytes = crate::convert::encode_texture_rgba_png(rgba, &name)?;
     anyhow::ensure!(
         png_bytes.len() <= crate::static_scene::MAX_TEXTURE_BYTES,
         "texture {name} normalized PNG exceeds encoded byte limit"
