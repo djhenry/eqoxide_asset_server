@@ -122,6 +122,8 @@ pub struct MeshReport {
     pub source_triangles: usize,
     pub source_materials: usize,
     pub sentinel_triangles: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normalized_normals: Option<std::num::NonZeroUsize>,
     pub output_mesh_index: Option<usize>,
     pub output_primitives: usize,
     pub output_indices: usize,
@@ -322,6 +324,7 @@ pub(super) fn geometry(
     s: &BinaryZoneScene,
     b: &super::super::static_scene::BridgedStaticScene,
     used: usize,
+    normalized_normals: &[usize],
 ) -> Result<GeometryReport> {
     let r = &b.report;
     let scene = &b.scene;
@@ -359,6 +362,10 @@ pub(super) fn geometry(
                     source_triangles: m.triangles.len(),
                     source_materials: m.materials.len(),
                     sentinel_triangles: r.sentinel_triangles[i],
+                    normalized_normals: normalized_normals
+                        .get(i)
+                        .copied()
+                        .and_then(std::num::NonZeroUsize::new),
                     output_mesh_index: r.source_to_visual_mesh[i],
                     output_primitives: output.map_or(0, |m| m.primitives.len()),
                     output_indices: output
