@@ -7,6 +7,7 @@ pub const READERS_HEADER: &str = "x-eqoxide-asset-readers";
 pub const CAPABILITIES_HEADER: &str = "x-eqoxide-asset-capabilities";
 pub const READERS: &str = "1";
 pub const CAPABILITIES: &str = "legacy-assets-v1";
+pub const AUDIO_OGG_CAPABILITY: &str = "audio-ogg-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +17,12 @@ pub struct ReaderRequirements {
 }
 impl ReaderRequirements {
     pub fn legacy() -> Self { Self { reader_version: 1, capabilities: vec![CAPABILITIES.into()] } }
+    pub fn audio_ogg() -> Self {
+        Self {
+            reader_version: 1,
+            capabilities: vec![CAPABILITIES.into(), AUDIO_OGG_CAPABILITY.into()],
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(self.reader_version > 0, "invalid reader version");
         ensure!(self.capabilities.len() <= 128, "too many capabilities");
@@ -27,7 +34,7 @@ impl ReaderRequirements {
     }
     pub fn check_supported(&self) -> Result<()> {
         self.validate()?;
-        ensure!(self.reader_version == 1 && self.capabilities.iter().all(|c| c == CAPABILITIES),
+        ensure!(self.reader_version == 1 && self.capabilities.iter().all(|c| matches!(c.as_str(), CAPABILITIES | AUDIO_OGG_CAPABILITY)),
             "asset_reader_incompatible: requires reader {} and capabilities {:?}", self.reader_version, self.capabilities);
         Ok(())
     }
