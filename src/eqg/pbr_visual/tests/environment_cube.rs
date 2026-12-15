@@ -34,7 +34,7 @@ fn tiny_cube() -> Vec<u8> {
 
 fn with_dds(shader: &str, props: &[(&str, u32)], mixed: Option<bool>, dds: Vec<u8>) -> Fixture {
     let mesh = |ter| {
-        model_with_images(shader, props, ter, |name| {
+        let mut bytes = model_with_images(shader, props, ter, |name| {
             if name == ENV || (mixed == Some(ter) && name == "e_TextureNormal0") {
                 if ter {
                     "Sky.DDS"
@@ -44,7 +44,19 @@ fn with_dds(shader: &str, props: &[(&str, u32)], mixed: Option<bool>, dds: Vec<u
             } else {
                 "Asymmetric.PNG"
             }
-        })
+        });
+        let string_bytes = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        let first_property = if ter { 24 } else { 28 } + string_bytes as usize + 16;
+        for (index, &(name, kind)) in props.iter().enumerate() {
+            if let Some((_, word)) = SLIDE_WORDS
+                .iter()
+                .find(|(slide, _)| kind == 0 && *slide == name)
+            {
+                let offset = first_property + index * 12 + 8;
+                bytes[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        bytes
     };
     Fixture::members(vec![
         ("terrain.ter".into(), mesh(true)),
@@ -511,4 +523,160 @@ fn rgb32_cube_preflights_each_limit_and_preserves_bc1_dispatch() {
             .unwrap()
             .validation_rgba8_blake3()
     );
+}
+
+const SLIDE_WORDS: [(&str, u32); 4] = [
+    ("e_fSlide1X", 0xbf800001),
+    ("e_fSlide1Y", 0x3eaaaaab),
+    ("e_fSlide2X", 0),
+    ("e_fSlide2Y", 0x456789ab),
+];
+
+fn combined_water_properties() -> Vec<(&'static str, u32)> {
+    NINE.iter()
+        .copied()
+        .chain(SLIDE_WORDS.map(|(name, _)| (name, 0)))
+        .collect()
+}
+
+fn bake_water(fixture: &Fixture, r: &ResolvedEqgPbrPreview) -> Vec<u8> {
+    let path = fixture._tmp.path().join("water.glb");
+    crate::static_scene::write_static_visual_with_surface_profile(
+        &r.scene,
+        &r.recommended_material_policy,
+        crate::static_scene::StaticMaterialProfile::ScalarPbrHdrBlendV1,
+        &"0".repeat(64),
+        &path,
+    )
+    .unwrap();
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn combined_water_keeps_slide_words_and_rgb32_cube_without_changing_the_glb_policy() {
+    let (bytes, expected_digest) = rgb32_cube();
+    let mut props = combined_water_properties();
+    props.reverse(); // The source order is independent of the exact typed set.
+    let f = with_dds(WATER, &props, None, bytes.clone());
+    let r = f
+        .load()
+        .expect("combined water with a supported RGB32 cube");
+    let inv = inventory(&f);
+    assert_eq!(inv.unsupported_required_materials, 0);
+    assert_eq!(inv.readiness, "not-evaluated");
+
+    assert_eq!(r.scene.textures.len(), 1);
+    assert_eq!(r.scene.meshes[0].uvs, [[0., 0.], [1., 0.], [0., 1.]]);
+    let pixels = image::load_from_memory(&r.scene.textures[0].png_bytes)
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(
+        pixels.as_raw(),
+        &[255, 0, 0, 191, 0, 255, 0, 192, 0, 0, 255, 193, 17, 33, 65, 255]
+    );
+    assert_eq!(r.preserved_resources.len(), 2);
+    let cube = r
+        .report
+        .resources
+        .iter()
+        .position(|row| row.exact_name == "Sky.DDS")
+        .unwrap();
+    assert_eq!(r.preserved_resources[cube].bytes, bytes);
+    let cube_row = &r.report.resources[cube];
+    assert_eq!(cube_row.output_texture_index, None);
+    assert_eq!(cube_row.normalized_png_bytes, 0);
+    assert_eq!(cube_row.uses.len(), 2);
+    for (usage, name) in cube_row.uses.iter().zip(["Sky.DDS", "sky.dds"]) {
+        assert_eq!(usage.requested_name, name);
+        assert_eq!(usage.role, TextureRole::Environment);
+    }
+    let validation = cube_row.environment_cube.as_ref().unwrap();
+    assert_eq!(validation.state, "preserved-unapplied");
+    assert_eq!(validation.validated_subresources, 6);
+    assert_eq!(validation.validation_rgba8_blake3, expected_digest);
+    assert_eq!(r.report.budget.decoded_pixel_bytes, 32 + 192);
+    for row in &r.report.materials {
+        assert_eq!(
+            row.properties
+                .iter()
+                .map(|p| (p.name.as_str(), p.kind))
+                .collect::<Vec<_>>(),
+            props
+        );
+        let source = &r.source.meshes[row.source_mesh_index].materials[row.source_material_ordinal];
+        for (reported, raw) in row.properties.iter().zip(&source.properties) {
+            assert_eq!(
+                (reported.raw_name_offset, reported.value_word),
+                (raw.name_offset, raw.value)
+            );
+            if reported.name == ENV {
+                assert_eq!(reported.resource_index, Some(cube));
+            }
+        }
+        for (name, word) in SLIDE_WORDS {
+            let slide = row.properties.iter().find(|p| p.name == name).unwrap();
+            assert_eq!(slide.value_word, word);
+            assert!(slide.resource_index.is_none());
+        }
+    }
+
+    let glb = bake_water(&f, &r);
+    for control in [NINE, FAMILIES[11].1] {
+        let f = with_dds(WATER, control, None, bytes.clone());
+        assert_eq!(glb, bake_water(&f, &f.load().unwrap()));
+    }
+    let asset = gltf::Gltf::from_slice(&glb).unwrap();
+    assert_eq!(asset.images().len(), 1);
+    for m in asset.materials() {
+        assert_eq!(m.alpha_mode(), gltf::material::AlphaMode::Blend);
+        assert!(m.double_sided());
+        let pbr = m.pbr_metallic_roughness();
+        assert_eq!(pbr.base_color_factor(), [1., 1., 1., 0.55]);
+        assert_eq!(pbr.base_color_texture().unwrap().tex_coord(), 0);
+        assert_eq!(pbr.metallic_factor(), 0.);
+        assert_eq!(pbr.roughness_factor(), 0.2);
+    }
+    #[cfg(feature = "editable-visual")]
+    crate::editable_visual::export_editable_visual(&glb, &Default::default()).unwrap();
+}
+
+#[test]
+fn combined_water_keeps_exact_schema_and_environment_refusals() {
+    let (bytes, _) = rgb32_cube();
+    let props = combined_water_properties();
+    let mut duplicate = props.clone();
+    duplicate[12] = duplicate[11];
+    let mut wrong_kind = props.clone();
+    wrong_kind[12].1 = 1;
+    let mut extra = props.clone();
+    extra.push(("unrecognized", 0));
+    for (shader, invalid, reason) in [
+        (
+            "Opaque_MaxWater.FX",
+            props.as_slice(),
+            "unsupported required shader",
+        ),
+        (WATER, &duplicate, "duplicate material property"),
+        (WATER, &wrong_kind, "unknown or wrong-kind"),
+        (WATER, &props[..12], "unknown or wrong-kind"),
+        (WATER, &extra, "cardinality mismatch"),
+    ] {
+        let f = with_dds(shader, invalid, None, bytes.clone());
+        assert_eq!(inventory(&f).unsupported_required_materials, 2);
+        let error = format!("{:#}", f.load().unwrap_err());
+        assert!(error.contains(reason), "{error}");
+    }
+    assert_eq!(
+        inventory(&with_dds(WATER, FAMILIES[11].1, None, bytes.clone()))
+            .unsupported_required_materials,
+        0
+    );
+
+    let invalid_cube = with_dds(WATER, &props, None, bytes[..bytes.len() - 1].to_vec());
+    let mixed_use = with_dds(WATER, &props, Some(false), bytes);
+    for (f, reason) in [(invalid_cube, "payload"), (mixed_use, "environment-only")] {
+        assert_eq!(inventory(&f).unsupported_required_materials, 0);
+        let error = format!("{:#}", f.load().unwrap_err());
+        assert!(error.contains(reason), "{error}");
+    }
 }

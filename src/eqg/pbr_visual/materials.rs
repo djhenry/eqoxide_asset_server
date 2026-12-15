@@ -8,6 +8,25 @@ const C: (&str, u32) = ("e_TextureCoverage0", 2);
 const S: (&str, u32) = ("e_fShininess0", 0);
 const CS: (&str, u32) = ("e_fCoverageScale0", 0);
 pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
+
+// The nine-field form omits the slide suffix. The twelve-field form omits
+// the environment property at the start of the complete thirteen-field set.
+const WATER_PROPERTIES: [(&str, u32); 13] = [
+    ("e_TextureEnvironment0", 2),
+    D,
+    N,
+    ("e_fFresnelBias", 0),
+    ("e_fFresnelPower", 0),
+    ("e_fReflectionAmount", 0),
+    ("e_fReflectionColor", 3),
+    ("e_fWaterColor1", 3),
+    ("e_fWaterColor2", 3),
+    ("e_fSlide1X", 0),
+    ("e_fSlide1Y", 0),
+    ("e_fSlide2X", 0),
+    ("e_fSlide2Y", 0),
+];
+
 fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str, u32)]> {
     Ok(match shader {
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
@@ -26,31 +45,11 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
         ],
         "Opaque_MaxCBSG1.fx" | "Opaque_MaxCBS1.fx" => &[D, N, S],
         CHROMA_MPL_BASIC_AT => &[D],
-        "Opaque_MaxWater.fx" if property_count == 9 => &[
-            D,
-            N,
-            ("e_TextureEnvironment0", 2),
-            ("e_fFresnelBias", 0),
-            ("e_fFresnelPower", 0),
-            ("e_fReflectionAmount", 0),
-            ("e_fReflectionColor", 3),
-            ("e_fWaterColor1", 3),
-            ("e_fWaterColor2", 3),
-        ],
-        "Opaque_MaxWater.fx" => &[
-            D,
-            N,
-            ("e_fFresnelBias", 0),
-            ("e_fFresnelPower", 0),
-            ("e_fReflectionAmount", 0),
-            ("e_fReflectionColor", 3),
-            ("e_fSlide1X", 0),
-            ("e_fSlide1Y", 0),
-            ("e_fSlide2X", 0),
-            ("e_fSlide2Y", 0),
-            ("e_fWaterColor1", 3),
-            ("e_fWaterColor2", 3),
-        ],
+        "Opaque_MaxWater.fx" => match property_count {
+            9 => &WATER_PROPERTIES[..9],
+            13 => &WATER_PROPERTIES,
+            _ => &WATER_PROPERTIES[1..],
+        },
         _ => bail!("unsupported required shader {shader:?}"),
     })
 }

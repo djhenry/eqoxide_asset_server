@@ -38,10 +38,11 @@ The exact supported shader names are `Opaque_MPLFull2UV.fx`, `Opaque_MPLBump.fx`
 `Opaque_MaxWater.fx`, `Opaque_OpaqueSModelCB1Max.fx`, and
 `Opaque_OpaqueSModelCBGG1Max.fx`.
 
-Water accepts two exact typed property sets. Both include diffuse, normal,
+Water accepts three exact typed property sets. All include diffuse, normal,
 Fresnel bias and power, reflection amount and color, and two water colors. The
-twelve-property set adds four slide scalars. The nine-property set adds the
-environment texture. Other families each have one exact typed set. Missing,
+nine-property set adds the environment texture, the twelve-property set adds
+four slide scalars, and the thirteen-property set includes both. Other families
+each have one exact typed set. Missing,
 extra, duplicate, wrong-kind, and unknown required shader/property semantics
 refuse. Unknown unused material semantics remain retained and uninterpreted.
 Structural source validity is required globally.
