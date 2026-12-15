@@ -1,4 +1,4 @@
-//! Integer topology for a fixed 32-by-32-quad terrain tile.
+//! Integer topology for 16-by-16 and 32-by-32-quad terrain tiles.
 //!
 //! This constructs ordered triangle corners only. It does not admit source
 //! dimensions, compute refinement or neighbor links, prepare heights, emit a
@@ -12,38 +12,51 @@ use std::collections::TryReserveError;
 /// output-basis conversion may change that winding.
 pub type GridTriangle = [[u16; 2]; 3];
 
-/// Two immutable binary triangle trees for `q = 32`.
+/// Ordered triangle trees for a 16-by-16-quad tile.
+pub type Q16Hierarchy = TerrainHierarchy<16>;
+
+/// Ordered triangle trees for a 32-by-32-quad tile.
+pub type Q32Hierarchy = TerrainHierarchy<32>;
+
+/// Two immutable binary triangle trees for a tile with `Q` quads per edge.
 ///
-/// Tree 0 is rooted at `(0,32), (32,0), (0,0)`; tree 1 at
-/// `(32,0), (0,32), (32,32)`. Node identifiers start at 1. For parent `k`,
-/// child `2*k` has corners `(Q,R,M)` and child `2*k+1` has `(R,P,M)`,
-/// where `M` is the exact integer midpoint of the parent's P/Q edge.
-/// Each tree stores 2047 nodes, including 1024 leaf triangles. Across both
-/// trees, 2048 leaf triangles partition 1024 source-grid quads; the 4094 stored
-/// triangle records include every refinement level, not one emitted surface.
+/// Tree 0 starts at `(0,Q), (Q,0), (0,0)` and tree 1 at
+/// `(Q,0), (0,Q), (Q,Q)`. Node identifiers start at 1. For parent `k`,
+/// child `2*k` has corners `(Q,R,M)` and child `2*k+1` has `(R,P,M)`
+/// in the parent triangle's corner labels, with `M` the exact midpoint of
+/// its P/Q edge. Each tree has `2*Q*Q - 1` records and `Q*Q` leaves.
+/// The two trees' leaves partition every quad, with two triangles per quad.
 ///
-/// This is a fixed-grid template, not a validator for an input tile's dimensions.
-/// Callers must admit source dimensions separately and can retain/share this
-/// immutable value rather than reconstructing it for every tile.
-pub struct Q32Hierarchy {
+/// Constructors exist for 16 and 32 quads per edge. The source reader
+/// chooses a template after validating the input dimension. A caller can
+/// share the immutable template across all tiles of the same dimension.
+pub struct TerrainHierarchy<const Q: u16> {
     trees: [Vec<GridTriangle>; 2],
 }
 
-impl Q32Hierarchy {
-    /// Source-grid quads along each edge of this fixed template. This is not a
-    /// configurable dimension; other source sizes require separate admission.
-    pub const QUADS_PER_EDGE: u16 = 32;
+impl TerrainHierarchy<16> {
+    /// Construct both trees with fallible allocation for 1022 node records.
+    pub fn try_new() -> Result<Self, TryReserveError> {
+        Self::build()
+    }
+}
+
+impl TerrainHierarchy<32> {
+    /// Construct both trees with fallible allocation for 4094 node records.
+    pub fn try_new() -> Result<Self, TryReserveError> {
+        Self::build()
+    }
+}
+
+impl<const Q: u16> TerrainHierarchy<Q> {
+    pub const QUADS_PER_EDGE: u16 = Q;
     /// First leaf identifier in either tree. Earlier valid identifiers are
     /// internal nodes and cannot be used for leaf-quad lookup.
-    pub const FIRST_LEAF: usize = Self::QUADS_PER_EDGE as usize * Self::QUADS_PER_EDGE as usize;
+    pub const FIRST_LEAF: usize = Q as usize * Q as usize;
     /// Exclusive upper bound of valid node identifiers in either tree.
     pub const NODE_END: usize = Self::FIRST_LEAF * 2;
 
-    /// Construct both trees, requesting capacity for 4094 triangle records.
-    /// The requested element payload is 49,128 bytes (4094 records of 12 bytes);
-    /// vector headers, allocator overhead and excess capacity are not included.
-    /// Allocation failure returns an error without exposing a partial hierarchy.
-    pub fn try_new() -> Result<Self, TryReserveError> {
+    fn build() -> Result<Self, TryReserveError> {
         let mut trees = [Vec::new(), Vec::new()];
         for tree in &mut trees {
             tree.try_reserve_exact(Self::NODE_END - 1)?;
@@ -54,8 +67,8 @@ impl Q32Hierarchy {
         for tree in &mut trees {
             for parent in 1..Self::FIRST_LEAF {
                 let [p, q, r] = tree[parent - 1];
-                // For every internal edge of this fixed grid, both sums are
-                // even and at most 64: halving is exact and cannot overflow u16.
+                // Both grids have even internal-edge sums up to 64.
+                // The midpoint is exact and the sum fits in u16.
                 debug_assert_eq!((p[0] + q[0]) % 2, 0);
                 debug_assert_eq!((p[1] + q[1]) % 2, 0);
                 let midpoint = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
@@ -66,8 +79,8 @@ impl Q32Hierarchy {
         Ok(Self { trees })
     }
 
-    /// Return ordered corners for tree 0 or 1 and node identifiers from 1
-    /// through 2047 (`NODE_END` is exclusive).
+    /// Return ordered corners for tree 0 or 1 and node identifiers in
+    /// `1..NODE_END`.
     /// Invalid tree/node identifiers return `None`, including zero.
     pub fn node(&self, tree: usize, node: usize) -> Option<GridTriangle> {
         self.trees.get(tree)?.get(node.checked_sub(1)?).copied()
