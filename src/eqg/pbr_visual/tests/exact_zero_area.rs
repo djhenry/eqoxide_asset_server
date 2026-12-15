@@ -212,10 +212,27 @@ fn a_material_only_on_omitted_faces_has_no_visual_binding_or_texture_lookup() {
 }
 
 #[test]
-fn nonaxis_collinearity_and_malformed_references_still_fail() {
+fn nonaxis_collinearity_is_omitted_and_malformed_references_still_fail() {
+    let collinear = fixture(2, &[TERRAIN_FACES[0], [0, 6, 7, 0, 0]], false);
+    let preview = collinear.load().unwrap();
+    assert_eq!(preview.report.geometry.meshes[0].output_indices, 3);
+    assert_eq!(
+        preview.report.geometry.meshes[0]
+            .repair
+            .as_ref()
+            .unwrap()
+            .zero_area_faces_omitted,
+        1
+    );
+    assert!(preview.report.geometry.meshes[0]
+        .excluded_exact_zero_area_faces
+        .is_none());
+
     for (invalid, reason) in [
-        ([0, 6, 7, 0, 0], "degenerate triangle"),
-        ([0, 3, 2, 2, 0], "invalid required material reference"),
+        (
+            [0, 3, 2, 2, 0],
+            "triangle material table ordinal out of range",
+        ),
         ([0, 3, 8, 0, 0], "outside vertex count"),
     ] {
         let f = fixture(2, &[TERRAIN_FACES[0], invalid], false);

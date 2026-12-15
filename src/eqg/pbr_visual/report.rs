@@ -139,7 +139,17 @@ pub struct MeshReport {
     pub output_mesh_index: Option<usize>,
     pub output_primitives: usize,
     pub output_indices: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<MeshRepairReport>,
 }
+
+#[derive(Debug, Serialize)]
+pub struct MeshRepairReport {
+    pub zero_area_faces_omitted: usize,
+    pub missing_source_normals: usize,
+    pub generated_normal_corners: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ExcludedPlacement {
     pub placement_index: usize,
@@ -336,7 +346,7 @@ pub(super) fn geometry(
     s: &BinaryZoneScene,
     b: &super::super::static_scene::BridgedStaticScene,
     used: usize,
-    preview: &static_scene::PreviewGeometry,
+    preview: &static_scene::PreviewGeometry<'_>,
 ) -> Result<GeometryReport> {
     let r = &b.report;
     let scene = &b.scene;
@@ -368,6 +378,14 @@ pub(super) fn geometry(
             .enumerate()
             .map(|(i, m)| {
                 let output = r.source_to_visual_mesh[i].map(|j| &scene.meshes[j]);
+                let counts = preview.repair_counts(i);
+                let repair = (counts.zero_area_faces_omitted != 0
+                    || counts.missing_source_normals != 0)
+                    .then_some(MeshRepairReport {
+                        zero_area_faces_omitted: counts.zero_area_faces_omitted,
+                        missing_source_normals: counts.missing_source_normals,
+                        generated_normal_corners: counts.generated_normal_corners,
+                    });
                 MeshReport {
                     source_mesh_index: i,
                     source_vertices: m.vertices.len(),
@@ -388,6 +406,7 @@ pub(super) fn geometry(
                     output_primitives: output.map_or(0, |m| m.primitives.len()),
                     output_indices: output
                         .map_or(0, |m| m.primitives.iter().map(|p| p.indices.len()).sum()),
+                    repair,
                 }
             })
             .collect(),
