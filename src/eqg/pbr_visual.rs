@@ -316,10 +316,15 @@ fn source_budget(s: &BinaryZoneScene, l: &EqgPbrLimits) -> Result<report::Budget
     }
     Ok(b)
 }
-// Inventory selects the same rows but does not evaluate cutout inputs.
+struct PreviewMaterialSelection<'a, 'source> {
+    limits: &'a EqgPbrLimits,
+    geometry: &'a static_scene::PreviewGeometry<'source>,
+}
+
+// Inventory applies the stored-coordinate exclusions and records required rows.
 fn used_materials(
     s: &BinaryZoneScene,
-    preview_limits: Option<&EqgPbrLimits>,
+    preview: Option<PreviewMaterialSelection<'_, '_>>,
 ) -> Result<BTreeSet<(usize, usize)>> {
     let mut terrains = s
         .meshes
@@ -343,18 +348,22 @@ fn used_materials(
     for mi in used {
         let m = &s.meshes[mi];
         let mut bump_scales = BTreeMap::new();
-        for t in &m.triangles {
+        for (triangle, t) in m.triangles.iter().enumerate() {
             match super::surface::assess(t.material_index, m.materials.len(), t.flags)
                 .render_reference
             {
                 super::surface::RenderReference::Material => {
                     let positions = static_scene::face_positions(m, t.vertex_indices)?;
-                    if static_scene::exact_zero_area_face(positions).is_some() {
+                    if static_scene::exact_zero_area_face(positions).is_some()
+                        || preview
+                            .as_ref()
+                            .is_some_and(|p| p.geometry.omits(mi, triangle))
+                    {
                         continue;
                     }
                     let ordinal = t.material_index as usize;
                     let first_use = keys.insert((mi, ordinal));
-                    if let Some(limits) = preview_limits {
+                    if let Some(PreviewMaterialSelection { limits, .. }) = &preview {
                         if first_use {
                             if let Some(scale) = selected_bump_scale(m, mi, ordinal, limits)? {
                                 bump_scales.insert(ordinal, scale);
@@ -564,7 +573,14 @@ pub fn load_eqg_pbr_preview(
     budget.archive_bytes = std::fs::metadata(path)?.len();
     budget.archive_advertised_bytes = archive.advertised_bytes;
     budget.descriptor_bytes = descriptor_bytes.len();
-    let used = used_materials(&source, Some(l))?;
+    let mut geometry_policy = static_scene::PreviewGeometry::prepare(&source, &l.bridge)?;
+    let used = used_materials(
+        &source,
+        Some(PreviewMaterialSelection {
+            limits: l,
+            geometry: &geometry_policy,
+        }),
+    )?;
     charge(
         &mut budget.report_records,
         used.len()
@@ -1078,7 +1094,6 @@ pub fn load_eqg_pbr_preview(
             },
         );
     }
-    let mut geometry_policy = static_scene::PreviewGeometry::default();
     let (bridged, lighting, lod_lighting) = match source.version {
         1 => (
             static_scene::build_static_scene_with_geometry_policy(
@@ -1174,6 +1189,7 @@ fn implementation_revision() -> String {
         include_bytes!("pbr_visual/report.rs"),
         include_bytes!("zon.rs"),
         include_bytes!("static_scene.rs"),
+        include_bytes!("static_scene/preview_repair.rs"),
         include_bytes!("lighting.rs"),
         include_bytes!("../convert/mod.rs"),
         include_bytes!("../compatibility.rs"),

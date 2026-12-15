@@ -13,6 +13,9 @@ use glam::{DVec3, Mat4, Vec3};
 use libeq_eqg::mesh::MeshKind;
 use std::collections::BTreeMap;
 
+mod preview_repair;
+use preview_repair::{FaceEdit, MeshVertices, PreviewRepair, RepairCounts};
+
 /// Deduplicated mesh index and source material TABLE ordinal, never its declared ID.
 pub type SourceMaterialKey = (usize, usize);
 #[derive(Debug)]
@@ -118,7 +121,7 @@ pub(super) fn build_static_scene_with_geometry_policy(
     source: &BinaryZoneScene,
     resolved: ResolvedZoneVisual,
     limits: &BridgeLimits,
-    policy: GeometryPolicy<'_>,
+    policy: GeometryPolicy<'_, '_>,
 ) -> Result<BridgedStaticScene> {
     let validated = validate_bridge(source, &resolved, limits, ExtensionPolicy::Strict, &policy)?;
     build_validated_geometry(source, resolved, validated, policy)
@@ -176,7 +179,7 @@ pub(super) fn build_static_scene_with_verified_v2_lighting<'a, R>(
     resolved: ResolvedZoneVisual,
     bridge_limits: &BridgeLimits,
     lighting_limits: &lighting::DiagnosticLimits,
-    policy: GeometryPolicy<'_>,
+    policy: GeometryPolicy<'_, '_>,
     verify: impl FnOnce(&lighting::LightingDiagnostics<'a>, lighting::DiagnosticUsage) -> Result<R>,
 ) -> Result<(BridgedUnappliedLightingScene<'a>, R)> {
     ensure!(
@@ -208,15 +211,42 @@ enum ExtensionPolicy {
     Strict,
     PreserveV2Unapplied,
 }
-pub(super) enum GeometryPolicy<'a> {
+pub(super) enum GeometryPolicy<'a, 'source> {
     Strict,
-    Preview(&'a mut PreviewGeometry),
+    Preview(&'a mut PreviewGeometry<'source>),
 }
 
-#[derive(Default)]
-pub(super) struct PreviewGeometry {
+impl<'source> GeometryPolicy<'_, 'source> {
+    fn repair(&self) -> Option<&PreviewRepair<'source>> {
+        match self {
+            Self::Strict => None,
+            Self::Preview(preview) => Some(&preview.repair),
+        }
+    }
+}
+
+pub(super) struct PreviewGeometry<'source> {
     pub normalized_normals: Vec<usize>,
     pub excluded_faces: Vec<ExactZeroAreaFaceCounts>,
+    repair: PreviewRepair<'source>,
+}
+
+impl<'source> PreviewGeometry<'source> {
+    pub fn prepare(source: &'source BinaryZoneScene, limits: &BridgeLimits) -> Result<Self> {
+        Ok(Self {
+            repair: PreviewRepair::prepare(source, limits)?,
+            normalized_normals: Vec::new(),
+            excluded_faces: Vec::new(),
+        })
+    }
+
+    pub fn omits(&self, mesh: usize, triangle: usize) -> bool {
+        self.repair.omits(mesh, triangle)
+    }
+
+    pub fn repair_counts(&self, mesh: usize) -> &RepairCounts {
+        self.repair.counts(mesh)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
@@ -283,9 +313,16 @@ fn validate_bridge(
     resolved: &ResolvedZoneVisual,
     limits: &BridgeLimits,
     extensions: ExtensionPolicy,
-    policy: &GeometryPolicy<'_>,
+    policy: &GeometryPolicy<'_, '_>,
 ) -> Result<ValidatedBridge> {
-    preflight(source, resolved, limits)?;
+    let repair = policy.repair();
+    if let Some(repair) = repair {
+        ensure!(
+            std::ptr::eq(source, repair.source),
+            "preview repair source mismatch"
+        );
+    }
+    preflight(source, resolved, limits, policy)?;
     if matches!(extensions, ExtensionPolicy::PreserveV2Unapplied) {
         ensure!(
             resolved
@@ -295,21 +332,23 @@ fn validate_bridge(
             "unapplied lighting does not accept resolved vertex colors"
         );
     }
-    validate_source(source, policy)?;
+    if repair.is_none() {
+        validate_source(source, false)?;
+    }
     validate_resources(source, resolved)?;
-    let mut terrain = source
-        .meshes
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.kind == MeshKind::Terrain);
-    let terrain_index = terrain.next().context("missing terrain mesh")?.0;
-    ensure!(terrain.next().is_none(), "multiple distinct terrain meshes");
-    let mut visits = source.meshes[terrain_index].vertices.len();
+    let terrain_index = terrain_index(source)?;
+    let vertex_visits = |i: usize| {
+        let mesh = &source.meshes[i];
+        repair.map_or(mesh.vertices.len(), |p| {
+            mesh.vertices.len().max(p.meshes[i].vertex_count(mesh))
+        })
+    };
+    let mut visits = vertex_visits(terrain_index);
     for (pi, p) in source.placements.iter().enumerate() {
         if placement_role(source, pi, terrain_index)?.is_none() {
             let mi = source.model_slots[p.model_index.unwrap() as usize].unwrap();
             visits = visits
-                .checked_add(source.meshes[mi].vertices.len())
+                .checked_add(vertex_visits(mi))
                 .context("transform visits overflow")?;
         }
     }
@@ -349,6 +388,17 @@ fn validate_bridge(
     })
 }
 
+fn terrain_index(source: &BinaryZoneScene) -> Result<usize> {
+    let mut terrain = source
+        .meshes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind == MeshKind::Terrain);
+    let index = terrain.next().context("missing terrain mesh")?.0;
+    ensure!(terrain.next().is_none(), "multiple distinct terrain meshes");
+    Ok(index)
+}
+
 fn build_validated_geometry(
     source: &BinaryZoneScene,
     mut resolved: ResolvedZoneVisual,
@@ -356,7 +406,7 @@ fn build_validated_geometry(
         terrain_index,
         visits,
     }: ValidatedBridge,
-    mut policy: GeometryPolicy<'_>,
+    mut policy: GeometryPolicy<'_, '_>,
 ) -> Result<BridgedStaticScene> {
     // No geometry or grouping arrays are allocated until aggregate input/output preflight passes.
     let mut used = vec![false; source.meshes.len()];
@@ -400,35 +450,52 @@ fn build_validated_geometry(
     };
     for (mi, m) in source.meshes.iter().enumerate() {
         let mut groups: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-        for t in &m.triangles {
+        let (repair, mut stats) = match &mut policy {
+            GeometryPolicy::Strict => (None, None),
+            GeometryPolicy::Preview(preview) => (
+                Some(&preview.repair.meshes[mi]),
+                Some((
+                    &mut preview.excluded_faces[mi],
+                    &mut preview.normalized_normals[mi],
+                )),
+            ),
+        };
+        let mut vertices = used[mi].then(|| MeshVertices::new(m, repair));
+        for (triangle, t) in m.triangles.iter().enumerate() {
             let reference =
                 surface::assess(t.material_index, m.materials.len(), t.flags).render_reference;
             let sentinel = reference == RenderReference::Sentinel;
             if sentinel {
                 report.sentinel_triangles[mi] += 1;
             }
-            if let GeometryPolicy::Preview(preview) = &mut policy {
+            if let Some((excluded, _)) = &mut stats {
                 if let Some(reason) = exact_zero_area_face(face_positions(m, t.vertex_indices)?) {
-                    preview.excluded_faces[mi].record(reason, sentinel);
+                    excluded.record(reason, sentinel);
                     continue;
                 }
             }
-            if reference == RenderReference::Material && used[mi] {
+            if reference == RenderReference::Material {
+                let Some(vertices) = &mut vertices else {
+                    continue;
+                };
+                let edit = repair.and_then(|plan| plan.face(triangle));
+                if matches!(edit, Some(FaceEdit::Omit)) {
+                    continue;
+                }
                 let ordinal = t.material_index as usize;
                 ensure!(
                     resolved.bindings.contains_key(&(mi, ordinal)),
                     "mesh {mi} material table ordinal {ordinal} lacks a binding"
                 );
-                groups.entry(ordinal).or_default().extend([
-                    t.vertex_indices[0],
-                    t.vertex_indices[2],
-                    t.vertex_indices[1],
-                ]);
+                let out = groups.entry(ordinal).or_default();
+                for corner in [0, 2, 1] {
+                    out.push(vertices.corner(m, t.vertex_indices[corner], edit)?);
+                }
             }
         }
-        if !used[mi] {
+        let Some(mut vertices) = vertices else {
             continue;
-        }
+        };
         ensure!(
             !groups.is_empty(),
             "used mesh {mi} has no visual primitives"
@@ -440,43 +507,26 @@ fn build_validated_geometry(
                 StaticPrimitive {
                     indices,
                     material_index: binding.material_index,
-                    colors: match binding.colors {
-                        ResolvedColors::Unused => None,
-                        ResolvedColors::Rgba(c) => Some(c),
-                        ResolvedColors::MeshVertexAlpha => Some(
-                            m.vertices
-                                .iter()
-                                .map(|v| [1., 1., 1., (v.color.unwrap() >> 24) as f32 / 255.])
-                                .collect(),
-                        ),
-                    },
+                    colors: vertices.colors(m, binding.colors),
                 }
             })
             .collect();
         report.source_to_visual_mesh[mi] = Some(scene.meshes.len());
-        let output_normals = m.vertices.iter().map(|vertex| swap(vertex.normal));
-        let output_normals = if let GeometryPolicy::Preview(preview) = &mut policy {
-            let count = &mut preview.normalized_normals[mi];
-            output_normals
-                .map(|normal| {
-                    let vector = Vec3::from_array(normal);
-                    let length_squared = vector.length_squared();
-                    if is_unit_length(length_squared) {
-                        normal
-                    } else {
-                        *count += 1;
-                        (vector / length_squared.sqrt()).to_array()
-                    }
-                })
-                .collect()
-        } else {
-            output_normals.collect()
-        };
+        if let Some((_, normalized)) = stats {
+            for normal in &mut vertices.normals {
+                let vector = Vec3::from_array(*normal);
+                let length_squared = vector.length_squared();
+                if !is_unit_length(length_squared) {
+                    *normalized += 1;
+                    *normal = (vector / length_squared.sqrt()).to_array();
+                }
+            }
+        }
         scene.meshes.push(StaticMesh {
             name: m.source_name.clone(),
-            positions: m.vertices.iter().map(|v| swap(v.position)).collect(),
-            normals: output_normals,
-            uvs: m.vertices.iter().map(|v| v.uv0).collect(),
+            positions: vertices.positions,
+            normals: vertices.normals,
+            uvs: vertices.uvs,
             primitives,
         });
     }
@@ -559,7 +609,19 @@ fn add(total: &mut usize, count: usize, stride: usize, limit: usize, label: &str
 // RGBA samples are charged separately. This does not count map/allocator overhead.
 const BINDING_INPUT_BYTES: usize = 32;
 
-fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> Result<()> {
+fn preflight(
+    s: &BinaryZoneScene,
+    r: &ResolvedZoneVisual,
+    l: &BridgeLimits,
+    policy: &GeometryPolicy<'_, '_>,
+) -> Result<()> {
+    let repair = policy.repair();
+    let output_vertex_count = |mi: usize, mesh: &ZoneMesh| {
+        repair.map_or(mesh.vertices.len(), |plan| {
+            plan.meshes[mi].vertex_count(mesh)
+        })
+    };
+    let mut projected_vertices = 0;
     let mut input = 0;
     let mut output = 0;
     let mut resources = 0;
@@ -634,7 +696,21 @@ fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> R
             "input payload",
         )?;
     }
-    for m in &s.meshes {
+    for (mi, m) in s.meshes.iter().enumerate() {
+        let output_vertices = output_vertex_count(mi, m);
+        if repair.is_some() {
+            ensure!(
+                output_vertices <= u32::MAX as usize,
+                "preview vertex index overflow"
+            );
+            add(
+                &mut projected_vertices,
+                output_vertices,
+                1,
+                l.max_vertices,
+                "projected vertex count",
+            )?;
+        }
         add(
             &mut vertices,
             m.vertices.len(),
@@ -686,7 +762,7 @@ fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> R
         )?;
         add(
             &mut output,
-            m.vertices.len(),
+            output_vertices,
             32,
             l.max_output_bytes,
             "output payload",
@@ -742,6 +818,12 @@ fn preflight(s: &BinaryZoneScene, r: &ResolvedZoneVisual, l: &BridgeLimits) -> R
                 .context("binding mesh out of range")?
                 .vertices
                 .len(),
+        };
+        let samples = if repair.is_some() {
+            let mesh = s.meshes.get(mi).context("binding mesh out of range")?;
+            output_vertex_count(mi, mesh)
+        } else {
+            samples
         };
         add(
             &mut output,
@@ -814,7 +896,7 @@ fn string_offset(last_nul: Option<usize>, offset: u32) -> Result<()> {
     );
     Ok(())
 }
-fn validate_source(s: &BinaryZoneScene, policy: &GeometryPolicy<'_>) -> Result<()> {
+fn validate_source(s: &BinaryZoneScene, preview: bool) -> Result<()> {
     ensure!(
         (1..=2).contains(&s.version),
         "unsupported descriptor version"
@@ -868,11 +950,11 @@ fn validate_source(s: &BinaryZoneScene, policy: &GeometryPolicy<'_>) -> Result<(
         string_offset(last, l.name_offset)?;
     }
     for (mi, m) in s.meshes.iter().enumerate() {
-        validate_mesh(m, policy).with_context(|| format!("mesh {mi}"))?;
+        validate_mesh(m, preview).with_context(|| format!("mesh {mi}"))?;
     }
     Ok(())
 }
-fn validate_mesh(m: &ZoneMesh, policy: &GeometryPolicy<'_>) -> Result<()> {
+fn validate_mesh(m: &ZoneMesh, preview: bool) -> Result<()> {
     ensure!((1..=3).contains(&m.version), "unsupported mesh version");
     ensure!(
         match m.kind {
@@ -916,17 +998,18 @@ fn validate_mesh(m: &ZoneMesh, policy: &GeometryPolicy<'_>) -> Result<()> {
                 .all(|f| f.is_finite()),
             "nonfinite source vertex attributes"
         );
-        match policy {
-            GeometryPolicy::Strict => ensure!(
+        match preview {
+            false => ensure!(
                 is_unit_length(Vec3::from_array(v.normal).length_squared()),
                 "source normals must be unit length"
             ),
-            GeometryPolicy::Preview(_) => {
+            true => {
                 // Use the visual writer's axis order for the same length test.
                 let length_squared = Vec3::from_array(swap(v.normal)).length_squared();
                 ensure!(
-                    ((0.99 * 0.99)..=(1.01 * 1.01)).contains(&length_squared),
-                    "preview source normal length must be between 0.99 and 1.01"
+                    v.normal == [0.; 3]
+                        || ((0.99 * 0.99)..=(1.01 * 1.01)).contains(&length_squared),
+                    "preview source normal must be zero or have length between 0.99 and 1.01"
                 );
             }
         }
@@ -938,8 +1021,7 @@ fn validate_mesh(m: &ZoneMesh, policy: &GeometryPolicy<'_>) -> Result<()> {
                 != RenderReference::OutOfRange,
             "triangle material table ordinal out of range"
         );
-        if matches!(policy, GeometryPolicy::Preview(_)) && exact_zero_area_face(positions).is_some()
-        {
+        if preview {
             continue;
         }
         let [a, b, c] = positions.map(|p| DVec3::from_array(p.map(f64::from)));
