@@ -1,6 +1,6 @@
 use super::coverage::{
     inspect_base_coverage, inspect_overlay_boundaries, validate_side, BaseTerrainCoverage,
-    OverlayBoundaryCoverage, SharedBoundaryCoverage,
+    DiffuseBoundaryCoverage, DiffuseProbe, OverlayBoundaryCoverage, SharedBoundaryCoverage,
 };
 use super::materials::{bind_materials, TerrainMaterialSources};
 use super::{
@@ -84,6 +84,14 @@ pub struct Q16TerrainOverlayBoundaryReport {
     pub overlay_boundary: OverlayBoundaryCoverage,
 }
 
+/// Ordered overlay coverage and diffuse color differences at shared surface samples.
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainDiffuseBoundaryReport {
+    pub schema: &'static str,
+    pub overlay: Q16TerrainOverlayBoundaryReport,
+    pub diffuse_boundary: DiffuseBoundaryCoverage,
+}
+
 /// Bind a supplied version 4 q16 descriptor to its exact NAME+.dat provider.
 /// Extents must be finite and ordered. With nonempty input, the declared
 /// horizontal extents must contain the prepared tile envelopes in the exact
@@ -156,25 +164,57 @@ pub fn inspect_q16_archive_overlay_boundary_coverage_53rz(
     descriptor_member: &str,
     side: u32,
 ) -> anyhow::Result<Q16TerrainOverlayBoundaryReport> {
+    inspect_q16_overlay_boundary(path, descriptor_member, side, false).map(|(report, _)| report)
+}
+
+/// Compare candidate opaque terrain base colors using resolved cover and detail images.
+pub fn inspect_q16_archive_diffuse_boundary_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
+    let (overlay, diffuse) = inspect_q16_overlay_boundary(path, descriptor_member, side, true)?;
+    Ok(Q16TerrainDiffuseBoundaryReport {
+        schema: "eqg-terrain-q16-v21-diffuse-boundary-v1",
+        overlay,
+        diffuse_boundary: diffuse.expect("enabled diffuse probe"),
+    })
+}
+
+fn inspect_q16_overlay_boundary(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+    diffuse: bool,
+) -> anyhow::Result<(
+    Q16TerrainOverlayBoundaryReport,
+    Option<DiffuseBoundaryCoverage>,
+)> {
     validate_side(side)?;
-    let (terrain, (materials, overlay_boundary)) =
+    let (terrain, (materials, overlay_boundary, diffuse)) =
         inspect_q16(path, descriptor_member, |source, archive, limits| {
             let materials = bind_materials(&source.dat, archive, limits)?;
+            let mut probe = diffuse
+                .then(|| DiffuseProbe::new(&materials, archive))
+                .transpose()?;
             let report = inspect_overlay_boundaries(
                 &source.prepared,
                 source.metadata.units.value,
                 &source.dat,
                 &materials,
                 side,
+                probe.as_mut(),
             )?;
-            Ok((materials, report))
+            let diffuse = probe.map(DiffuseProbe::finish);
+            Ok((materials, report, diffuse))
         })?;
-    Ok(Q16TerrainOverlayBoundaryReport {
+    let overlay = Q16TerrainOverlayBoundaryReport {
         schema: "eqg-terrain-q16-v21-overlay-boundary-coverage-v1",
         terrain,
         materials,
         overlay_boundary,
-    })
+    };
+    Ok((overlay, diffuse))
 }
 
 fn inspect_q16_archive_coverage(

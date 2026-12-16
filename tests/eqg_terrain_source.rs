@@ -878,6 +878,61 @@ fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
 }
 
 #[test]
+fn q16_diffuse_boundaries_distinguish_detail_when_cover_matches() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_diffuse_boundary_53rz;
+
+    let solid_bc1 = |color: u16| {
+        let mut bytes = [0; 136];
+        bytes[..4].copy_from_slice(b"DDS ");
+        for (offset, value) in [
+            (4, 124u32),
+            (8, 0x81007),
+            (12, 4),
+            (16, 4),
+            (20, 8),
+            (76, 32),
+            (80, 4),
+            (84, u32::from_le_bytes(*b"DXT1")),
+            (108, 0x1000),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[128..130].copy_from_slice(&color.to_le_bytes());
+        bytes
+    };
+    let bytes = dat_v21_with_layers(
+        &[([100_001, 100_000], None), ([100_000, 100_000], None)],
+        &["Ground", "Overlay"],
+    );
+    let base = ecosystem(&[("Ground", "cover.dds")]);
+    let overlay = ecosystem(&[("Overlay", "cover.dds")]).replace("dust.dds", "blue.dds");
+    let white = solid_bc1(0xffff);
+    let red = solid_bc1(0xf800);
+    let blue = solid_bc1(0x001f);
+    let (_tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &bytes),
+        ("Ground.eco", base.as_bytes()),
+        ("Overlay.eco", overlay.as_bytes()),
+        ("cover.dds", &white),
+        ("dust.dds", &red),
+        ("blue.dds", &blue),
+        ("wind.dds", b"this report does not decode normals"),
+    ]);
+    let report = inspect_q16_archive_diffuse_boundary_53rz(&path, "Project.zon", 3).unwrap();
+    assert_eq!(report.schema, "eqg-terrain-q16-v21-diffuse-boundary-v1");
+    assert_eq!(report.overlay.overlay_boundary.weight_steps, 3);
+    let stats = report.diffuse_boundary;
+    assert_eq!(stats.decoded_textures, 3);
+    assert_eq!(stats.decoded_rgba_bytes, 192);
+    assert_eq!(stats.different_cover_samples, 0);
+    assert_eq!(stats.different_diffuse_samples, 3);
+    assert_eq!(stats.same_layer_order_different_diffuse_samples, 3);
+    assert_eq!(stats.max_cover_channel_difference, 0);
+    assert_eq!(stats.max_diffuse_channel_difference, 187);
+}
+
+#[test]
 fn q16_overlay_boundaries_sample_opposite_edges_in_source_xy() {
     use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_overlay_boundary_coverage_53rz;
 

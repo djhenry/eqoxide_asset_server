@@ -20,20 +20,21 @@ mod coverage;
 mod materials;
 mod q16;
 pub use coverage::{
-    BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, OverlayBoundaryCoverage,
-    SharedBoundaryCoverage,
+    BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, DiffuseBoundaryCoverage,
+    OverlayBoundaryCoverage, SharedBoundaryCoverage,
 };
 pub use materials::{
     EcosystemSource, MaterialInterval, TerrainMaterialSources, TextureLayerSource, TileLayerSource,
     TileMaterialSources,
 };
 pub use q16::{
-    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_materials_53rz,
-    inspect_q16_archive_overlay_boundary_coverage_53rz,
+    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_diffuse_boundary_53rz,
+    inspect_q16_archive_materials_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_shared_boundary_coverage_53rz, inspect_q16_archive_terrain_53rz,
     prepare_explicit_q16_project_53rz, ProjectExtents, Q16SourceDiagnostic,
-    Q16TerrainArchiveReport, Q16TerrainCoverageReport, Q16TerrainMaterialReport,
-    Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport, SourceXyBounds,
+    Q16TerrainArchiveReport, Q16TerrainCoverageReport, Q16TerrainDiffuseBoundaryReport,
+    Q16TerrainMaterialReport, Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport,
+    SourceXyBounds,
 };
 
 /// One explicitly named borrowed byte resource; no IO or provider precedence.
