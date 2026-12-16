@@ -10,12 +10,15 @@ use std::collections::BTreeMap;
 mod boundary;
 mod diffuse;
 mod overlay;
+mod preview;
 use boundary::{append_sites, inspect_boundaries};
 pub use boundary::{BoundaryDifferences, BoundaryReconciliation, SharedBoundaryCoverage};
 pub use diffuse::{DiffuseBoundaryCoverage, FilteredDetailCoverage, SharedDiffuseCoverage};
 pub(super) use diffuse::{DiffuseProbe, DiffuseSampling};
 pub(super) use overlay::inspect_overlay_boundaries;
 pub use overlay::OverlayBoundaryCoverage;
+pub(super) use preview::build_preview_scene;
+pub use preview::{PreviewBakeStats, Q16PreviewRegion};
 
 const QUADS: usize = 16;
 const VERTICES: usize = QUADS + 1;
@@ -178,13 +181,11 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1.0e-10 * a.abs().max(b.abs()).max(1.0)
 }
 
-fn rasterize(
+fn prepared_geometry(
     heights: &[[f32; VERTICES]; VERTICES],
     triangles: &[[u16; 3]],
     units: f32,
-    side: u32,
-    remaining_visits: &mut usize,
-) -> Result<Vec<Option<Sample>>> {
+) -> Result<([DVec3; VERTICES * VERTICES], [DVec3; VERTICES * VERTICES])> {
     let points: [DVec3; VERTICES * VERTICES] = std::array::from_fn(|index| {
         let x = index % VERTICES;
         let y = index / VERTICES;
@@ -206,7 +207,17 @@ fn rasterize(
             normals[usize::from(id)] += upward;
         }
     }
-    let normals = normals.map(DVec3::normalize_or_zero);
+    Ok((points, normals.map(DVec3::normalize_or_zero)))
+}
+
+fn rasterize(
+    heights: &[[f32; VERTICES]; VERTICES],
+    triangles: &[[u16; 3]],
+    units: f32,
+    side: u32,
+    remaining_visits: &mut usize,
+) -> Result<Vec<Option<Sample>>> {
+    let (points, normals) = prepared_geometry(heights, triangles, units)?;
     let span = i64::from(side - 1);
     let mut samples: Vec<Option<Sample>> = vec![None; (side * side) as usize];
     for ids in triangles {

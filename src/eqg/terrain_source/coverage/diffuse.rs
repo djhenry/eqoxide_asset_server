@@ -172,6 +172,16 @@ impl<'a> DiffuseProbe<'a> {
         self.report
     }
 
+    pub(super) fn filtered_color(
+        &mut self,
+        tile: &TileMasks<'_>,
+        point: (u32, u32),
+        side: u32,
+        sample: Sample,
+    ) -> Result<[u8; 3]> {
+        Ok(self.composite((tile, point, sample.into()), side, false)?[2].map(srgb8))
+    }
+
     pub(super) fn reconcile(&mut self, group: &[Site]) -> Option<[Option<Sample>; 4]> {
         self.report
             .shared_surfaces

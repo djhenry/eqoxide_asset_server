@@ -1,16 +1,17 @@
 use super::coverage::{
-    inspect_base_coverage, inspect_overlay_boundaries, validate_side, BaseTerrainCoverage,
-    DiffuseBoundaryCoverage, DiffuseProbe, DiffuseSampling, OverlayBoundaryCoverage,
-    SharedBoundaryCoverage,
+    build_preview_scene, inspect_base_coverage, inspect_overlay_boundaries, validate_side,
+    BaseTerrainCoverage, DiffuseBoundaryCoverage, DiffuseProbe, DiffuseSampling,
+    OverlayBoundaryCoverage, PreviewBakeStats, Q16PreviewRegion, SharedBoundaryCoverage,
 };
 use super::materials::{bind_materials, TerrainMaterialSources};
 use super::{
     bind_explicit, dat_limits, decode_tiles, finish_source, inspect_archive, invalid, summarize,
     tile_bounds, validate_dat_end, BoundProject, NamedSource, Profile, SourceError, SourceLimits,
-    TerrainArchiveReport, TerrainSource,
+    TerrainArchiveReport, TerrainSource, TILE_COORDINATE_BIAS,
 };
 use crate::eqg::archive::{Archive, ArchiveLimits};
 use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16PreparedTile};
+use crate::static_scene::StaticScene;
 use libeq_eqg::{terrain_dat, terrain_project};
 use serde::Serialize;
 use std::path::Path;
@@ -91,6 +92,48 @@ pub struct Q16TerrainDiffuseBoundaryReport {
     pub schema: &'static str,
     pub overlay: Q16TerrainOverlayBoundaryReport,
     pub diffuse_boundary: DiffuseBoundaryCoverage,
+}
+
+/// Bounded source-independent preview scene and the revision for its GLB.
+#[derive(Debug)]
+pub struct Q16TerrainVisualPreview {
+    pub scene: StaticScene,
+    pub bake_revision: String,
+    pub stats: PreviewBakeStats,
+}
+
+/// Prepare a terrain-only opaque PBR preview of an explicitly selected q16 region.
+pub fn build_q16_archive_visual_preview_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    region: Q16PreviewRegion,
+    side: u32,
+) -> anyhow::Result<Q16TerrainVisualPreview> {
+    let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
+        let (scene, stats) = build_preview_scene(
+            &source.prepared,
+            source.metadata.units.value,
+            &source.dat,
+            limits,
+            region,
+            side,
+            archive,
+        )?;
+        let mut revision = blake3::Hasher::new();
+        revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v1\0");
+        revision.update(archive.snapshot.hash.as_bytes());
+        revision.update(&source.source_id);
+        revision.update(&side.to_le_bytes());
+        for coordinate in region.min.into_iter().chain(region.max) {
+            revision.update(&coordinate.to_le_bytes());
+        }
+        Ok(Q16TerrainVisualPreview {
+            scene,
+            bake_revision: revision.finalize().to_hex().to_string(),
+            stats,
+        })
+    })?;
+    Ok(preview)
 }
 
 /// Bind a supplied version 4 q16 descriptor to its exact NAME+.dat provider.
@@ -409,8 +452,12 @@ fn source_xy_bounds(
     // Project admission supplies positive integer units and q16.
     // The preparation pass restricts the coordinate inputs to +/-200000.
     let width = tile_width as i64;
-    let min = bounds.min.map(|raw| (i64::from(raw) - 100_000) * width);
-    let max = bounds.max.map(|raw| (i64::from(raw) - 99_999) * width);
+    let min = bounds
+        .min
+        .map(|raw| (i64::from(raw) - TILE_COORDINATE_BIAS) * width);
+    let max = bounds
+        .max
+        .map(|raw| (i64::from(raw) + 1 - TILE_COORDINATE_BIAS) * width);
     for axis in 0..2 {
         let low = min[axis];
         let high = max[axis];
