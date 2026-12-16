@@ -1,5 +1,6 @@
 use super::coverage::{
-    inspect_base_coverage, validate_side, BaseTerrainCoverage, SharedBoundaryCoverage,
+    inspect_base_coverage, inspect_overlay_boundaries, validate_side, BaseTerrainCoverage,
+    OverlayBoundaryCoverage, SharedBoundaryCoverage,
 };
 use super::materials::{bind_materials, TerrainMaterialSources};
 use super::{
@@ -74,6 +75,15 @@ pub struct Q16TerrainSharedBoundaryReport {
     pub shared_boundary: SharedBoundaryCoverage,
 }
 
+/// Source bindings and ordered DAT ecosystem weight differences at exposed tile edges.
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainOverlayBoundaryReport {
+    pub schema: &'static str,
+    pub terrain: Q16TerrainArchiveReport,
+    pub materials: TerrainMaterialSources,
+    pub overlay_boundary: OverlayBoundaryCoverage,
+}
+
 /// Bind a supplied version 4 q16 descriptor to its exact NAME+.dat provider.
 /// Extents must be finite and ordered. With nonempty input, the declared
 /// horizontal extents must contain the prepared tile envelopes in the exact
@@ -137,6 +147,33 @@ pub fn inspect_q16_archive_shared_boundary_coverage_53rz(
         schema: "eqg-terrain-q16-v21-shared-boundary-coverage-v1",
         baseline,
         shared_boundary,
+    })
+}
+
+/// Resample DAT masks and compare ordered ecosystem weights at paired surface samples.
+pub fn inspect_q16_archive_overlay_boundary_coverage_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+) -> anyhow::Result<Q16TerrainOverlayBoundaryReport> {
+    validate_side(side)?;
+    let (terrain, (materials, overlay_boundary)) =
+        inspect_q16(path, descriptor_member, |source, archive, limits| {
+            let materials = bind_materials(&source.dat, archive, limits)?;
+            let report = inspect_overlay_boundaries(
+                &source.prepared,
+                source.metadata.units.value,
+                &source.dat,
+                &materials,
+                side,
+            )?;
+            Ok((materials, report))
+        })?;
+    Ok(Q16TerrainOverlayBoundaryReport {
+        schema: "eqg-terrain-q16-v21-overlay-boundary-coverage-v1",
+        terrain,
+        materials,
+        overlay_boundary,
     })
 }
 

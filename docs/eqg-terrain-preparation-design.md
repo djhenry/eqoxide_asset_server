@@ -148,6 +148,28 @@ weight calculations at the outermost texel centers. Evaluating visual
 seams also requires checking the surrounding texels, DAT overlay masks,
 texture repeat phase and mip filtering in the PBR bake.
 
+### DAT overlay boundary inspection
+
+With the q16 materials invocation, use `--overlay-boundary-grid 64`
+to compare DAT overlay weights at 64 samples per adjacent tile edge.
+The first and last texel centers of each mask align to its tile edges.
+Source X advances through columns and source Y through rows. The same
+bilinear resampler used by the base-color compositor reads the masks
+in linear space. Masks may have different resolutions.
+
+At each sample the ordered overlays apply over the base ecosystem.
+An overlay contributes its sampled coverage times the uncovered share
+from later overlays. The base contributes the share left by all the
+overlays. The report compares these effective weights by ecosystem
+identity, including on tiles with different ordered layer lists.
+It counts differences of at least 1/255 and how many occur on tile
+pairs with identical layer lists. Samples absent or ambiguous on
+either tile are excluded from the weight comparison.
+
+The result measures coverage before texture sampling and before the
+internal height and slope weights of each ecosystem are applied.
+The bake still needs a color-edge policy for differing weights.
+
 ### Authored texture seam test
 
 The `terrain_texture_seams` integration test writes standard PBR GLBs

@@ -1,7 +1,8 @@
 //! Ordered linear-light coverage for an opaque glTF base-color texture.
 
 use anyhow::{ensure, Context, Result};
-use image::{DynamicImage, GrayImage, RgbImage};
+use image::{DynamicImage, GrayImage, ImageBuffer, Luma, RgbImage};
+use std::ops::Deref;
 
 use super::{linear_to_srgb, srgb_to_linear};
 use crate::{
@@ -124,11 +125,15 @@ fn bake(
     Ok(StaticTexture { name, png_bytes })
 }
 
-fn valid_dimensions((width, height): (u32, u32)) -> bool {
+pub(crate) fn valid_dimensions((width, height): (u32, u32)) -> bool {
     (1..=MAX_TEXTURE_DIMENSION).contains(&width) && (1..=MAX_TEXTURE_DIMENSION).contains(&height)
 }
 
-fn interpolated_coverage(mask: &GrayImage, (x, y): (u32, u32), (width, height): (u32, u32)) -> f64 {
+pub(crate) fn interpolated_coverage(
+    mask: &ImageBuffer<Luma<u8>, impl Deref<Target = [u8]>>,
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+) -> f64 {
     let (left, right, horizontal) = sample_axis(x, width, mask.width());
     let (top, bottom, vertical) = sample_axis(y, height, mask.height());
     let interpolate_row = |row| {

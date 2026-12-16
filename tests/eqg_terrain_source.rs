@@ -878,6 +878,63 @@ fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
 }
 
 #[test]
+fn q16_overlay_boundaries_sample_opposite_edges_in_source_xy() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_overlay_boundary_coverage_53rz;
+
+    let eco = ecosystem(&[("Layer", "cover.dds")]);
+    // Compare the far column or row of [0, 64, 128, 255] to the neighbor's
+    // near column or row. The east neighbor differs by one byte at one end.
+    for (neighbor, mask, steps) in [
+        ([100_001, 100_000], [64, 0, 254, 0], 1),
+        ([100_000, 100_001], [128, 255, 0, 0], 0),
+    ] {
+        let mut bytes = dat_v21_with_layers(
+            &[(neighbor, None), ([100_000, 100_000], None)],
+            &["Ground", "Overlay"],
+        );
+        let end = libeq_eqg::terrain_dat::parse_packed_v21(&bytes, 16)
+            .unwrap()
+            .tiles()[0]
+            .common
+            .layers[1]
+            .coverage
+            .as_ref()
+            .unwrap()
+            .source_range
+            .end;
+        bytes[end - mask.len()..end].copy_from_slice(&mask);
+        let (_tmp, path) = archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &bytes),
+            ("Ground.eco", eco.as_bytes()),
+            ("Overlay.eco", eco.as_bytes()),
+            ("cover.dds", b"cover"),
+            ("dust.dds", b"detail"),
+            ("wind.dds", b"normal"),
+        ]);
+        let report =
+            inspect_q16_archive_overlay_boundary_coverage_53rz(&path, "Project.zon", 3).unwrap();
+        assert_eq!(
+            report.schema,
+            "eqg-terrain-q16-v21-overlay-boundary-coverage-v1"
+        );
+        let stats = report.overlay_boundary;
+        assert_eq!(stats.sample_side, 3);
+        assert_eq!(stats.adjacent_tile_pairs, 1);
+        assert_eq!(stats.different_layer_order_pairs, 0);
+        assert_eq!(stats.paired_surface_samples, 3);
+        assert_eq!(stats.one_sided_surface_samples, 0);
+        assert_eq!(stats.ambiguous_surface_samples, 0);
+        assert_eq!(stats.weight_steps, steps);
+        assert_eq!(stats.same_layer_order_weight_steps, steps);
+        assert!((stats.max_weight_difference - steps as f64 / 255.).abs() < 1e-12);
+        let invalid = inspect_q16_archive_overlay_boundary_coverage_53rz(&path, "Project.zon", 1)
+            .unwrap_err();
+        assert!(invalid.to_string().contains("coverage grid side"));
+    }
+}
+
+#[test]
 fn q16_material_sources_refuse_unbound_or_unsupported_inputs() {
     use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
 

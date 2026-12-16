@@ -8,8 +8,11 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 mod boundary;
+mod overlay;
 use boundary::{append_sites, inspect_boundaries};
 pub use boundary::{BoundaryDifferences, SharedBoundaryCoverage};
+pub(super) use overlay::inspect_overlay_boundaries;
+pub use overlay::OverlayBoundaryCoverage;
 
 const QUADS: usize = 16;
 const VERTICES: usize = QUADS + 1;
@@ -67,6 +70,14 @@ pub(super) fn validate_side(side: u32) -> Result<()> {
     Ok(())
 }
 
+fn check_grid_budget(tile_count: usize, side: usize) -> Result<()> {
+    ensure!(
+        tile_count <= MAX_GRID_POINTS / (side * side),
+        "terrain coverage grid point budget exceeded"
+    );
+    Ok(())
+}
+
 pub(super) fn inspect_base_coverage(
     prepared: &[Q16PreparedTile],
     units: f32,
@@ -76,10 +87,7 @@ pub(super) fn inspect_base_coverage(
 ) -> Result<BaseTerrainCoverage> {
     let side_usize = side as usize;
     let grid_points = side_usize * side_usize;
-    ensure!(
-        prepared.len() <= MAX_GRID_POINTS / grid_points,
-        "terrain coverage grid point budget exceeded"
-    );
+    check_grid_budget(prepared.len(), side_usize)?;
     let bases: BTreeMap<_, _> = materials
         .tiles
         .iter()
