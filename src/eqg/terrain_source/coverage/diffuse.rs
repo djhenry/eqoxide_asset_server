@@ -11,10 +11,11 @@ use crate::{
     static_scene::MAX_TEXTURE_BYTES,
 };
 use anyhow::{ensure, Context, Result};
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, GrayImage, RgbaImage};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod blend_map;
 mod repeat_filter;
 use repeat_filter::RepeatFilter;
 
@@ -30,6 +31,8 @@ pub struct DiffuseBoundaryCoverage {
     pub max_diffuse_channel_difference: u8,
     pub decoded_textures: usize,
     pub decoded_rgba_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decoded_blend_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filtered_detail: Option<FilteredDetailCoverage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +87,7 @@ pub(in crate::eqg::terrain_source) enum DiffuseSampling {
 pub(in crate::eqg::terrain_source) struct DiffuseProbe<'a> {
     materials: &'a TerrainMaterialSources,
     images: BTreeMap<&'a str, RgbaImage>,
+    blend_maps: BTreeMap<&'a str, GrayImage>,
     detail_filters: BTreeMap<&'a str, RepeatFilter>,
     linear: [f64; 256],
     remaining_evaluations: usize,
@@ -131,6 +135,21 @@ impl<'a> DiffuseProbe<'a> {
                 images.insert(name, image);
             }
         }
+        let mut blend_maps = BTreeMap::new();
+        let blend_names: BTreeSet<_> = materials
+            .ecosystems
+            .iter()
+            .flat_map(|source| &source.texture_layers)
+            .filter_map(|layer| layer.blend_map.as_ref().map(|map| map.member.as_str()))
+            .collect();
+        let blend_budget = MAX_TEXTURE_BYTES - decoded_rgba_bytes;
+        let mut remaining_blend_bytes = blend_budget;
+        for name in blend_names {
+            let bytes = archive.read(name, MAX_TEXTURE_BYTES)?;
+            let image = blend_map::decode(name, &bytes, &mut remaining_blend_bytes)
+                .with_context(|| format!("decode terrain blend provider {name:?}"))?;
+            blend_maps.insert(name, image);
+        }
         let mut detail_filters = BTreeMap::new();
         let mut remaining_filter_bytes = MAX_TEXTURE_BYTES;
         if filter_detail {
@@ -147,8 +166,10 @@ impl<'a> DiffuseProbe<'a> {
             }
         }
         let report = DiffuseBoundaryCoverage {
-            decoded_textures: images.len(),
+            decoded_textures: images.len() + blend_maps.len(),
             decoded_rgba_bytes,
+            decoded_blend_bytes: (!blend_maps.is_empty())
+                .then_some(blend_budget - remaining_blend_bytes),
             filtered_detail: filter_detail.then_some(FilteredDetailCoverage {
                 filter_bytes: MAX_TEXTURE_BYTES - remaining_filter_bytes,
                 ..Default::default()
@@ -160,6 +181,7 @@ impl<'a> DiffuseProbe<'a> {
         Ok(Self {
             materials,
             images,
+            blend_maps,
             detail_filters,
             linear: std::array::from_fn(|byte| srgb_to_linear(byte as f64 / 255.)),
             remaining_evaluations: MAX_LAYER_EVALUATIONS,
@@ -284,7 +306,13 @@ impl<'a> DiffuseProbe<'a> {
         } else {
             9
         };
-        let cost = source.texture_layers.len() * per_layer;
+        let cost = source.texture_layers.len() * per_layer
+            + source
+                .texture_layers
+                .iter()
+                .filter(|layer| layer.blend_map.is_some())
+                .count()
+                * 4;
         let remaining = if shared {
             &mut self.remaining_shared_evaluations
         } else {
@@ -301,7 +329,19 @@ impl<'a> DiffuseProbe<'a> {
             .next()
             .context("missing base ecosystem texture layer")?;
         let eligibility = |layer: &super::super::TextureLayerSource| {
-            interval_weight(&layer.height, sample.height) * interval_weight(&layer.slope, degrees)
+            let weight = interval_weight(&layer.height, sample.height)
+                * interval_weight(&layer.slope, degrees);
+            if let Some(map) = &layer.blend_map {
+                let gray = crate::source_material::coverage::interpolated_coverage(
+                    &self.blend_maps[map.member.as_str()],
+                    point,
+                    (side, side),
+                )
+                .round() as u8;
+                blend_map::shape(weight, gray, map.softness)
+            } else {
+                weight
+            }
         };
         ensure!(
             eligibility(first) == 1.,

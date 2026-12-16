@@ -102,9 +102,10 @@ The supported material profile requires a single texture part per
 ecosystem. It records ordered top-level texture layers, explicit cover,
 detail and normal DDS members, separate detail and normal repeat counts
 and height and slope intervals with their tolerances. It recognizes the
-explicit default marker for blend and layering maps. Other map values,
-child texture layers and missing or duplicate required data cause
-refusal. The report validates references to DDS members. Texture decoding,
+explicit default marker for blend and layering maps. A named blend map
+binds a same-archive BMP and its authored softness from 0 to 100.
+Named layering maps, child texture layers and missing or duplicate
+required data cause refusal. The report validates provider references. Texture decoding,
 material weights, mesh UVs and preview rendering are later stages.
 
 ### Base ecosystem coverage inspection
@@ -187,6 +188,14 @@ sample. Later texture layers blend over it using their height and slope
 eligibility. DAT masks then apply the ordered ecosystem overlays.
 Blending is in linear light. The report counts differences between the
 final 8-bit sRGB samples and records the largest channel difference.
+
+Named blend maps shape the partial eligibility of an ECO layer before
+DAT overlays. The diffuse sampler accepts uncompressed 8-bit BMPs
+with an identity grayscale palette. It aligns the decoded rows and
+columns to the tile and samples them with the coverage resampler. It
+uses the authored softness and a threshold derived from the inverse
+eligibility. The base coverage diagnostic reports the raw height and
+slope eligibility before shaping.
 
 This is a diffuse preview policy for evaluating seams. It measures
 colors before normal maps, lighting, mip filtering, and any shared-edge
