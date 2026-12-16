@@ -898,6 +898,136 @@ fn solid_bc1(color: u16) -> [u8; 136] {
 }
 
 #[test]
+fn q16_terrain_preview_writes_editable_pbr_glb_with_holes_and_shared_colors() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{build_q16_archive_visual_preview_53rz, Q16PreviewRegion},
+        static_scene::{write_static_visual_with_material_policy, StaticMaterialPolicy},
+    };
+
+    let mut bytes = dat_v21_with_heights(
+        &[
+            ([99_999, 100_001], None),
+            ([100_001, 100_000], None),
+            ([100_000, 100_000], None),
+        ],
+        &["Ground"],
+        |[tile_x, _], x, _| if tile_x == 100_001 { 4. * x as f32 } else { 0. },
+    );
+    // This neighboring tile contributes a surface at the corner and has no material provider.
+    let offset = libeq_eqg::terrain_dat::parse_packed_v21(&bytes, 16)
+        .unwrap()
+        .tiles()[0]
+        .common
+        .layers[0]
+        .name
+        .byte_offset;
+    bytes[offset..offset + 6].copy_from_slice(b"Unused");
+    let eco = ecosystem(&[("Ground", "cover.dds"), ("Slope", "slope.dds")]).replace(
+        "*LAYER Slope\n*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10\n*MINSLOPE 0 *MAXSLOPE 120 *SLOPETOL 8",
+        "*LAYER Slope\n*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10\n*MINSLOPE 30 *MAXSLOPE 60 *SLOPETOL 0",
+    );
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &bytes),
+        ("Ground.eco", eco.as_bytes()),
+        ("cover.dds", &solid_bc1(0xffff)),
+        ("slope.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", b"bound normal"),
+    ]);
+    let before = std::fs::read(&path).unwrap();
+    let region = Q16PreviewRegion {
+        min: [100_000, 100_000],
+        max: [100_001, 100_000],
+    };
+    let build =
+        |region, side| build_q16_archive_visual_preview_53rz(&path, "Project.zon", region, side);
+    let baked = build(region, 33).unwrap();
+    assert_eq!(baked.stats.emitted_tiles, 2);
+    assert_eq!(baked.stats.shared_surfaces.reconciled_groups, 33);
+    assert!(baked.stats.padded_texels > 0);
+    assert!(build(region, 16)
+        .unwrap_err()
+        .to_string()
+        .contains("grid side"));
+
+    let single = build(
+        Q16PreviewRegion {
+            min: region.max,
+            max: region.max,
+        },
+        33,
+    )
+    .unwrap();
+    assert_eq!(single.stats.emitted_tiles, 1);
+    assert_eq!(single.stats.shared_surfaces.reconciled_groups, 33);
+    assert_eq!(
+        single.scene.textures[0].png_bytes,
+        baked.scene.textures[1].png_bytes
+    );
+    assert_ne!(single.bake_revision, baked.bake_revision);
+
+    let output = tmp.path().join("preview.glb");
+    write_static_visual_with_material_policy(
+        &baked.scene,
+        &StaticMaterialPolicy::default(),
+        &baked.bake_revision,
+        &output,
+    )
+    .unwrap();
+    let (doc, buffers, images) = gltf::import(&output).unwrap();
+    assert_eq!(images.len(), 2);
+    let mut triangles = 0;
+    for (tile, mesh) in doc.meshes().enumerate() {
+        let primitive = mesh.primitives().next().unwrap();
+        let material = primitive.material();
+        let pbr = material.pbr_metallic_roughness();
+        assert_eq!(pbr.metallic_factor(), 0.);
+        assert_eq!(pbr.roughness_factor(), 1.);
+        assert_eq!(
+            pbr.base_color_texture().unwrap().texture().source().index(),
+            tile
+        );
+        assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Opaque);
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+        let points: Vec<_> = reader
+            .read_positions()
+            .unwrap()
+            .map(glam::Vec3::from)
+            .collect();
+        let uv: Vec<_> = reader.read_tex_coords(0).unwrap().into_f32().collect();
+        assert_eq!(uv[0], [0.5 / 33.; 2]);
+        assert_eq!(uv[288], [32.5 / 33.; 2]);
+        assert_eq!(points[0], glam::Vec3::new(tile as f32 * 64., 0., 0.));
+        let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+        for t in indices.chunks_exact(3) {
+            let (a, b, c) = (
+                points[t[0] as usize],
+                points[t[1] as usize],
+                points[t[2] as usize],
+            );
+            assert!((b - a).cross(c - a).y > 0.);
+            let center = (a + b + c) / 3.;
+            let x = center.x - tile as f32 * 64.;
+            assert!(!((44. ..48.).contains(&x) && (28. ..32.).contains(&-center.z)));
+            triangles += 1;
+        }
+    }
+    assert_eq!(triangles, baked.stats.emitted_triangles);
+    let left = image::load_from_memory(&baked.scene.textures[0].png_bytes)
+        .unwrap()
+        .into_rgb8();
+    let right = image::load_from_memory(&baked.scene.textures[1].png_bytes)
+        .unwrap()
+        .into_rgb8();
+    for y in 0..33 {
+        assert_eq!(left.get_pixel(32, y), right.get_pixel(0, y));
+    }
+    assert_eq!(right.get_pixel(20, 16).0, [255, 0, 0]);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn q16_diffuse_boundaries_distinguish_detail_when_cover_matches() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_diffuse_boundary_53rz,

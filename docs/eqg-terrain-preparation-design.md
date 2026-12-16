@@ -240,3 +240,28 @@ bake still needs to account for chunk boundaries, texture size limits,
 and mask or ecosystem changes on adjacent tiles. Renderer validation
 needs to cover the mip chain and the effects of minification over those
 boundaries.
+
+### Bounded terrain GLB preview
+
+```sh
+cargo run --locked --example eqg_terrain_preview -- \
+  --descriptor-member MEMBER.zon --min-tile X,Y --max-tile X,Y \
+  ARCHIVE.eqg TERRAIN.glb
+```
+
+Choose the inclusive region in the raw tile coordinates from the
+q16-v21 archive report. The preview uses prepared terrain triangles
+and keeps their holes open. A one-tile halo supplies neighboring height
+and normal samples for the texture bake. Material resolution covers
+the selected visible tiles. Each visible tile gets an
+opaque base-color texture with filtered detail, ordered coverage and
+UVs inset to the texel centers. Texture samples under holes use nearby
+covered colors to support filtering along hole edges.
+
+The command exports standard glTF metallic-roughness materials. It
+defaults to 64 texels per side and accepts sides from 17 to 128, up to
+64 visible tiles and 524,288 texels across the selected region. The
+report records the bake revision, emitted geometry, padding and shared
+surface counts. This preview covers terrain geometry and base color.
+Live acceptance still includes shading across tile borders, terrain
+normal maps, zone objects, collision and water.

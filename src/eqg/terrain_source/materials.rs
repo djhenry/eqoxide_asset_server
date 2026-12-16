@@ -70,11 +70,23 @@ pub(super) fn bind_materials(
     archive: &mut Archive,
     limits: &ArchiveLimits,
 ) -> Result<TerrainMaterialSources> {
+    bind_materials_for(dat, archive, limits, |_| true)
+}
+
+pub(super) fn bind_materials_for(
+    dat: &PackedV21<'_>,
+    archive: &mut Archive,
+    limits: &ArchiveLimits,
+    includes: impl Fn([i32; 2]) -> bool,
+) -> Result<TerrainMaterialSources> {
     let mut ecosystems = Vec::new();
     let mut by_name = BTreeMap::new();
     let mut tiles = Vec::with_capacity(dat.tiles().len());
     for tile in dat.tiles() {
         let coordinate = tile.common.coordinates.map(|word| word as i32);
+        if !includes(coordinate) {
+            continue;
+        }
         ensure!(
             !tile.common.layers.is_empty(),
             "tile {coordinate:?} has no base ecosystem"

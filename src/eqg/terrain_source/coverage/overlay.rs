@@ -38,19 +38,24 @@ pub(super) struct TileMasks<'a> {
     pub overlays: Vec<(usize, Mask<'a>)>,
 }
 
-pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
-    prepared: &[Q16PreparedTile],
-    units: f32,
-    dat: &PackedV21<'_>,
+pub(super) fn bind_masks<'a>(
+    dat: &PackedV21<'a>,
     materials: &TerrainMaterialSources,
-    side: u32,
-    mut diffuse: Option<&mut DiffuseProbe<'_>>,
-) -> Result<OverlayBoundaryCoverage> {
-    let size = side as usize;
-    check_grid_budget(prepared.len(), size)?;
+) -> Result<BTreeMap<[i32; 2], TileMasks<'a>>> {
+    let raw_by_coordinate: BTreeMap<_, _> = dat
+        .tiles()
+        .iter()
+        .map(|tile| {
+            (
+                tile.common.coordinates.map(|word| word as i32),
+                &tile.common.layers,
+            )
+        })
+        .collect();
     let mut masks = BTreeMap::new();
-    for (raw, bound) in dat.tiles().iter().zip(&materials.tiles) {
-        let overlays = raw.common.layers[1..]
+    for bound in &materials.tiles {
+        let raw = raw_by_coordinate[&bound.coordinate];
+        let overlays = raw[1..]
             .iter()
             .zip(&bound.layers[1..])
             .map(|(raw, bound)| {
@@ -73,6 +78,20 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
             },
         );
     }
+    Ok(masks)
+}
+
+pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
+    prepared: &[Q16PreparedTile],
+    units: f32,
+    dat: &PackedV21<'_>,
+    materials: &TerrainMaterialSources,
+    side: u32,
+    mut diffuse: Option<&mut DiffuseProbe<'_>>,
+) -> Result<OverlayBoundaryCoverage> {
+    let size = side as usize;
+    check_grid_budget(prepared.len(), size)?;
+    let masks = bind_masks(dat, materials)?;
 
     let mut remaining_visits = MAX_TRIANGLE_VISITS;
     let mut sites = Vec::new();
