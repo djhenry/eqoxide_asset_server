@@ -1,4 +1,9 @@
-use super::{interval_weight, overlay::TileMasks, TerrainMaterialSources, MAX_LAYER_EVALUATIONS};
+use super::{
+    boundary::{reconcile, BoundaryReconciliation, Site},
+    interval_weight,
+    overlay::TileMasks,
+    Sample, TerrainMaterialSources, MAX_LAYER_EVALUATIONS,
+};
 use crate::{
     convert::{decode_texture_rgba, TextureDecodePolicy, TextureDecodeProfile},
     eqg::archive::Archive,
@@ -27,6 +32,8 @@ pub struct DiffuseBoundaryCoverage {
     pub decoded_rgba_bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filtered_detail: Option<FilteredDetailCoverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_surfaces: Option<SharedDiffuseCoverage>,
 }
 
 /// Effect of filtering the detail image over the bake texel footprint.
@@ -40,11 +47,38 @@ pub struct FilteredDetailCoverage {
     pub filter_bytes: usize,
 }
 
-#[derive(Clone, Copy)]
+/// Filtered color differences after sharing compatible height and slope inputs.
+#[derive(Debug, Default, Serialize)]
+pub struct SharedDiffuseCoverage {
+    #[serde(flatten)]
+    pub reconciliation: BoundaryReconciliation,
+    pub different_samples: u64,
+    pub same_layer_order_different_samples: u64,
+    pub max_channel_difference: u8,
+    pub smaller_difference_samples: u64,
+    pub larger_difference_samples: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct SurfaceSample {
-    pub height: f64,
-    pub cosine: f64,
-    pub ambiguous: bool,
+    height: f64,
+    cosine: f64,
+}
+
+impl From<Sample> for SurfaceSample {
+    fn from(sample: Sample) -> Self {
+        Self {
+            height: sample.height,
+            cosine: sample.cosine(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::eqg::terrain_source) enum DiffuseSampling {
+    Point,
+    Filtered,
+    SharedSurfaces,
 }
 
 pub(in crate::eqg::terrain_source) struct DiffuseProbe<'a> {
@@ -53,6 +87,7 @@ pub(in crate::eqg::terrain_source) struct DiffuseProbe<'a> {
     detail_filters: BTreeMap<&'a str, RepeatFilter>,
     linear: [f64; 256],
     remaining_evaluations: usize,
+    remaining_shared_evaluations: usize,
     report: DiffuseBoundaryCoverage,
 }
 
@@ -60,8 +95,9 @@ impl<'a> DiffuseProbe<'a> {
     pub(in crate::eqg::terrain_source) fn new(
         materials: &'a TerrainMaterialSources,
         archive: &mut Archive,
-        filter_detail: bool,
+        sampling: DiffuseSampling,
     ) -> Result<Self> {
+        let filter_detail = sampling != DiffuseSampling::Point;
         let mut images = BTreeMap::new();
         let mut decoded_rgba_bytes = 0;
         for layer in materials
@@ -117,6 +153,8 @@ impl<'a> DiffuseProbe<'a> {
                 filter_bytes: MAX_TEXTURE_BYTES - remaining_filter_bytes,
                 ..Default::default()
             }),
+            shared_surfaces: (sampling == DiffuseSampling::SharedSurfaces)
+                .then(SharedDiffuseCoverage::default),
             ..Default::default()
         };
         Ok(Self {
@@ -125,6 +163,7 @@ impl<'a> DiffuseProbe<'a> {
             detail_filters,
             linear: std::array::from_fn(|byte| srgb_to_linear(byte as f64 / 255.)),
             remaining_evaluations: MAX_LAYER_EVALUATIONS,
+            remaining_shared_evaluations: MAX_LAYER_EVALUATIONS,
             report,
         })
     }
@@ -133,14 +172,22 @@ impl<'a> DiffuseProbe<'a> {
         self.report
     }
 
+    pub(super) fn reconcile(&mut self, group: &[Site]) -> Option<[Option<Sample>; 4]> {
+        self.report
+            .shared_surfaces
+            .as_mut()
+            .map(|report| reconcile(group, &mut report.reconciliation))
+    }
+
     pub(super) fn compare(
         &mut self,
         pair: [(&TileMasks<'_>, (u32, u32), SurfaceSample); 2],
         side: u32,
         same_order: bool,
+        shared: Option<[SurfaceSample; 2]>,
     ) -> Result<()> {
-        let a = self.composite(pair[0], side)?;
-        let b = self.composite(pair[1], side)?;
+        let a = self.composite(pair[0], side, false)?;
+        let b = self.composite(pair[1], side, false)?;
         let cover = channel_difference(a[0], b[0]);
         let diffuse = channel_difference(a[1], b[1]);
         self.report.different_cover_samples += u64::from(cover > 0);
@@ -159,21 +206,51 @@ impl<'a> DiffuseProbe<'a> {
             report.smaller_difference_samples += u64::from(difference < diffuse);
             report.larger_difference_samples += u64::from(difference > diffuse);
         }
+        if let Some([shared_a, shared_b]) = shared {
+            let corrected_a = self.with_shared_surface(pair[0], side, shared_a, a[2])?;
+            let corrected_b = self.with_shared_surface(pair[1], side, shared_b, b[2])?;
+            let baseline = channel_difference(a[2], b[2]);
+            let difference = channel_difference(corrected_a, corrected_b);
+            let report = self
+                .report
+                .shared_surfaces
+                .as_mut()
+                .expect("shared diffuse report");
+            report.different_samples += u64::from(difference > 0);
+            report.same_layer_order_different_samples += u64::from(difference > 0 && same_order);
+            report.max_channel_difference = report.max_channel_difference.max(difference);
+            report.smaller_difference_samples += u64::from(difference < baseline);
+            report.larger_difference_samples += u64::from(difference > baseline);
+        }
         Ok(())
+    }
+
+    fn with_shared_surface(
+        &mut self,
+        (tile, point, original): (&TileMasks<'_>, (u32, u32), SurfaceSample),
+        side: u32,
+        shared: SurfaceSample,
+        baseline: [f64; 3],
+    ) -> Result<[f64; 3]> {
+        if shared == original {
+            return Ok(baseline);
+        }
+        Ok(self.composite((tile, point, shared), side, true)?[2])
     }
 
     fn composite(
         &mut self,
         (tile, point, sample): (&TileMasks<'_>, (u32, u32), SurfaceSample),
         side: u32,
+        shared: bool,
     ) -> Result<SampleColors> {
-        let mut rgb = self.ecosystem(tile.base, point, side, sample)?;
+        let mut rgb = self.ecosystem(tile.base, point, side, sample, shared)?;
         for (ecosystem, mask) in &tile.overlays {
             let alpha = super::overlay::mask_alpha(mask, point, side);
             if alpha > 0. {
                 blend(
                     &mut rgb,
-                    self.ecosystem(*ecosystem, point, side, sample)?,
+                    self.ecosystem(*ecosystem, point, side, sample, shared)?,
                     alpha,
                 );
             }
@@ -187,6 +264,7 @@ impl<'a> DiffuseProbe<'a> {
         point: (u32, u32),
         side: u32,
         sample: SurfaceSample,
+        shared: bool,
     ) -> Result<SampleColors> {
         let source = &self.materials.ecosystems[ecosystem];
         // Each box-filtered sample can integrate up to nine rectangles, each
@@ -197,11 +275,16 @@ impl<'a> DiffuseProbe<'a> {
             9
         };
         let cost = source.texture_layers.len() * per_layer;
+        let remaining = if shared {
+            &mut self.remaining_shared_evaluations
+        } else {
+            &mut self.remaining_evaluations
+        };
         ensure!(
-            cost <= self.remaining_evaluations,
+            cost <= *remaining,
             "terrain diffuse boundary sample budget exceeded"
         );
-        self.remaining_evaluations -= cost;
+        *remaining -= cost;
         let degrees = sample.cosine.acos().to_degrees();
         let mut layers = source.texture_layers.iter();
         let first = layers

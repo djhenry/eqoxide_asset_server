@@ -11,9 +11,9 @@ mod boundary;
 mod diffuse;
 mod overlay;
 use boundary::{append_sites, inspect_boundaries};
-pub use boundary::{BoundaryDifferences, SharedBoundaryCoverage};
-pub(super) use diffuse::DiffuseProbe;
-pub use diffuse::{DiffuseBoundaryCoverage, FilteredDetailCoverage};
+pub use boundary::{BoundaryDifferences, BoundaryReconciliation, SharedBoundaryCoverage};
+pub use diffuse::{DiffuseBoundaryCoverage, FilteredDetailCoverage, SharedDiffuseCoverage};
+pub(super) use diffuse::{DiffuseProbe, DiffuseSampling};
 pub(super) use overlay::inspect_overlay_boundaries;
 pub use overlay::OverlayBoundaryCoverage;
 

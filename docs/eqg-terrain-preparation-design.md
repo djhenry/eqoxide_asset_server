@@ -203,6 +203,19 @@ samples where filtering raised or lowered the largest channel
 difference. The filter has a separate checked memory budget and
 charges its sampling work to the diffuse coverage budget.
 
+Add `--shared-diffuse-boundaries` to compare those filtered colors
+with the same shared surface inputs used by the base coverage report.
+At each compatible edge or corner group the material sampler uses
+one height and the normalized sum of the contributing normals.
+Missing sites stay absent, and groups with ambiguous surfaces or
+incompatible heights retain their independent inputs.
+
+Each tile still uses its own ordered ecosystems, overlay mask samples,
+and texture repeats. The report counts the color changes remaining
+after sharing and compares them with the independently sampled colors
+using the same filter. This isolates terrain eligibility from the
+remaining differences in the composed materials.
+
 ### Authored texture seam test
 
 The `terrain_texture_seams` integration test writes standard PBR GLBs

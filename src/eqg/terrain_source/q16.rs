@@ -1,6 +1,7 @@
 use super::coverage::{
     inspect_base_coverage, inspect_overlay_boundaries, validate_side, BaseTerrainCoverage,
-    DiffuseBoundaryCoverage, DiffuseProbe, OverlayBoundaryCoverage, SharedBoundaryCoverage,
+    DiffuseBoundaryCoverage, DiffuseProbe, DiffuseSampling, OverlayBoundaryCoverage,
+    SharedBoundaryCoverage,
 };
 use super::materials::{bind_materials, TerrainMaterialSources};
 use super::{
@@ -173,7 +174,7 @@ pub fn inspect_q16_archive_diffuse_boundary_53rz(
     descriptor_member: &str,
     side: u32,
 ) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
-    inspect_q16_diffuse_boundary(path, descriptor_member, side, false)
+    inspect_q16_diffuse_boundary(path, descriptor_member, side, DiffuseSampling::Point)
 }
 
 /// Compare point-sampled and footprint-filtered detail in the same diffuse report.
@@ -182,17 +183,31 @@ pub fn inspect_q16_archive_filtered_diffuse_boundary_53rz(
     descriptor_member: &str,
     side: u32,
 ) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
-    inspect_q16_diffuse_boundary(path, descriptor_member, side, true)
+    inspect_q16_diffuse_boundary(path, descriptor_member, side, DiffuseSampling::Filtered)
+}
+
+/// Compare independently sampled and shared-surface filtered diffuse colors.
+pub fn inspect_q16_archive_shared_diffuse_boundary_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
+    inspect_q16_diffuse_boundary(
+        path,
+        descriptor_member,
+        side,
+        DiffuseSampling::SharedSurfaces,
+    )
 }
 
 fn inspect_q16_diffuse_boundary(
     path: &Path,
     descriptor_member: &str,
     side: u32,
-    filter_detail: bool,
+    sampling: DiffuseSampling,
 ) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
     let (overlay, diffuse) =
-        inspect_q16_overlay_boundary(path, descriptor_member, side, Some(filter_detail))?;
+        inspect_q16_overlay_boundary(path, descriptor_member, side, Some(sampling))?;
     Ok(Q16TerrainDiffuseBoundaryReport {
         schema: "eqg-terrain-q16-v21-diffuse-boundary-v1",
         overlay,
@@ -204,7 +219,7 @@ fn inspect_q16_overlay_boundary(
     path: &Path,
     descriptor_member: &str,
     side: u32,
-    filter_detail: Option<bool>,
+    sampling: Option<DiffuseSampling>,
 ) -> anyhow::Result<(
     Q16TerrainOverlayBoundaryReport,
     Option<DiffuseBoundaryCoverage>,
@@ -213,8 +228,8 @@ fn inspect_q16_overlay_boundary(
     let (terrain, (materials, overlay_boundary, diffuse)) =
         inspect_q16(path, descriptor_member, |source, archive, limits| {
             let materials = bind_materials(&source.dat, archive, limits)?;
-            let mut probe = filter_detail
-                .map(|filter| DiffuseProbe::new(&materials, archive, filter))
+            let mut probe = sampling
+                .map(|sampling| DiffuseProbe::new(&materials, archive, sampling))
                 .transpose()?;
             let report = inspect_overlay_boundaries(
                 &source.prepared,
