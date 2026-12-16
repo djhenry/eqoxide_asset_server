@@ -147,3 +147,28 @@ The comparison applies the common height and slope only to material
 weight calculations at the outermost texel centers. Evaluating visual
 seams also requires checking the surrounding texels, DAT overlay masks,
 texture repeat phase and mip filtering in the PBR bake.
+
+### Authored texture seam test
+
+The `terrain_texture_seams` integration test writes standard PBR GLBs
+for two adjacent tiles. It uses a world-aligned repeating base color,
+resamples a lower-resolution overlay mask, and preserves a hole where
+the left tile meets the right. One GLB uses a texture per tile. The
+other shares a texture across both tiles, with a single texel column
+at their common edge. Both use UVs that map the authored sample grid
+to texel centers.
+
+With matching overlay samples, both GLBs agree at the edge and on the
+adjoining base-level samples. After one CPU downsampling step, the
+independent textures disagree at the edge. The shared texture agrees
+across the edge and interpolates between the neighboring samples. A
+second fixture shows that differing overlay masks can cause an edge
+discontinuity even at full resolution. Sharing an edge column requires
+a policy for these conflicting samples.
+
+The test decodes the GLB and samples in linear light with bilinear
+filtering. It models one mip level using a triangle filter. A terrain
+bake still needs to account for chunk boundaries, texture size limits,
+and mask or ecosystem changes on adjacent tiles. Renderer validation
+needs to cover the mip chain and the effects of minification over those
+boundaries.
