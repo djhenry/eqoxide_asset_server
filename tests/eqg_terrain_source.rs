@@ -879,7 +879,10 @@ fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
 
 #[test]
 fn q16_diffuse_boundaries_distinguish_detail_when_cover_matches() {
-    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_diffuse_boundary_53rz;
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_diffuse_boundary_53rz,
+        inspect_q16_archive_filtered_diffuse_boundary_53rz,
+    };
 
     let solid_bc1 = |color: u16| {
         let mut bytes = [0; 136];
@@ -930,6 +933,16 @@ fn q16_diffuse_boundaries_distinguish_detail_when_cover_matches() {
     assert_eq!(stats.same_layer_order_different_diffuse_samples, 3);
     assert_eq!(stats.max_cover_channel_difference, 0);
     assert_eq!(stats.max_diffuse_channel_difference, 187);
+    assert!(stats.filtered_detail.is_none());
+
+    let filtered =
+        inspect_q16_archive_filtered_diffuse_boundary_53rz(&path, "Project.zon", 3).unwrap();
+    let stats = filtered.diffuse_boundary.filtered_detail.unwrap();
+    assert_eq!(stats.different_samples, 3);
+    assert_eq!(stats.max_channel_difference, 187);
+    assert_eq!(stats.filter_bytes, 2 * 5 * 5 * 12);
+    assert_eq!(stats.smaller_difference_samples, 0);
+    assert_eq!(stats.larger_difference_samples, 0);
 }
 
 #[test]

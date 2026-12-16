@@ -193,6 +193,16 @@ colors before normal maps, lighting, mip filtering, and any shared-edge
 color treatment. The report embeds the ordered overlay comparison so a
 color difference can be considered alongside the source weights.
 
+Add `--filter-detail` to compare detail averaged over one output texel
+with the point-sampled detail in the same report. On each minified axis
+the filter integrates the area covered by the texel, wrapping across
+repeats. At input texel density or above, it uses linear interpolation
+on that axis. Both sides of a shared edge have the same detail phase
+when they use the same provider and repeats. The report counts paired
+samples where filtering raised or lowered the largest channel
+difference. The filter has a separate checked memory budget and
+charges its sampling work to the diffuse coverage budget.
+
 ### Authored texture seam test
 
 The `terrain_texture_seams` integration test writes standard PBR GLBs

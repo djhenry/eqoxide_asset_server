@@ -21,7 +21,7 @@ mod materials;
 mod q16;
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, DiffuseBoundaryCoverage,
-    OverlayBoundaryCoverage, SharedBoundaryCoverage,
+    FilteredDetailCoverage, OverlayBoundaryCoverage, SharedBoundaryCoverage,
 };
 pub use materials::{
     EcosystemSource, MaterialInterval, TerrainMaterialSources, TextureLayerSource, TileLayerSource,
@@ -29,7 +29,8 @@ pub use materials::{
 };
 pub use q16::{
     inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_diffuse_boundary_53rz,
-    inspect_q16_archive_materials_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
+    inspect_q16_archive_filtered_diffuse_boundary_53rz, inspect_q16_archive_materials_53rz,
+    inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_shared_boundary_coverage_53rz, inspect_q16_archive_terrain_53rz,
     prepare_explicit_q16_project_53rz, ProjectExtents, Q16SourceDiagnostic,
     Q16TerrainArchiveReport, Q16TerrainCoverageReport, Q16TerrainDiffuseBoundaryReport,
