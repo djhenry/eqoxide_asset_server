@@ -26,8 +26,8 @@ pub use coverage::{
     Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage,
 };
 pub use materials::{
-    EcosystemSource, MaterialInterval, TerrainMaterialSources, TextureLayerSource, TileLayerSource,
-    TileMaterialSources,
+    BlendMapSource, EcosystemSource, MaterialInterval, TerrainMaterialSources, TextureLayerSource,
+    TileLayerSource, TileMaterialSources,
 };
 pub use q16::{
     build_q16_archive_visual_preview_53rz, inspect_q16_archive_base_coverage_53rz,

@@ -38,9 +38,17 @@ pub struct TextureLayerSource {
     pub normal_member: String,
     pub detail_repeat: u32,
     pub normal_repeat: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend_map: Option<BlendMapSource>,
     pub height: MaterialInterval,
     /// Authored slope controls in degrees from level ground.
     pub slope: MaterialInterval,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BlendMapSource {
+    pub member: String,
+    pub softness: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -224,9 +232,28 @@ fn bind_texture_layer(
             .copied()
             .with_context(|| format!("missing {key}"))
     };
-    for key in ["*BLENDMAP", "*LAYERINGMAP"] {
-        ensure!(field(key)? == "default.bmp", "unsupported {key} value");
-    }
+    ensure!(
+        field("*LAYERINGMAP")? == "default.bmp",
+        "unsupported *LAYERINGMAP value"
+    );
+    let blend_map = match field("*BLENDMAP")? {
+        "default.bmp" => None,
+        name => {
+            ensure!(
+                name.rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bmp")),
+                "*BLENDMAP must name a BMP member"
+            );
+            let softness: u8 = field("*BLENDSOFTNESS")?
+                .parse()
+                .context("invalid *BLENDSOFTNESS")?;
+            ensure!(softness <= 100, "*BLENDSOFTNESS must be in 0..=100");
+            Some(BlendMapSource {
+                member: archive.exact(name, limits.max_name_bytes)?.0,
+                softness,
+            })
+        }
+    };
     let member = |key: &str| {
         let name = field(key)?;
         ensure!(
@@ -276,6 +303,7 @@ fn bind_texture_layer(
         normal_member: member("*NORMALMAP")?,
         detail_repeat: repeat("*DETAILREPEAT")?,
         normal_repeat: repeat("*NORMALREPEAT")?,
+        blend_map,
         height,
         slope,
     })

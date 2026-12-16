@@ -897,6 +897,104 @@ fn solid_bc1(color: u16) -> [u8; 136] {
     bytes
 }
 
+fn blend_bmp() -> Vec<u8> {
+    const OFFSET: usize = 54 + 256 * 4;
+    let mut bytes = vec![0; OFFSET + 8];
+    bytes[0..2].copy_from_slice(b"BM");
+    for (offset, word) in [
+        (2, bytes.len() as u32),
+        (10, OFFSET as u32),
+        (14, 40),
+        (18, 2),
+        (22, 2),
+        (34, 8),
+    ] {
+        bytes[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    bytes[26..30].copy_from_slice(&[1, 0, 8, 0]);
+    for index in 0..256 {
+        bytes[54 + index * 4..57 + index * 4].fill(index as u8);
+    }
+    bytes[OFFSET..].copy_from_slice(&[0, 255, 0, 0, 119, 250, 0, 0]);
+    bytes
+}
+
+#[test]
+fn q16_preview_uses_named_grayscale_blend_map_for_partial_eco_layer() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_53rz, inspect_q16_archive_diffuse_boundary_53rz,
+        Q16PreviewRegion,
+    };
+
+    let bytes = dat_v21_with_layers(
+        &[([100_000, 100_000], None), ([100_001, 100_000], None)],
+        &["Ground"],
+    );
+    let text = ecosystem(&[("Ground", "cover.dds"), ("Feather", "red.dds")]);
+    let (base, feather) = text.split_once("*LAYER Feather").unwrap();
+    let feather = feather
+        .replace(
+            "*MINHEIGHT -80 *MAXHEIGHT 120 *HEIGHTTOL 10",
+            "*MINHEIGHT 20 *MAXHEIGHT 120 *HEIGHTTOL 20",
+        )
+        .replace(
+            "*BLENDMAP default.bmp",
+            "*BLENDMAP pathmask.bmp\n*BLENDSOFTNESS 20",
+        );
+    let eco = format!("{base}*LAYER Feather{feather}");
+    let map = blend_bmp();
+    let white = solid_bc1(0xffff);
+    let red = solid_bc1(0xf800);
+    let archive_with_map = |map: &[u8]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &bytes),
+            ("Ground.eco", eco.as_bytes()),
+            ("PATHMASK.BMP", map),
+            ("cover.dds", &white),
+            ("red.dds", &red),
+            ("dust.dds", &white),
+            ("wind.dds", b"bound normal"),
+        ])
+    };
+    let (_tmp, path) = archive_with_map(&map);
+    let report = inspect_q16_archive_diffuse_boundary_53rz(&path, "Project.zon", 3).unwrap();
+    let source = report.overlay.materials.ecosystems[0].texture_layers[1]
+        .blend_map
+        .as_ref()
+        .unwrap();
+    assert_eq!(source.member, "PATHMASK.BMP");
+    assert_eq!(source.softness, 20);
+    let report = report.diffuse_boundary;
+    assert_eq!(report.decoded_blend_bytes, Some(4));
+    assert_eq!(report.decoded_textures, 4);
+    assert_eq!(report.different_diffuse_samples, 3);
+    assert_eq!(report.max_diffuse_channel_difference, 255);
+
+    let preview = build_q16_archive_visual_preview_53rz(
+        &path,
+        "Project.zon",
+        Q16PreviewRegion {
+            min: [100_000, 100_000],
+            max: [100_001, 100_000],
+        },
+        17,
+    )
+    .unwrap();
+    let pixels = image::load_from_memory(&preview.scene.textures[0].png_bytes)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 164, 164]);
+    assert_eq!(pixels.get_pixel(0, 16).0, [255, 255, 255]);
+    assert_eq!(pixels.get_pixel(16, 16).0, [255, 0, 0]);
+
+    let mut colored = map;
+    colored[54 + 4 * 119] = 0;
+    let (_tmp, path) = archive_with_map(&colored);
+    let error = inspect_q16_archive_diffuse_boundary_53rz(&path, "Project.zon", 3).unwrap_err();
+    assert!(format!("{error:#}").contains("identity grayscale palette"));
+}
+
 #[test]
 fn q16_terrain_preview_writes_editable_pbr_glb_with_holes_and_shared_colors() {
     use eqoxide_asset_server::{
@@ -1161,8 +1259,11 @@ fn q16_material_sources_refuse_unbound_or_unsupported_inputs() {
             "unsafe resource name",
         ),
         (
-            valid.replace("default.bmp", "custom.bmp"),
-            "unsupported *BLENDMAP",
+            valid.replace(
+                "*BLENDMAP default.bmp",
+                "*BLENDMAP custom.bmp\n*BLENDSOFTNESS 20",
+            ),
+            "missing archive member",
         ),
         (
             valid.replace("*NORMALREPEAT 12", "*NORMALREPEAT 0"),
