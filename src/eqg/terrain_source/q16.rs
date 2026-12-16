@@ -164,7 +164,7 @@ pub fn inspect_q16_archive_overlay_boundary_coverage_53rz(
     descriptor_member: &str,
     side: u32,
 ) -> anyhow::Result<Q16TerrainOverlayBoundaryReport> {
-    inspect_q16_overlay_boundary(path, descriptor_member, side, false).map(|(report, _)| report)
+    inspect_q16_overlay_boundary(path, descriptor_member, side, None).map(|(report, _)| report)
 }
 
 /// Compare candidate opaque terrain base colors using resolved cover and detail images.
@@ -173,7 +173,26 @@ pub fn inspect_q16_archive_diffuse_boundary_53rz(
     descriptor_member: &str,
     side: u32,
 ) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
-    let (overlay, diffuse) = inspect_q16_overlay_boundary(path, descriptor_member, side, true)?;
+    inspect_q16_diffuse_boundary(path, descriptor_member, side, false)
+}
+
+/// Compare point-sampled and footprint-filtered detail in the same diffuse report.
+pub fn inspect_q16_archive_filtered_diffuse_boundary_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
+    inspect_q16_diffuse_boundary(path, descriptor_member, side, true)
+}
+
+fn inspect_q16_diffuse_boundary(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+    filter_detail: bool,
+) -> anyhow::Result<Q16TerrainDiffuseBoundaryReport> {
+    let (overlay, diffuse) =
+        inspect_q16_overlay_boundary(path, descriptor_member, side, Some(filter_detail))?;
     Ok(Q16TerrainDiffuseBoundaryReport {
         schema: "eqg-terrain-q16-v21-diffuse-boundary-v1",
         overlay,
@@ -185,7 +204,7 @@ fn inspect_q16_overlay_boundary(
     path: &Path,
     descriptor_member: &str,
     side: u32,
-    diffuse: bool,
+    filter_detail: Option<bool>,
 ) -> anyhow::Result<(
     Q16TerrainOverlayBoundaryReport,
     Option<DiffuseBoundaryCoverage>,
@@ -194,8 +213,8 @@ fn inspect_q16_overlay_boundary(
     let (terrain, (materials, overlay_boundary, diffuse)) =
         inspect_q16(path, descriptor_member, |source, archive, limits| {
             let materials = bind_materials(&source.dat, archive, limits)?;
-            let mut probe = diffuse
-                .then(|| DiffuseProbe::new(&materials, archive))
+            let mut probe = filter_detail
+                .map(|filter| DiffuseProbe::new(&materials, archive, filter))
                 .transpose()?;
             let report = inspect_overlay_boundaries(
                 &source.prepared,

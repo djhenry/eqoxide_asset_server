@@ -8,7 +8,12 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod repeat_filter;
+use repeat_filter::RepeatFilter;
+
+type SampleColors = [[f64; 3]; 3];
 
 /// Quantized base-color differences at paired surface samples before lighting.
 #[derive(Debug, Default, Serialize)]
@@ -20,6 +25,19 @@ pub struct DiffuseBoundaryCoverage {
     pub max_diffuse_channel_difference: u8,
     pub decoded_textures: usize,
     pub decoded_rgba_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filtered_detail: Option<FilteredDetailCoverage>,
+}
+
+/// Effect of filtering the detail image over the bake texel footprint.
+#[derive(Debug, Default, Serialize)]
+pub struct FilteredDetailCoverage {
+    pub different_samples: u64,
+    pub same_layer_order_different_samples: u64,
+    pub max_channel_difference: u8,
+    pub smaller_difference_samples: u64,
+    pub larger_difference_samples: u64,
+    pub filter_bytes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +50,7 @@ pub(super) struct SurfaceSample {
 pub(in crate::eqg::terrain_source) struct DiffuseProbe<'a> {
     materials: &'a TerrainMaterialSources,
     images: BTreeMap<&'a str, RgbaImage>,
+    detail_filters: BTreeMap<&'a str, RepeatFilter>,
     linear: [f64; 256],
     remaining_evaluations: usize,
     report: DiffuseBoundaryCoverage,
@@ -41,6 +60,7 @@ impl<'a> DiffuseProbe<'a> {
     pub(in crate::eqg::terrain_source) fn new(
         materials: &'a TerrainMaterialSources,
         archive: &mut Archive,
+        filter_detail: bool,
     ) -> Result<Self> {
         let mut images = BTreeMap::new();
         let mut decoded_rgba_bytes = 0;
@@ -75,14 +95,34 @@ impl<'a> DiffuseProbe<'a> {
                 images.insert(name, image);
             }
         }
+        let mut detail_filters = BTreeMap::new();
+        let mut remaining_filter_bytes = MAX_TEXTURE_BYTES;
+        if filter_detail {
+            let names: BTreeSet<_> = materials
+                .ecosystems
+                .iter()
+                .flat_map(|source| &source.texture_layers)
+                .map(|layer| layer.detail_member.as_str())
+                .collect();
+            for name in names {
+                let filter = RepeatFilter::new(&images[name], &mut remaining_filter_bytes)
+                    .with_context(|| format!("filter terrain detail provider {name:?}"))?;
+                detail_filters.insert(name, filter);
+            }
+        }
         let report = DiffuseBoundaryCoverage {
             decoded_textures: images.len(),
             decoded_rgba_bytes,
+            filtered_detail: filter_detail.then_some(FilteredDetailCoverage {
+                filter_bytes: MAX_TEXTURE_BYTES - remaining_filter_bytes,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         Ok(Self {
             materials,
             images,
+            detail_filters,
             linear: std::array::from_fn(|byte| srgb_to_linear(byte as f64 / 255.)),
             remaining_evaluations: MAX_LAYER_EVALUATIONS,
             report,
@@ -101,15 +141,8 @@ impl<'a> DiffuseProbe<'a> {
     ) -> Result<()> {
         let a = self.composite(pair[0], side)?;
         let b = self.composite(pair[1], side)?;
-        let [cover, diffuse] = std::array::from_fn(|i| {
-            let a = a[i].map(srgb8);
-            let b = b[i].map(srgb8);
-            a.into_iter()
-                .zip(b)
-                .map(|(a, b)| a.abs_diff(b))
-                .max()
-                .unwrap_or(0)
-        });
+        let cover = channel_difference(a[0], b[0]);
+        let diffuse = channel_difference(a[1], b[1]);
         self.report.different_cover_samples += u64::from(cover > 0);
         self.report.different_diffuse_samples += u64::from(diffuse > 0);
         self.report.same_layer_order_different_diffuse_samples +=
@@ -118,6 +151,14 @@ impl<'a> DiffuseProbe<'a> {
             self.report.max_cover_channel_difference.max(cover);
         self.report.max_diffuse_channel_difference =
             self.report.max_diffuse_channel_difference.max(diffuse);
+        if let Some(report) = self.report.filtered_detail.as_mut() {
+            let difference = channel_difference(a[2], b[2]);
+            report.different_samples += u64::from(difference > 0);
+            report.same_layer_order_different_samples += u64::from(difference > 0 && same_order);
+            report.max_channel_difference = report.max_channel_difference.max(difference);
+            report.smaller_difference_samples += u64::from(difference < diffuse);
+            report.larger_difference_samples += u64::from(difference > diffuse);
+        }
         Ok(())
     }
 
@@ -125,7 +166,7 @@ impl<'a> DiffuseProbe<'a> {
         &mut self,
         (tile, point, sample): (&TileMasks<'_>, (u32, u32), SurfaceSample),
         side: u32,
-    ) -> Result<[[f64; 3]; 2]> {
+    ) -> Result<SampleColors> {
         let mut rgb = self.ecosystem(tile.base, point, side, sample)?;
         for (ecosystem, mask) in &tile.overlays {
             let alpha = super::overlay::mask_alpha(mask, point, side);
@@ -146,9 +187,16 @@ impl<'a> DiffuseProbe<'a> {
         point: (u32, u32),
         side: u32,
         sample: SurfaceSample,
-    ) -> Result<[[f64; 3]; 2]> {
+    ) -> Result<SampleColors> {
         let source = &self.materials.ecosystems[ecosystem];
-        let cost = source.texture_layers.len() * 9;
+        // Each box-filtered sample can integrate up to nine rectangles, each
+        // obtained from four integral values.
+        let per_layer = if self.report.filtered_detail.is_some() {
+            45
+        } else {
+            9
+        };
+        let cost = source.texture_layers.len() * per_layer;
         ensure!(
             cost <= self.remaining_evaluations,
             "terrain diffuse boundary sample budget exceeded"
@@ -182,10 +230,15 @@ impl<'a> DiffuseProbe<'a> {
                 layer.detail_repeat,
                 |v| f64::from(v) / 128.,
             );
-            [
-                cover,
-                std::array::from_fn(|channel| (cover[channel] * detail[channel]).min(1.)),
-            ]
+            let modulate = |detail: [f64; 3]| {
+                std::array::from_fn(|channel| (cover[channel] * detail[channel]).min(1.))
+            };
+            let filtered = self
+                .detail_filters
+                .get(layer.detail_member.as_str())
+                .map(|filter| modulate(filter.sample(point, side, layer.detail_repeat)))
+                .unwrap_or([0.; 3]);
+            [cover, modulate(detail), filtered]
         };
         let mut rgb = colors(first);
         for layer in layers {
@@ -198,10 +251,19 @@ impl<'a> DiffuseProbe<'a> {
     }
 }
 
-fn blend(dst: &mut [[f64; 3]; 2], src: [[f64; 3]; 2], alpha: f64) {
+fn blend(dst: &mut SampleColors, src: SampleColors, alpha: f64) {
     for (dst, src) in dst.iter_mut().flatten().zip(src.into_iter().flatten()) {
         *dst = *dst * (1. - alpha) + src * alpha;
     }
+}
+
+fn channel_difference(a: [f64; 3], b: [f64; 3]) -> u8 {
+    a.map(srgb8)
+        .into_iter()
+        .zip(b.map(srgb8))
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0)
 }
 
 fn srgb8(linear: f64) -> u8 {

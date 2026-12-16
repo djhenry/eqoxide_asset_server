@@ -2,8 +2,8 @@ use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::eqg::terrain_source::{
     inspect_archive_terrain_53rz, inspect_q16_archive_base_coverage_53rz,
-    inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_materials_53rz,
-    inspect_q16_archive_overlay_boundary_coverage_53rz,
+    inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
+    inspect_q16_archive_materials_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_shared_boundary_coverage_53rz, inspect_q16_archive_terrain_53rz,
 };
 use std::{io::Write, path::PathBuf};
@@ -30,6 +30,9 @@ struct Arguments {
     /// Include candidate cover-only and detail-modulated colors in the overlay boundary comparison.
     #[arg(long, requires = "overlay_boundary_grid")]
     diffuse_boundaries: bool,
+    /// Compare point-sampled detail with detail filtered over a bake texel.
+    #[arg(long, requires = "diffuse_boundaries")]
+    filter_detail: bool,
     archive: PathBuf,
 }
 
@@ -60,6 +63,13 @@ fn main() -> Result<()> {
             &inspect_q16_archive_base_coverage_53rz(&args.archive, &args.descriptor_member, side)?,
         )?,
         (Profile::Q16V21, true, None) => match args.overlay_boundary_grid {
+            Some(side) if args.filter_detail => {
+                serde_json::to_vec(&inspect_q16_archive_filtered_diffuse_boundary_53rz(
+                    &args.archive,
+                    &args.descriptor_member,
+                    side,
+                )?)?
+            }
             Some(side) if args.diffuse_boundaries => {
                 serde_json::to_vec(&inspect_q16_archive_diffuse_boundary_53rz(
                     &args.archive,
