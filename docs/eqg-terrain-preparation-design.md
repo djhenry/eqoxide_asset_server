@@ -170,6 +170,29 @@ The result measures coverage before texture sampling and before the
 internal height and slope weights of each ecosystem are applied.
 The bake still needs a color-edge policy for differing weights.
 
+### Diffuse boundary inspection
+
+Add `--diffuse-boundaries` to the overlay boundary invocation to compare
+two candidate opaque base colors at the same paired surface samples.
+The first uses the cover image alone. The second modulates the cover
+with the detail image. Both use the archive's bound DDS providers, with
+a shared budget for decoded images. Cover RGB is decoded as sRGB and
+sampled once per tile. Detail RGB supplies linear modulation factors
+with byte 128 as neutral and uses the authored detail repeats. The
+bilinear sampler wraps each image with the same phase on adjoining
+tiles. The result uses RGB for the opaque surface.
+
+Within each ecosystem the underlying texture layer must fully cover the
+sample. Later texture layers blend over it using their height and slope
+eligibility. DAT masks then apply the ordered ecosystem overlays.
+Blending is in linear light. The report counts differences between the
+final 8-bit sRGB samples and records the largest channel difference.
+
+This is a diffuse preview policy for evaluating seams. It measures
+colors before normal maps, lighting, mip filtering, and any shared-edge
+color treatment. The report embeds the ordered overlay comparison so a
+color difference can be considered alongside the source weights.
+
 ### Authored texture seam test
 
 The `terrain_texture_seams` integration test writes standard PBR GLBs

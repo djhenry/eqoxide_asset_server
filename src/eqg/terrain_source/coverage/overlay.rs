@@ -1,3 +1,4 @@
+use super::diffuse::{DiffuseProbe, SurfaceSample};
 use super::{
     check_grid_budget, rasterize, TerrainMaterialSources, MAX_LAYER_EVALUATIONS,
     MAX_TRIANGLE_VISITS,
@@ -29,18 +30,11 @@ pub struct OverlayBoundaryCoverage {
     pub max_weight_difference: f64,
 }
 
-type Mask<'a> = ImageBuffer<Luma<u8>, &'a [u8]>;
+pub(super) type Mask<'a> = ImageBuffer<Luma<u8>, &'a [u8]>;
 
-struct TileMasks<'a> {
-    base: usize,
-    overlays: Vec<(usize, Mask<'a>)>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Surface {
-    Missing,
-    Present,
-    Ambiguous,
+pub(super) struct TileMasks<'a> {
+    pub base: usize,
+    pub overlays: Vec<(usize, Mask<'a>)>,
 }
 
 pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
@@ -49,6 +43,7 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
     dat: &PackedV21<'_>,
     materials: &TerrainMaterialSources,
     side: u32,
+    mut diffuse: Option<&mut DiffuseProbe<'_>>,
 ) -> Result<OverlayBoundaryCoverage> {
     let size = side as usize;
     let last = size - 1;
@@ -91,10 +86,12 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
         )?;
         let edge: Vec<_> = (0..size)
             .map(|i| {
-                [i * size, i * size + last, i, last * size + i].map(|index| match samples[index] {
-                    None => Surface::Missing,
-                    Some(sample) if sample.ambiguous => Surface::Ambiguous,
-                    Some(_) => Surface::Present,
+                [i * size, i * size + last, i, last * size + i].map(|index| {
+                    samples[index].map(|sample| SurfaceSample {
+                        height: sample.height,
+                        cosine: sample.cosine(),
+                        ambiguous: sample.ambiguous,
+                    })
                 })
             })
             .collect();
@@ -129,18 +126,17 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
             let edge_slot = axis * 2;
             let work = (left.overlays.len() + right.overlays.len()) * 5 + 2;
             for (i, (a, b)) in a.iter().zip(b).enumerate() {
-                match (a[edge_slot + 1], b[edge_slot]) {
-                    (Surface::Ambiguous, _) | (_, Surface::Ambiguous) => {
-                        report.ambiguous_surface_samples += 1;
-                        continue;
-                    }
-                    (Surface::Missing, Surface::Missing) => continue,
-                    (Surface::Missing, _) | (_, Surface::Missing) => {
-                        report.one_sided_surface_samples += 1;
-                        continue;
-                    }
-                    (Surface::Present, Surface::Present) => {}
+                let (a, b) = (a[edge_slot + 1], b[edge_slot]);
+                if [a, b].into_iter().flatten().any(|sample| sample.ambiguous) {
+                    report.ambiguous_surface_samples += 1;
+                    continue;
                 }
+                let (Some(a), Some(b)) = (a, b) else {
+                    if a.is_some() || b.is_some() {
+                        report.one_sided_surface_samples += 1;
+                    }
+                    continue;
+                };
                 report.paired_surface_samples += 1;
                 ensure!(
                     work <= remaining_evaluations,
@@ -160,6 +156,13 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
                 report.weight_steps += u64::from(step);
                 report.same_layer_order_weight_steps += u64::from(same_order && step);
                 report.max_weight_difference = report.max_weight_difference.max(difference);
+                if let Some(diffuse) = diffuse.as_deref_mut() {
+                    diffuse.compare(
+                        [(left, (ax, ay), a), (right, (bx, by), b)],
+                        side,
+                        same_order,
+                    )?;
+                }
             }
         }
     }
@@ -177,7 +180,7 @@ fn compare_weights(
     for (tile, point, sign) in [(a, a_point, 1.), (b, b_point, -1.)] {
         let mut uncovered = 1.;
         for (index, mask) in tile.overlays.iter().rev() {
-            let alpha = interpolated_coverage(mask, point, (side, side)) / 255.;
+            let alpha = mask_alpha(mask, point, side);
             delta[*index] += sign * alpha * uncovered;
             uncovered *= 1. - alpha;
         }
@@ -190,6 +193,10 @@ fn compare_weights(
         })
         .map(|index| std::mem::take(&mut delta[index]).abs())
         .fold(0., f64::max)
+}
+
+pub(super) fn mask_alpha(mask: &Mask<'_>, point: (u32, u32), side: u32) -> f64 {
+    interpolated_coverage(mask, point, (side, side)) / 255.
 }
 
 #[cfg(test)]

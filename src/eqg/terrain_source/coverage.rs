@@ -8,9 +8,12 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 mod boundary;
+mod diffuse;
 mod overlay;
 use boundary::{append_sites, inspect_boundaries};
 pub use boundary::{BoundaryDifferences, SharedBoundaryCoverage};
+pub use diffuse::DiffuseBoundaryCoverage;
+pub(super) use diffuse::DiffuseProbe;
 pub(super) use overlay::inspect_overlay_boundaries;
 pub use overlay::OverlayBoundaryCoverage;
 
