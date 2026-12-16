@@ -877,32 +877,34 @@ fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     }
 }
 
+fn solid_bc1(color: u16) -> [u8; 136] {
+    let mut bytes = [0; 136];
+    bytes[..4].copy_from_slice(b"DDS ");
+    for (offset, value) in [
+        (4, 124u32),
+        (8, 0x81007),
+        (12, 4),
+        (16, 4),
+        (20, 8),
+        (76, 32),
+        (80, 4),
+        (84, u32::from_le_bytes(*b"DXT1")),
+        (108, 0x1000),
+    ] {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[128..130].copy_from_slice(&color.to_le_bytes());
+    bytes
+}
+
 #[test]
 fn q16_diffuse_boundaries_distinguish_detail_when_cover_matches() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_diffuse_boundary_53rz,
         inspect_q16_archive_filtered_diffuse_boundary_53rz,
+        inspect_q16_archive_shared_diffuse_boundary_53rz,
     };
 
-    let solid_bc1 = |color: u16| {
-        let mut bytes = [0; 136];
-        bytes[..4].copy_from_slice(b"DDS ");
-        for (offset, value) in [
-            (4, 124u32),
-            (8, 0x81007),
-            (12, 4),
-            (16, 4),
-            (20, 8),
-            (76, 32),
-            (80, 4),
-            (84, u32::from_le_bytes(*b"DXT1")),
-            (108, 0x1000),
-        ] {
-            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        bytes[128..130].copy_from_slice(&color.to_le_bytes());
-        bytes
-    };
     let bytes = dat_v21_with_layers(
         &[([100_001, 100_000], None), ([100_000, 100_000], None)],
         &["Ground", "Overlay"],
@@ -943,6 +945,17 @@ fn q16_diffuse_boundaries_distinguish_detail_when_cover_matches() {
     assert_eq!(stats.filter_bytes, 2 * 5 * 5 * 12);
     assert_eq!(stats.smaller_difference_samples, 0);
     assert_eq!(stats.larger_difference_samples, 0);
+
+    let shared = inspect_q16_archive_shared_diffuse_boundary_53rz(&path, "Project.zon", 3)
+        .unwrap()
+        .diffuse_boundary
+        .shared_surfaces
+        .unwrap();
+    assert_eq!(shared.reconciliation.reconciled_groups, 3);
+    assert_eq!(shared.different_samples, 3);
+    assert_eq!(shared.max_channel_difference, 187);
+    assert_eq!(shared.smaller_difference_samples, 0);
+    assert_eq!(shared.larger_difference_samples, 0);
 }
 
 #[test]
@@ -1130,7 +1143,10 @@ fn q16_base_coverage_samples_tilted_surface_and_hole_in_source_axes() {
 
 #[test]
 fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
-    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_shared_boundary_coverage_53rz;
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_shared_boundary_coverage_53rz,
+        inspect_q16_archive_shared_diffuse_boundary_53rz,
+    };
 
     let dat = dat_v21_with_heights(
         &[([100_000, 100_000], None), ([100_001, 100_000], None)],
@@ -1152,9 +1168,9 @@ fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
         ("Project.zon", PROJECT_Q16),
         ("Custom.dat", &dat),
         ("Base.eco", base.as_bytes()),
-        ("cover.dds", b"cover"),
-        ("ridge.dds", b"ridge"),
-        ("dust.dds", b"detail"),
+        ("cover.dds", &solid_bc1(0xffff)),
+        ("ridge.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
         ("wind.dds", b"normal"),
     ]);
 
@@ -1173,4 +1189,17 @@ fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
     assert_eq!(after.differences.different_edge_slopes, 0);
     assert_eq!(after.differences.same_base_edge_weight_steps, 0);
     assert_eq!(after.differences.max_same_base_edge_weight_difference, 0.0);
+
+    let diffuse = inspect_q16_archive_shared_diffuse_boundary_53rz(&path, "Project.zon", 33)
+        .unwrap()
+        .diffuse_boundary;
+    let independent = diffuse.filtered_detail.unwrap();
+    assert_eq!(independent.different_samples, 33);
+    assert_eq!(independent.max_channel_difference, 255);
+    let shared = diffuse.shared_surfaces.unwrap();
+    assert_eq!(shared.reconciliation.reconciled_groups, 33);
+    assert_eq!(shared.reconciliation.reconciled_samples, 66);
+    assert_eq!(shared.smaller_difference_samples, 33);
+    assert_eq!(shared.different_samples, 0);
+    assert_eq!(shared.max_channel_difference, 0);
 }

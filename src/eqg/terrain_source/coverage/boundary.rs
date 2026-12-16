@@ -14,6 +14,15 @@ pub struct SharedBoundaryCoverage {
     pub differences: BoundaryDifferences,
 }
 
+/// Counts of connected boundary groups and their contributing samples.
+#[derive(Debug, Default, Serialize)]
+pub struct BoundaryReconciliation {
+    pub reconciled_groups: u64,
+    pub reconciled_samples: u64,
+    pub refused_groups: u64,
+    pub refused_samples: u64,
+}
+
 /// Differences at shared, present edge samples.
 #[derive(Debug, Default, Serialize)]
 pub struct BoundaryDifferences {
@@ -26,10 +35,19 @@ pub struct BoundaryDifferences {
 
 #[derive(Clone, Copy)]
 pub(super) struct Site {
-    point: [i64; 2],
-    tile: [i32; 2],
+    pub point: [i64; 2],
+    pub tile: [i32; 2],
     base: usize,
-    sample: Option<Sample>,
+    pub sample: Option<Sample>,
+}
+
+impl Site {
+    pub(super) fn local_point(self, side: u32) -> (u32, u32) {
+        let span = i64::from(side - 1);
+        let [x, y] =
+            std::array::from_fn(|axis| self.point[axis] - i64::from(self.tile[axis]) * span);
+        (x as u32, y as u32)
+    }
 }
 
 pub(super) fn append_sites(
@@ -70,12 +88,15 @@ pub(super) fn inspect_boundaries(
 ) -> Result<()> {
     sites.sort_unstable_by_key(|site| (site.point, site.tile));
     let mut baseline_differences = BoundaryDifferences::default();
+    let mut reconciliation = BoundaryReconciliation::default();
     for group in sites.chunk_by(|a, b| a.point == b.point) {
         if group.len() < 2 {
             continue;
         }
         // A unique tile set on one endpoint lattice contributes at most four sites.
-        let corrected = shared.as_deref_mut().map(|report| reconcile(group, report));
+        let corrected = shared
+            .is_some()
+            .then(|| reconcile(group, &mut reconciliation));
         for (i, a) in group.iter().enumerate() {
             for (j, b) in group.iter().enumerate().skip(i + 1) {
                 if !adjacent(a.tile, b.tile) {
@@ -117,14 +138,23 @@ pub(super) fn inspect_boundaries(
     baseline.same_base_edge_weight_steps = baseline_differences.same_base_edge_weight_steps;
     baseline.max_same_base_edge_weight_difference =
         baseline_differences.max_same_base_edge_weight_difference;
+    if let Some(shared) = shared {
+        shared.reconciled_groups = reconciliation.reconciled_groups;
+        shared.reconciled_samples = reconciliation.reconciled_samples;
+        shared.refused_groups = reconciliation.refused_groups;
+        shared.refused_samples = reconciliation.refused_samples;
+    }
     Ok(())
 }
 
-fn adjacent(a: [i32; 2], b: [i32; 2]) -> bool {
-    a[0].abs_diff(b[0]) + a[1].abs_diff(b[1]) == 1
+pub(super) fn adjacent(a: [i32; 2], b: [i32; 2]) -> bool {
+    matches!((a[0].abs_diff(b[0]), a[1].abs_diff(b[1])), (1, 0) | (0, 1))
 }
 
-fn reconcile(sites: &[Site], report: &mut SharedBoundaryCoverage) -> [Option<Sample>; 4] {
+pub(super) fn reconcile(
+    sites: &[Site],
+    report: &mut BoundaryReconciliation,
+) -> [Option<Sample>; 4] {
     let mut corrected = [None; 4];
     let mut component = [0, 1, 2, 3];
     for (i, a) in sites.iter().enumerate() {
@@ -258,7 +288,7 @@ mod tests {
     #[test]
     fn shared_corner_reconciles_the_whole_cardinal_group_once() {
         let sites = corner();
-        let mut report = SharedBoundaryCoverage::default();
+        let mut report = BoundaryReconciliation::default();
         let corrected = reconcile(&sites, &mut report);
         assert_eq!(
             (report.reconciled_groups, report.reconciled_samples),
@@ -275,7 +305,7 @@ mod tests {
     fn missing_corner_sites_remain_missing_and_diagonal_samples_stay_independent() {
         let mut sites = corner();
         sites[1].sample = None;
-        let mut report = SharedBoundaryCoverage::default();
+        let mut report = BoundaryReconciliation::default();
         let corrected = reconcile(&sites, &mut report);
         assert_eq!(
             (report.reconciled_groups, report.reconciled_samples),
@@ -284,7 +314,7 @@ mod tests {
         assert!(corrected[1].is_none());
 
         sites[2].sample = None;
-        let mut report = SharedBoundaryCoverage::default();
+        let mut report = BoundaryReconciliation::default();
         let corrected = reconcile(&sites, &mut report);
         assert_eq!(report.reconciled_groups, 0);
         assert_eq!(
@@ -299,7 +329,7 @@ mod tests {
         sites[1].sample.as_mut().unwrap().height += 0.75e-10;
         sites[2].sample.as_mut().unwrap().height += 0.75e-10;
         sites[3].sample.as_mut().unwrap().height += 1.5e-10;
-        let mut report = SharedBoundaryCoverage::default();
+        let mut report = BoundaryReconciliation::default();
         let corrected = reconcile(&sites, &mut report);
         assert_eq!((report.refused_groups, report.refused_samples), (1, 4));
         assert_eq!(
@@ -309,7 +339,7 @@ mod tests {
 
         let mut sites = corner();
         sites[2].sample.as_mut().unwrap().ambiguous = true;
-        let mut report = SharedBoundaryCoverage::default();
+        let mut report = BoundaryReconciliation::default();
         let corrected = reconcile(&sites, &mut report);
         assert_eq!((report.refused_groups, report.refused_samples), (1, 4));
         assert_eq!(

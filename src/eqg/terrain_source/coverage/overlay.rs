@@ -1,4 +1,5 @@
-use super::diffuse::{DiffuseProbe, SurfaceSample};
+use super::boundary::{adjacent, append_sites};
+use super::diffuse::DiffuseProbe;
 use super::{
     check_grid_budget, rasterize, TerrainMaterialSources, MAX_LAYER_EVALUATIONS,
     MAX_TRIANGLE_VISITS,
@@ -46,7 +47,6 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
     mut diffuse: Option<&mut DiffuseProbe<'_>>,
 ) -> Result<OverlayBoundaryCoverage> {
     let size = side as usize;
-    let last = size - 1;
     check_grid_budget(prepared.len(), size)?;
     let mut masks = BTreeMap::new();
     for (raw, bound) in dat.tiles().iter().zip(&materials.tiles) {
@@ -75,7 +75,8 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
     }
 
     let mut remaining_visits = MAX_TRIANGLE_VISITS;
-    let mut edges = BTreeMap::new();
+    let mut sites = Vec::new();
+    sites.try_reserve_exact(prepared.len() * 4 * (size - 1))?;
     for tile in prepared {
         let samples = rasterize(
             tile.heights(),
@@ -84,83 +85,101 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
             side,
             &mut remaining_visits,
         )?;
-        let edge: Vec<_> = (0..size)
-            .map(|i| {
-                [i * size, i * size + last, i, last * size + i].map(|index| {
-                    samples[index].map(|sample| SurfaceSample {
-                        height: sample.height,
-                        cosine: sample.cosine(),
-                        ambiguous: sample.ambiguous,
-                    })
-                })
-            })
-            .collect();
-        edges.insert(tile.coordinate(), edge);
+        let coordinate = tile.coordinate();
+        append_sites(
+            &mut sites,
+            coordinate,
+            masks[&coordinate].base,
+            size,
+            &samples,
+        );
     }
+    sites.sort_unstable_by_key(|site| (site.point, site.tile));
 
     let mut report = OverlayBoundaryCoverage {
         sample_side: side,
         ..Default::default()
     };
-    let mut delta = vec![0.; materials.ecosystems.len()];
-    let mut remaining_evaluations = MAX_LAYER_EVALUATIONS;
-    for (&coordinate, a) in &edges {
+    let mut pairs = BTreeMap::new();
+    for (&coordinate, tile) in &masks {
         for axis in 0..2 {
             let mut neighbor = coordinate;
             let Some(next) = neighbor[axis].checked_add(1) else {
                 continue;
             };
             neighbor[axis] = next;
-            let Some(b) = edges.get(&neighbor) else {
+            let Some(other) = masks.get(&neighbor) else {
                 continue;
             };
-            let (left, right) = (&masks[&coordinate], &masks[&neighbor]);
-            let same_order = left.base == right.base
-                && left
+            let same_order = tile.base == other.base
+                && tile
                     .overlays
                     .iter()
                     .map(|(id, _)| id)
-                    .eq(right.overlays.iter().map(|(id, _)| id));
+                    .eq(other.overlays.iter().map(|(id, _)| id));
+            pairs.insert((coordinate, neighbor), same_order);
             report.adjacent_tile_pairs += 1;
             report.different_layer_order_pairs += u64::from(!same_order);
-            let edge_slot = axis * 2;
-            let work = (left.overlays.len() + right.overlays.len()) * 5 + 2;
-            for (i, (a, b)) in a.iter().zip(b).enumerate() {
-                let (a, b) = (a[edge_slot + 1], b[edge_slot]);
-                if [a, b].into_iter().flatten().any(|sample| sample.ambiguous) {
+        }
+    }
+
+    let mut delta = vec![0.; materials.ecosystems.len()];
+    let mut remaining_evaluations = MAX_LAYER_EVALUATIONS;
+    for group in sites
+        .chunk_by(|a, b| a.point == b.point)
+        .filter(|group| group.len() >= 2)
+    {
+        let corrected = diffuse
+            .as_deref_mut()
+            .and_then(|probe| probe.reconcile(group));
+        for (i, a) in group.iter().enumerate() {
+            for (j, b) in group.iter().enumerate().skip(i + 1) {
+                if !adjacent(a.tile, b.tile) {
+                    continue;
+                }
+                if [a.sample, b.sample]
+                    .into_iter()
+                    .flatten()
+                    .any(|sample| sample.ambiguous)
+                {
                     report.ambiguous_surface_samples += 1;
                     continue;
                 }
-                let (Some(a), Some(b)) = (a, b) else {
-                    if a.is_some() || b.is_some() {
+                let (Some(a_sample), Some(b_sample)) = (a.sample, b.sample) else {
+                    if a.sample.is_some() || b.sample.is_some() {
                         report.one_sided_surface_samples += 1;
                     }
                     continue;
                 };
+                let (left, right) = (&masks[&a.tile], &masks[&b.tile]);
+                let same_order = pairs[&(a.tile, b.tile)];
                 report.paired_surface_samples += 1;
+                let work = (left.overlays.len() + right.overlays.len()) * 5 + 2;
                 ensure!(
                     work <= remaining_evaluations,
                     "terrain overlay boundary sample budget exceeded"
                 );
                 remaining_evaluations -= work;
-                let i = i as u32;
-                let edge = side - 1;
-                let ((ax, ay), (bx, by)) = if axis == 0 {
-                    ((edge, i), (0, i))
-                } else {
-                    ((i, edge), (i, 0))
-                };
-                let difference = compare_weights(left, right, (ax, ay), (bx, by), side, &mut delta);
+                let (a_point, b_point) = (a.local_point(side), b.local_point(side));
+                let difference = compare_weights(left, right, a_point, b_point, side, &mut delta);
                 // Roundoff at an exact one-byte difference must not change the count.
                 let step = difference * 255. >= 1. - 1e-12;
                 report.weight_steps += u64::from(step);
                 report.same_layer_order_weight_steps += u64::from(same_order && step);
                 report.max_weight_difference = report.max_weight_difference.max(difference);
                 if let Some(diffuse) = diffuse.as_deref_mut() {
+                    let shared = corrected.map(|samples| {
+                        [samples[i], samples[j]]
+                            .map(|sample| sample.expect("paired diffuse sample").into())
+                    });
                     diffuse.compare(
-                        [(left, (ax, ay), a), (right, (bx, by), b)],
+                        [
+                            (left, a_point, a_sample.into()),
+                            (right, b_point, b_sample.into()),
+                        ],
                         side,
                         same_order,
+                        shared,
                     )?;
                 }
             }
