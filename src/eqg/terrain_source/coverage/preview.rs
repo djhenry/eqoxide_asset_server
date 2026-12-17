@@ -11,12 +11,13 @@ use crate::{
         terrain_initial_load::Q16PreparedTile,
         terrain_source::{
             materials::{bind_materials_for, CoverMapBindings, Q16CoverMapAlias},
-            TerrainSource, TILE_COORDINATE_BIAS,
+            Q16NormalMapY, Q16PreviewOptions, TerrainSource, TILE_COORDINATE_BIAS,
         },
     },
     source_material::encode_static_texture,
     static_scene::{
-        StaticAlphaMode, StaticInstance, StaticMaterial, StaticMesh, StaticPrimitive, StaticScene,
+        StaticAlphaMode, StaticInstance, StaticMaterial, StaticMesh, StaticNormalTexture,
+        StaticPrimitive, StaticScene,
     },
 };
 use anyhow::{ensure, Context, Result};
@@ -55,6 +56,8 @@ pub struct PreviewBakeStats {
     pub shared_surfaces: BoundaryReconciliation,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cover_map_aliases: Vec<Q16CoverMapAlias>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal_map_y: Option<Q16NormalMapY>,
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
@@ -63,8 +66,12 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     region: Q16PreviewRegion,
     side: u32,
     archive: &mut Archive,
-    aliases: &[Q16CoverMapAlias],
-) -> Result<(StaticScene, PreviewBakeStats)> {
+    options: &Q16PreviewOptions<'_>,
+) -> Result<(
+    StaticScene,
+    PreviewBakeStats,
+    BTreeMap<usize, StaticNormalTexture>,
+)> {
     let prepared = &source.prepared;
     let units = source.metadata.units.value;
     ensure!(
@@ -98,11 +105,16 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         "terrain preview texel budget exceeded"
     );
 
-    let mut covers = CoverMapBindings::new(aliases, archive, limits)?;
+    let mut covers = CoverMapBindings::new(options.cover_map_aliases, archive, limits)?;
     let materials = bind_materials_for(&source.dat, archive, limits, &mut covers, |tile| {
         selected_coordinates.contains(&tile)
     })?;
-    let mut probe = DiffuseProbe::new(&materials, archive, DiffuseSampling::Filtered)?;
+    let mut probe = DiffuseProbe::new_with_normals(
+        &materials,
+        archive,
+        DiffuseSampling::Filtered,
+        options.normal_map_y,
+    )?;
     let masks = bind_masks(&source.dat, &materials)?;
     let neighbors = prepared
         .iter()
@@ -144,6 +156,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     }
 
     let mut scene = StaticScene::default();
+    let mut normal_textures = BTreeMap::new();
     let mut stats = PreviewBakeStats {
         region,
         sample_side: side,
@@ -152,6 +165,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         padded_texels: 0,
         shared_surfaces,
         cover_map_aliases: covers.used(),
+        normal_map_y: options.normal_map_y,
     };
     for tile in prepared.iter().filter(|tile| selected(tile)) {
         let coordinate = tile.coordinate();
@@ -167,25 +181,47 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
                         !sample.ambiguous,
                         "ambiguous surface in terrain preview tile {coordinate:?}"
                     );
-                    Some(probe.filtered_color(&masks[&coordinate], point, side, sample)?)
+                    Some(probe.preview_texel(&masks[&coordinate], point, side, sample)?)
                 }
                 None => None,
             });
         }
         stats.padded_texels += pad_missing_texels(&mut texels, size)?;
         let image = RgbImage::from_fn(side, side, |x, y| {
-            Rgb(texels[y as usize * size + x as usize].expect("padded terrain texel"))
+            Rgb(texels[y as usize * size + x as usize]
+                .expect("padded terrain texel")
+                .0)
         });
         let name = format!("terrain {} {}", coordinate[0], coordinate[1]);
         let index = scene.meshes.len();
+        let color_index = scene.textures.len();
         scene.textures.push(encode_static_texture(
             name.clone(),
             &DynamicImage::ImageRgb8(image),
         )?);
+        if options.normal_map_y.is_some() {
+            let image = RgbImage::from_fn(side, side, |x, y| {
+                Rgb(texels[y as usize * size + x as usize]
+                    .expect("padded terrain texel")
+                    .1
+                    .expect("normal map sample"))
+            });
+            normal_textures.insert(
+                index,
+                StaticNormalTexture {
+                    texture_index: scene.textures.len(),
+                    scale: 1.,
+                },
+            );
+            scene.textures.push(encode_static_texture(
+                format!("{name} normal"),
+                &DynamicImage::ImageRgb8(image),
+            )?);
+        }
         scene.materials.push(StaticMaterial {
             name: name.clone(),
             base_color: [1.; 4],
-            texture_index: Some(index),
+            texture_index: Some(color_index),
             alpha_mode: StaticAlphaMode::Opaque,
             double_sided: false,
         });
@@ -198,7 +234,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         });
         stats.emitted_triangles += tile.triangles().len();
     }
-    Ok((scene, stats))
+    Ok((scene, stats, normal_textures))
 }
 
 fn tile_mesh(
@@ -258,7 +294,7 @@ fn tile_mesh(
     })
 }
 
-fn pad_missing_texels(texels: &mut [Option<[u8; 3]>], size: usize) -> Result<usize> {
+fn pad_missing_texels<T: Copy>(texels: &mut [Option<T>], size: usize) -> Result<usize> {
     // Flood from covered texels in row order, giving ties a deterministic donor.
     let mut queue: VecDeque<_> = (0..texels.len()).filter(|&i| texels[i].is_some()).collect();
     ensure!(

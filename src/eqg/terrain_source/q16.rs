@@ -12,10 +12,10 @@ use super::{
 };
 use crate::eqg::archive::{Archive, ArchiveLimits};
 use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16PreparedTile};
-use crate::static_scene::StaticScene;
+use crate::static_scene::{StaticNormalTexture, StaticScene};
 use libeq_eqg::{terrain_dat, terrain_project};
 use serde::Serialize;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// Authored version 4 extent tokens read as finite decimal values in source XYZ.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -110,6 +110,22 @@ pub struct Q16TerrainVisualPreview {
     pub scene: StaticScene,
     pub bake_revision: String,
     pub stats: PreviewBakeStats,
+    pub normal_textures: BTreeMap<usize, StaticNormalTexture>,
+}
+
+/// Direction of positive green in the source normal DDS relative to its V coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Q16NormalMapY {
+    DecreasingV,
+    IncreasingV,
+}
+
+/// Explicit resource choices for an offline terrain bake.
+#[derive(Default)]
+pub struct Q16PreviewOptions<'a> {
+    pub cover_map_aliases: &'a [Q16CoverMapAlias],
+    pub normal_map_y: Option<Q16NormalMapY>,
 }
 
 /// Prepare a terrain-only opaque PBR preview of an explicitly selected q16 region.
@@ -136,8 +152,29 @@ pub fn build_q16_archive_visual_preview_with_cover_aliases_53rz(
     side: u32,
     aliases: &[Q16CoverMapAlias],
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
+    build_q16_archive_visual_preview_with_options_53rz(
+        path,
+        descriptor_member,
+        region,
+        side,
+        Q16PreviewOptions {
+            cover_map_aliases: aliases,
+            ..Default::default()
+        },
+    )
+}
+
+/// Prepare a q16 terrain preview with optional, explicitly oriented RGB normal maps.
+pub fn build_q16_archive_visual_preview_with_options_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    region: Q16PreviewRegion,
+    side: u32,
+    options: Q16PreviewOptions<'_>,
+) -> anyhow::Result<Q16TerrainVisualPreview> {
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
-        let (scene, stats) = build_preview_scene(source, limits, region, side, archive, aliases)?;
+        let (scene, stats, normal_textures) =
+            build_preview_scene(source, limits, region, side, archive, &options)?;
         let mut revision = blake3::Hasher::new();
         revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v1\0");
         revision.update(archive.snapshot.hash.as_bytes());
@@ -153,10 +190,18 @@ pub fn build_q16_archive_visual_preview_with_cover_aliases_53rz(
                 revision.update(member.as_bytes());
             }
         }
+        if let Some(orientation) = options.normal_map_y {
+            revision.update(b"rgb-normal-texture-v1\0");
+            revision.update(match orientation {
+                Q16NormalMapY::DecreasingV => b"decreasing-v",
+                Q16NormalMapY::IncreasingV => b"increasing-v",
+            });
+        }
         Ok(Q16TerrainVisualPreview {
             scene,
             bake_revision: revision.finalize().to_hex().to_string(),
             stats,
+            normal_textures,
         })
     })?;
     Ok(preview)

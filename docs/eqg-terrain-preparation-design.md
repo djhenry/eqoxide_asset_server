@@ -287,12 +287,27 @@ The command exports standard glTF metallic-roughness materials. It
 defaults to 64 texels per side and accepts sides from 17 to 128, up to
 64 visible tiles and 524,288 texels across the selected region. The
 report records the bake revision, emitted geometry, padding and shared
-surface counts. This preview covers terrain geometry and base color.
-Live acceptance still includes shading across tile borders, terrain
-normal maps, zone objects, collision and water.
+surface counts. Live acceptance still includes shading across tile
+borders, zone objects, collision and water.
 
 For an explicitly selected substitute for a missing cover texture, add
 `--cover-map-alias REQUESTED.dds=MEMBER.dds`. The provider must exist
 in the selected archive. An alias applies only to the ECO cover-map
 role and only when the requested member is absent. The report lists
 applied aliases and the bake revision binds those choices.
+
+Use `--normal-map-y decreasing-v` or `--normal-map-y increasing-v` to
+include RGB tangent-space normal textures. Choose the direction that
+positive green represents in the source DDS. The bake converts to
+glTF's decreasing-V convention using the source image's normal
+repeat. It uses the base-color bake's footprint filtering policy,
+layer eligibility and DAT masks. It averages vectors in tangent space and
+normalizes the composed result. The upper-hemisphere RGB profile
+requires blue samples of at least 128. DDS alpha is ignored.
+
+Normal and base-color textures share UV0 and use the same donors for
+samples under holes. The GLB uses standard `normalTexture` bindings.
+The report and revision record the source direction, and the artifact
+requires `pbr-normal-texture-v1` for eqoxide inspection. The default
+preview emits base color only. Native source orientation still needs
+confirmation on representative terrain before selecting a default.

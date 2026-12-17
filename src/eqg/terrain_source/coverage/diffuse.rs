@@ -19,7 +19,10 @@ mod blend_map;
 mod repeat_filter;
 use repeat_filter::RepeatFilter;
 
-type SampleColors = [[f64; 3]; 3];
+use super::super::Q16NormalMapY;
+
+// Cover, point diffuse, filtered diffuse, and the optional tangent-space normal.
+type SampleChannels = [[f64; 3]; 4];
 
 /// Quantized base-color differences at paired surface samples before lighting.
 #[derive(Debug, Default, Serialize)]
@@ -88,7 +91,8 @@ pub(in crate::eqg::terrain_source) struct DiffuseProbe<'a> {
     materials: &'a TerrainMaterialSources,
     images: BTreeMap<&'a str, RgbaImage>,
     blend_maps: BTreeMap<&'a str, GrayImage>,
-    detail_filters: BTreeMap<&'a str, RepeatFilter>,
+    filters: BTreeMap<&'a str, RepeatFilter>,
+    normal_map_y: Option<Q16NormalMapY>,
     linear: [f64; 256],
     remaining_evaluations: usize,
     remaining_shared_evaluations: usize,
@@ -101,39 +105,61 @@ impl<'a> DiffuseProbe<'a> {
         archive: &mut Archive,
         sampling: DiffuseSampling,
     ) -> Result<Self> {
+        Self::new_with_normals(materials, archive, sampling, None)
+    }
+
+    pub(super) fn new_with_normals(
+        materials: &'a TerrainMaterialSources,
+        archive: &mut Archive,
+        sampling: DiffuseSampling,
+        normal_map_y: Option<Q16NormalMapY>,
+    ) -> Result<Self> {
         let filter_detail = sampling != DiffuseSampling::Point;
+        let layers = || {
+            materials
+                .ecosystems
+                .iter()
+                .flat_map(|source| &source.texture_layers)
+        };
+        let normal_names: BTreeSet<_> = layers()
+            .filter(|_| normal_map_y.is_some())
+            .map(|layer| layer.normal_member.as_str())
+            .collect();
         let mut images = BTreeMap::new();
         let mut decoded_rgba_bytes = 0;
-        for layer in materials
-            .ecosystems
-            .iter()
-            .flat_map(|source| &source.texture_layers)
+        for name in layers()
+            .flat_map(|layer| [layer.cover_member.as_str(), layer.detail_member.as_str()])
+            .chain(normal_names.iter().copied())
         {
-            for name in [&*layer.cover_member, &*layer.detail_member] {
-                if images.contains_key(name) {
-                    continue;
-                }
-                let bytes = archive.read(name, MAX_TEXTURE_BYTES)?;
-                ensure!(
-                    bytes.starts_with(b"DDS "),
-                    "terrain diffuse provider {name:?} is not DDS"
-                );
-                let DynamicImage::ImageRgba8(image) = decode_texture_rgba(
-                    &bytes,
-                    TextureDecodePolicy::PreserveRgba,
-                    name,
-                    TextureDecodeProfile::Static,
-                )?
-                else {
-                    anyhow::bail!("unsupported terrain diffuse pixel format in {name:?}");
-                };
-                decoded_rgba_bytes += image.as_raw().len();
-                ensure!(
-                    decoded_rgba_bytes <= MAX_TEXTURE_BYTES,
-                    "terrain diffuse decoded texture byte budget exceeded"
-                );
-                images.insert(name, image);
+            if images.contains_key(name) {
+                continue;
             }
+            let bytes = archive.read(name, MAX_TEXTURE_BYTES)?;
+            ensure!(
+                bytes.starts_with(b"DDS "),
+                "terrain texture provider {name:?} is not DDS"
+            );
+            let DynamicImage::ImageRgba8(image) = decode_texture_rgba(
+                &bytes,
+                TextureDecodePolicy::PreserveRgba,
+                name,
+                TextureDecodeProfile::Static,
+            )?
+            else {
+                anyhow::bail!("unsupported terrain texture pixel format in {name:?}");
+            };
+            decoded_rgba_bytes += image.as_raw().len();
+            ensure!(
+                decoded_rgba_bytes <= MAX_TEXTURE_BYTES,
+                "terrain decoded texture byte budget exceeded"
+            );
+            if normal_names.contains(name) {
+                ensure!(
+                    image.pixels().all(|pixel| pixel.0[2] >= 128),
+                    "terrain normal provider {name:?} has blue below the tangent plane"
+                );
+            }
+            images.insert(name, image);
         }
         let mut blend_maps = BTreeMap::new();
         let blend_names: BTreeSet<_> = materials
@@ -150,19 +176,17 @@ impl<'a> DiffuseProbe<'a> {
                 .with_context(|| format!("decode terrain blend provider {name:?}"))?;
             blend_maps.insert(name, image);
         }
-        let mut detail_filters = BTreeMap::new();
+        let mut filters = BTreeMap::new();
         let mut remaining_filter_bytes = MAX_TEXTURE_BYTES;
         if filter_detail {
-            let names: BTreeSet<_> = materials
-                .ecosystems
-                .iter()
-                .flat_map(|source| &source.texture_layers)
+            let names: BTreeSet<_> = layers()
                 .map(|layer| layer.detail_member.as_str())
+                .chain(normal_names)
                 .collect();
             for name in names {
                 let filter = RepeatFilter::new(&images[name], &mut remaining_filter_bytes)
-                    .with_context(|| format!("filter terrain detail provider {name:?}"))?;
-                detail_filters.insert(name, filter);
+                    .with_context(|| format!("filter terrain repeating provider {name:?}"))?;
+                filters.insert(name, filter);
             }
         }
         let report = DiffuseBoundaryCoverage {
@@ -182,7 +206,8 @@ impl<'a> DiffuseProbe<'a> {
             materials,
             images,
             blend_maps,
-            detail_filters,
+            filters,
+            normal_map_y,
             linear: std::array::from_fn(|byte| srgb_to_linear(byte as f64 / 255.)),
             remaining_evaluations: MAX_LAYER_EVALUATIONS,
             remaining_shared_evaluations: MAX_LAYER_EVALUATIONS,
@@ -194,14 +219,21 @@ impl<'a> DiffuseProbe<'a> {
         self.report
     }
 
-    pub(super) fn filtered_color(
+    pub(super) fn preview_texel(
         &mut self,
         tile: &TileMasks<'_>,
         point: (u32, u32),
         side: u32,
         sample: Sample,
-    ) -> Result<[u8; 3]> {
-        Ok(self.composite((tile, point, sample.into()), side, false)?[2].map(srgb8))
+    ) -> Result<([u8; 3], Option<[u8; 3]>)> {
+        let channels = self.composite((tile, point, sample.into()), side, false)?;
+        let normal = self.normal_map_y.map(|_| {
+            glam::DVec3::from_array(channels[3])
+                .normalize()
+                .to_array()
+                .map(|value| ((value * 0.5 + 0.5) * 255.).round().clamp(0., 255.) as u8)
+        });
+        Ok((channels[2].map(srgb8), normal))
     }
 
     pub(super) fn reconcile(&mut self, group: &[Site]) -> Option<[Option<Sample>; 4]> {
@@ -275,7 +307,7 @@ impl<'a> DiffuseProbe<'a> {
         (tile, point, sample): (&TileMasks<'_>, (u32, u32), SurfaceSample),
         side: u32,
         shared: bool,
-    ) -> Result<SampleColors> {
+    ) -> Result<SampleChannels> {
         let (mut rgb, _) = self.ecosystem(tile.base, point, side, sample, shared, true)?;
         for (ecosystem, mask) in &tile.overlays {
             let mask = super::overlay::mask_alpha(mask, point, side);
@@ -297,7 +329,7 @@ impl<'a> DiffuseProbe<'a> {
         sample: SurfaceSample,
         shared: bool,
         require_opaque_base: bool,
-    ) -> Result<(SampleColors, f64)> {
+    ) -> Result<(SampleChannels, f64)> {
         let source = &self.materials.ecosystems[ecosystem];
         // Each box-filtered sample can integrate up to nine rectangles, each
         // obtained from four integral values.
@@ -306,6 +338,7 @@ impl<'a> DiffuseProbe<'a> {
         } else {
             9
         };
+        let per_layer = per_layer + if self.normal_map_y.is_some() { 36 } else { 0 };
         let cost = source.texture_layers.len() * per_layer
             + source
                 .texture_layers
@@ -366,13 +399,22 @@ impl<'a> DiffuseProbe<'a> {
                 std::array::from_fn(|channel| (cover[channel] * detail[channel]).min(1.))
             };
             let filtered = self
-                .detail_filters
+                .filters
                 .get(layer.detail_member.as_str())
                 .map(|filter| modulate(filter.sample(point, side, layer.detail_repeat)))
                 .unwrap_or([0.; 3]);
-            [cover, modulate(detail), filtered]
+            let normal = self.normal_map_y.map_or([0.; 3], |orientation| {
+                let mut xyz = self.filters[layer.normal_member.as_str()]
+                    .sample_rgb8(point, side, layer.normal_repeat)
+                    .map(|value| value * 2. / 255. - 1.);
+                if orientation == Q16NormalMapY::IncreasingV {
+                    xyz[1] = -xyz[1];
+                }
+                xyz
+            });
+            [cover, modulate(detail), filtered, normal]
         };
-        let mut rgb = [[0.; 3]; 3];
+        let mut rgb = [[0.; 3]; 4];
         let mut uncovered = 1. - first_weight;
         if first_weight > 0. {
             rgb = colors(first).map(|color| color.map(|value| value * first_weight));
@@ -388,7 +430,7 @@ impl<'a> DiffuseProbe<'a> {
     }
 }
 
-fn blend(dst: &mut SampleColors, src: SampleColors, dst_weight: f64, src_weight: f64) {
+fn blend(dst: &mut SampleChannels, src: SampleChannels, dst_weight: f64, src_weight: f64) {
     for (dst, src) in dst.iter_mut().flatten().zip(src.into_iter().flatten()) {
         *dst = *dst * dst_weight + src * src_weight;
     }

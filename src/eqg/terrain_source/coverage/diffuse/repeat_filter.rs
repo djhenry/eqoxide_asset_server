@@ -46,6 +46,11 @@ impl RepeatFilter {
     }
 
     pub(super) fn sample(&self, (x, y): (u32, u32), side: u32, repeat: u32) -> [f64; 3] {
+        self.sample_rgb8((x, y), side, repeat)
+            .map(|value| value / 128.)
+    }
+
+    pub(super) fn sample_rgb8(&self, (x, y): (u32, u32), side: u32, repeat: u32) -> [f64; 3] {
         let horizontal = axis_intervals(x, side, repeat, self.width);
         let vertical = axis_intervals(y, side, repeat, self.height);
         let mut rgb = [0.; 3];
@@ -60,7 +65,7 @@ impl RepeatFilter {
                 }
             }
         }
-        rgb.map(|value| value.clamp(0., 255.) / 128.)
+        rgb.map(|value| value.clamp(0., 255.))
     }
 
     // The integral of a constant texel is bilinear between the integer grid points.
