@@ -3,7 +3,8 @@ use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::eqg::terrain_source::{
     inspect_archive_terrain_53rz, inspect_q16_archive_base_coverage_53rz,
     inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
-    inspect_q16_archive_materials_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
+    inspect_q16_archive_materials_53rz, inspect_q16_archive_normal_sources_53rz,
+    inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
 };
@@ -19,6 +20,13 @@ struct Arguments {
     /// Resolve material providers for the q16-v21 inspection profile.
     #[arg(long)]
     materials: bool,
+    /// Inspect decoded channels of the normal DDS files referenced by the bound ecosystems.
+    #[arg(
+        long,
+        requires = "materials",
+        conflicts_with_all = ["base_coverage_grid", "overlay_boundary_grid"]
+    )]
+    normal_sources: bool,
     /// Sample base ecosystem eligibility on an N by N terrain grid per tile.
     #[arg(long, requires = "materials")]
     base_coverage_grid: Option<u32>,
@@ -56,6 +64,9 @@ fn main() -> Result<()> {
             &args.archive,
             &args.descriptor_member,
         )?)?,
+        (Profile::Q16V21, true, None) if args.normal_sources => serde_json::to_vec(
+            &inspect_q16_archive_normal_sources_53rz(&args.archive, &args.descriptor_member)?,
+        )?,
         (Profile::Q16V21, true, Some(side)) if args.shared_boundaries => {
             serde_json::to_vec(&inspect_q16_archive_shared_boundary_coverage_53rz(
                 &args.archive,

@@ -877,6 +877,73 @@ fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     }
 }
 
+#[test]
+fn q16_normal_source_inspection_decodes_each_bound_dds_once() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_materials_53rz, inspect_q16_archive_normal_sources_53rz,
+    };
+
+    let mut dds = vec![0; 128];
+    dds[..4].copy_from_slice(b"DDS ");
+    for (offset, word) in [
+        (4, 124u32),
+        (8, 0x100f),
+        (12, 2),
+        (16, 2),
+        (20, 8),
+        (76, 32),
+        (80, 0x41),
+        (88, 32),
+        (92, 0xff0000),
+        (96, 0xff00),
+        (100, 0xff),
+        (104, 0xff000000),
+        (108, 0x1000),
+    ] {
+        dds[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    for [r, g, b, a] in [
+        [128, 128, 255, 255],
+        [255, 255, 64, 128],
+        [44, 147, 127, 128],
+        [0, 16, 128, 128],
+    ] {
+        dds.extend_from_slice(&[b, g, r, a]);
+    }
+    let dat = dat_v21_with_layers(&[([100_000, 100_000], None)], &["Ground", "Overlay"]);
+    let eco = ecosystem(&[("Sand", "cover.dds")]);
+    let fixture = |normal: &[u8]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("Ground.eco", eco.as_bytes()),
+            ("Overlay.eco", eco.as_bytes()),
+            ("cover.dds", b"bound cover"),
+            ("dust.dds", b"bound detail"),
+            ("Wind.DDS", normal),
+            ("unused.dds", b"unbound"),
+        ])
+    };
+    let (_tmp, path) = fixture(&dds);
+    let report = inspect_q16_archive_normal_sources_53rz(&path, "Project.zon").unwrap();
+    assert_eq!(report.normal_sources.len(), 1);
+    assert_eq!(report.materials.ecosystems.len(), 2);
+    let source = &report.normal_sources[0];
+    assert_eq!(source.member, "Wind.DDS");
+    assert_eq!(source.dds_format, "32-bit");
+    assert_eq!(source.dimensions, [2, 2]);
+    assert_eq!(source.rgba_min, [0, 16, 64, 128]);
+    assert_eq!(source.rgba_max, [255; 4]);
+    assert_eq!(source.blue_below_midpoint_samples, 2);
+    assert_eq!(source.rg_outside_unit_disk_samples, 2);
+    assert_eq!(source.ag_outside_unit_disk_samples, 2);
+
+    let (_tmp, path) = fixture(b"DDS ");
+    assert!(inspect_q16_archive_materials_53rz(&path, "Project.zon").is_ok());
+    let error = inspect_q16_archive_normal_sources_53rz(&path, "Project.zon").unwrap_err();
+    assert!(format!("{error:#}").contains("truncated DDS header"));
+}
+
 fn solid_bc1(color: u16) -> [u8; 136] {
     let mut bytes = [0; 136];
     bytes[..4].copy_from_slice(b"DDS ");
