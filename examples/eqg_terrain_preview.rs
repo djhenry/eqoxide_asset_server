@@ -1,7 +1,10 @@
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
 use eqoxide_asset_server::{
-    eqg::terrain_source::{build_q16_archive_visual_preview_53rz, Q16PreviewRegion},
+    eqg::terrain_source::{
+        build_q16_archive_visual_preview_with_cover_aliases_53rz, Q16CoverMapAlias,
+        Q16PreviewRegion,
+    },
     static_scene::{write_static_visual_with_material_policy, StaticMaterialPolicy},
 };
 use std::{io::Write, path::PathBuf};
@@ -20,6 +23,9 @@ struct Arguments {
     /// Base-color texture side in texels.
     #[arg(long, default_value_t = 64)]
     texture_side: u32,
+    /// Explicit replacement for a missing cover map, as REQUESTED.dds=MEMBER.dds. Repeatable.
+    #[arg(long, value_parser = cover_map_alias)]
+    cover_map_alias: Vec<Q16CoverMapAlias>,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -32,6 +38,16 @@ fn tile_coordinate(value: &str) -> Result<[i32; 2]> {
     ])
 }
 
+fn cover_map_alias(value: &str) -> Result<Q16CoverMapAlias> {
+    let (requested, provider) = value
+        .split_once('=')
+        .context("expected REQUESTED.dds=MEMBER.dds")?;
+    Ok(Q16CoverMapAlias {
+        requested: requested.to_owned(),
+        provider: provider.to_owned(),
+    })
+}
+
 fn main() -> Result<()> {
     let args = Arguments::parse();
     if args.output.try_exists()? {
@@ -40,7 +56,7 @@ fn main() -> Result<()> {
             "output aliases the source archive"
         );
     }
-    let preview = build_q16_archive_visual_preview_53rz(
+    let preview = build_q16_archive_visual_preview_with_cover_aliases_53rz(
         &args.archive,
         &args.descriptor_member,
         Q16PreviewRegion {
@@ -48,6 +64,7 @@ fn main() -> Result<()> {
             max: args.max_tile,
         },
         args.texture_side,
+        &args.cover_map_alias,
     )?;
     let report = write_static_visual_with_material_policy(
         &preview.scene,

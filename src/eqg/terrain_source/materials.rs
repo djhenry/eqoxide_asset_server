@@ -13,6 +13,76 @@ const MAX_ECO_BYTES: usize = 64 * 1024;
 const MAX_ECOSYSTEMS: usize = 256;
 const MAX_TEXTURE_LAYERS: usize = 16;
 
+/// Explicit substitution for a missing q16 cover DDS using an existing archive member.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Q16CoverMapAlias {
+    pub requested: String,
+    pub provider: String,
+}
+
+#[derive(Default)]
+pub(super) struct CoverMapBindings {
+    declared: BTreeMap<String, String>,
+    used: BTreeSet<Q16CoverMapAlias>,
+}
+
+impl CoverMapBindings {
+    pub fn new(
+        aliases: &[Q16CoverMapAlias],
+        archive: &Archive,
+        limits: &ArchiveLimits,
+    ) -> Result<Self> {
+        let mut bindings = Self::default();
+        for alias in aliases {
+            safe_name(&alias.requested, limits.max_name_bytes)?;
+            ensure!(
+                is_dds(&alias.requested) && is_dds(&alias.provider),
+                "cover-map alias must name two DDS archive members"
+            );
+            let key = alias.requested.to_ascii_lowercase();
+            ensure!(
+                !archive.members.contains_key(&key),
+                "cover-map alias cannot replace existing member {:?}",
+                alias.requested
+            );
+            let provider = archive.exact(&alias.provider, limits.max_name_bytes)?.0;
+            ensure!(
+                bindings.declared.insert(key, provider).is_none(),
+                "duplicate cover-map alias for {:?}",
+                alias.requested
+            );
+        }
+        Ok(bindings)
+    }
+
+    fn resolve(
+        &mut self,
+        requested: &str,
+        archive: &Archive,
+        limits: &ArchiveLimits,
+    ) -> Result<String> {
+        safe_name(requested, limits.max_name_bytes)?;
+        ensure!(is_dds(requested), "*COVERMAP must name a DDS member");
+        if let Some(provider) = self.declared.get(&requested.to_ascii_lowercase()) {
+            self.used.insert(Q16CoverMapAlias {
+                requested: requested.to_owned(),
+                provider: provider.clone(),
+            });
+            return Ok(provider.clone());
+        }
+        Ok(archive.exact(requested, limits.max_name_bytes)?.0)
+    }
+
+    pub fn used(self) -> Vec<Q16CoverMapAlias> {
+        self.used.into_iter().collect()
+    }
+}
+
+fn is_dds(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("dds"))
+}
+
 /// Source references and controls for a future material bake.
 #[derive(Debug, Serialize)]
 pub struct TerrainMaterialSources {
@@ -78,13 +148,20 @@ pub(super) fn bind_materials(
     archive: &mut Archive,
     limits: &ArchiveLimits,
 ) -> Result<TerrainMaterialSources> {
-    bind_materials_for(dat, archive, limits, |_| true)
+    bind_materials_for(
+        dat,
+        archive,
+        limits,
+        &mut CoverMapBindings::default(),
+        |_| true,
+    )
 }
 
 pub(super) fn bind_materials_for(
     dat: &PackedV21<'_>,
     archive: &mut Archive,
     limits: &ArchiveLimits,
+    covers: &mut CoverMapBindings,
     includes: impl Fn([i32; 2]) -> bool,
 ) -> Result<TerrainMaterialSources> {
     let mut ecosystems = Vec::new();
@@ -120,7 +197,7 @@ pub(super) fn bind_materials_for(
                         ecosystems.len() < MAX_ECOSYSTEMS,
                         "terrain ecosystem limit exceeded"
                     );
-                    let source = bind_ecosystem(archive, limits, &format!("{name}.eco"))
+                    let source = bind_ecosystem(archive, limits, &format!("{name}.eco"), covers)
                         .with_context(|| format!("ecosystem {name:?} on tile {coordinate:?}"))?;
                     let index = ecosystems.len();
                     ecosystems.push(source);
@@ -151,6 +228,7 @@ fn bind_ecosystem(
     archive: &mut Archive,
     limits: &ArchiveLimits,
     requested: &str,
+    covers: &mut CoverMapBindings,
 ) -> Result<EcosystemSource> {
     let (member, _) = archive.exact(requested, limits.max_name_bytes)?;
     let bytes = archive.read(&member, MAX_ECO_BYTES)?;
@@ -201,7 +279,7 @@ fn bind_ecosystem(
             }
             RecordKind::EndLayer if texture_part => {
                 texture_layers.push(
-                    bind_texture_layer(name, &fields, archive, limits)
+                    bind_texture_layer(name, &fields, archive, limits, covers)
                         .with_context(|| format!("texture layer {name:?}"))?,
                 );
                 fields.clear();
@@ -225,6 +303,7 @@ fn bind_texture_layer(
     fields: &BTreeMap<&str, &str>,
     archive: &Archive,
     limits: &ArchiveLimits,
+    covers: &mut CoverMapBindings,
 ) -> Result<TextureLayerSource> {
     let field = |key: &str| {
         fields
@@ -256,11 +335,7 @@ fn bind_texture_layer(
     };
     let member = |key: &str| {
         let name = field(key)?;
-        ensure!(
-            name.rsplit_once('.')
-                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("dds")),
-            "{key} must name a DDS member"
-        );
+        ensure!(is_dds(name), "{key} must name a DDS member");
         Ok(archive.exact(name, limits.max_name_bytes)?.0)
     };
     let repeat = |key: &str| {
@@ -298,7 +373,7 @@ fn bind_texture_layer(
     );
     Ok(TextureLayerSource {
         name: name.to_owned(),
-        cover_member: member("*COVERMAP")?,
+        cover_member: covers.resolve(field("*COVERMAP")?, archive, limits)?,
         detail_member: member("*DETAILMAP")?,
         normal_member: member("*NORMALMAP")?,
         detail_repeat: repeat("*DETAILREPEAT")?,

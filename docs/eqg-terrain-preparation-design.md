@@ -274,3 +274,9 @@ report records the bake revision, emitted geometry, padding and shared
 surface counts. This preview covers terrain geometry and base color.
 Live acceptance still includes shading across tile borders, terrain
 normal maps, zone objects, collision and water.
+
+For an explicitly selected substitute for a missing cover texture, add
+`--cover-map-alias REQUESTED.dds=MEMBER.dds`. The provider must exist
+in the selected archive. An alias applies only to the ECO cover-map
+role and only when the requested member is absent. The report lists
+applied aliases and the bake revision binds those choices.

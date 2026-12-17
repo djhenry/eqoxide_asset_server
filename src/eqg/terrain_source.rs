@@ -26,13 +26,15 @@ pub use coverage::{
     Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage,
 };
 pub use materials::{
-    BlendMapSource, EcosystemSource, MaterialInterval, TerrainMaterialSources, TextureLayerSource,
-    TileLayerSource, TileMaterialSources,
+    BlendMapSource, EcosystemSource, MaterialInterval, Q16CoverMapAlias, TerrainMaterialSources,
+    TextureLayerSource, TileLayerSource, TileMaterialSources,
 };
 pub use q16::{
-    build_q16_archive_visual_preview_53rz, inspect_q16_archive_base_coverage_53rz,
-    inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
-    inspect_q16_archive_materials_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
+    build_q16_archive_visual_preview_53rz,
+    build_q16_archive_visual_preview_with_cover_aliases_53rz,
+    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_diffuse_boundary_53rz,
+    inspect_q16_archive_filtered_diffuse_boundary_53rz, inspect_q16_archive_materials_53rz,
+    inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
     prepare_explicit_q16_project_53rz, ProjectExtents, Q16SourceDiagnostic,
