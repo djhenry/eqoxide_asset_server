@@ -1,13 +1,22 @@
 use anyhow::{ensure, Context, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_with_cover_aliases_53rz, Q16CoverMapAlias,
-        Q16PreviewRegion,
+        build_q16_archive_visual_preview_with_options_53rz, Q16CoverMapAlias, Q16NormalMapY,
+        Q16PreviewOptions, Q16PreviewRegion,
     },
-    static_scene::{write_static_visual_with_material_policy, StaticMaterialPolicy},
+    static_scene::{
+        write_static_visual_with_pbr_bindings, StaticMaterialPolicy, StaticMaterialProfile,
+        StaticPbrBindings,
+    },
 };
-use std::{io::Write, path::PathBuf};
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum NormalMapY {
+    DecreasingV,
+    IncreasingV,
+}
 
 /// Bake an explicitly selected q16-v21 terrain region as an offline PBR GLB.
 #[derive(Debug, Parser)]
@@ -26,6 +35,9 @@ struct Arguments {
     /// Explicit replacement for a missing cover map, as REQUESTED.dds=MEMBER.dds. Repeatable.
     #[arg(long, value_parser = cover_map_alias)]
     cover_map_alias: Vec<Q16CoverMapAlias>,
+    /// Bake RGB normal maps using the declared direction of positive green in the source image.
+    #[arg(long, value_enum)]
+    normal_map_y: Option<NormalMapY>,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -56,7 +68,7 @@ fn main() -> Result<()> {
             "output aliases the source archive"
         );
     }
-    let preview = build_q16_archive_visual_preview_with_cover_aliases_53rz(
+    let preview = build_q16_archive_visual_preview_with_options_53rz(
         &args.archive,
         &args.descriptor_member,
         Q16PreviewRegion {
@@ -64,11 +76,22 @@ fn main() -> Result<()> {
             max: args.max_tile,
         },
         args.texture_side,
-        &args.cover_map_alias,
+        Q16PreviewOptions {
+            cover_map_aliases: &args.cover_map_alias,
+            normal_map_y: args.normal_map_y.map(|orientation| match orientation {
+                NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
+                NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,
+            }),
+        },
     )?;
-    let report = write_static_visual_with_material_policy(
+    let report = write_static_visual_with_pbr_bindings(
         &preview.scene,
         &StaticMaterialPolicy::default(),
+        StaticMaterialProfile::ScalarPbrV1,
+        StaticPbrBindings {
+            emission: &BTreeMap::new(),
+            normal_textures: &preview.normal_textures,
+        },
         &preview.bake_revision,
         &args.output,
     )?;

@@ -877,20 +877,16 @@ fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     }
 }
 
-#[test]
-fn q16_normal_source_inspection_decodes_each_bound_dds_once() {
-    use eqoxide_asset_server::eqg::terrain_source::{
-        inspect_q16_archive_materials_53rz, inspect_q16_archive_normal_sources_53rz,
-    };
-
+fn rgba32_dds(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+    assert_eq!(pixels.len() as u32, width * height);
     let mut dds = vec![0; 128];
     dds[..4].copy_from_slice(b"DDS ");
     for (offset, word) in [
         (4, 124u32),
         (8, 0x100f),
-        (12, 2),
-        (16, 2),
-        (20, 8),
+        (12, height),
+        (16, width),
+        (20, 4 * width),
         (76, 32),
         (80, 0x41),
         (88, 32),
@@ -902,14 +898,28 @@ fn q16_normal_source_inspection_decodes_each_bound_dds_once() {
     ] {
         dds[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
     }
-    for [r, g, b, a] in [
-        [128, 128, 255, 255],
-        [255, 255, 64, 128],
-        [44, 147, 127, 128],
-        [0, 16, 128, 128],
-    ] {
+    for &[r, g, b, a] in pixels {
         dds.extend_from_slice(&[b, g, r, a]);
     }
+    dds
+}
+
+#[test]
+fn q16_normal_source_inspection_decodes_each_bound_dds_once() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_materials_53rz, inspect_q16_archive_normal_sources_53rz,
+    };
+
+    let dds = rgba32_dds(
+        2,
+        2,
+        &[
+            [128, 128, 255, 255],
+            [255, 255, 64, 128],
+            [44, 147, 127, 128],
+            [0, 16, 128, 128],
+        ],
+    );
     let dat = dat_v21_with_layers(&[([100_000, 100_000], None)], &["Ground", "Overlay"]);
     let eco = ecosystem(&[("Sand", "cover.dds")]);
     let fixture = |normal: &[u8]| {
@@ -962,6 +972,115 @@ fn solid_bc1(color: u16) -> [u8; 136] {
     }
     bytes[128..130].copy_from_slice(&color.to_le_bytes());
     bytes
+}
+
+#[test]
+fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16NormalMapY, Q16PreviewOptions,
+            Q16PreviewRegion,
+        },
+        static_scene::{
+            write_static_visual_with_pbr_bindings, StaticMaterialProfile, StaticPbrBindings,
+        },
+    };
+
+    let min = [100_000, 100_000];
+    let max = [100_001, 100_000];
+    let dat = dat_v21_with_layers(&[(min, None), (max, None)], &["Ground", "Overlay"]);
+    let ground =
+        ecosystem(&[("Ground", "cover.dds")]).replace("*NORMALREPEAT 12", "*NORMALREPEAT 2");
+    let overlay = ecosystem(&[("Overlay", "cover.dds")]).replace("wind.dds", "grass.dds");
+    let normal = rgba32_dds(2, 1, &[[32, 128, 230, 0], [224, 128, 230, 255]]);
+    let overlay_normal = |blue| rgba32_dds(1, 1, &[[128, 204, blue, 55]]);
+    let fixture = |blue| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("Ground.eco", ground.as_bytes()),
+            ("Overlay.eco", overlay.as_bytes()),
+            ("cover.dds", &solid_bc1(0xffff)),
+            ("dust.dds", &solid_bc1(0xffff)),
+            ("wind.dds", &normal),
+            ("grass.dds", &overlay_normal(blue)),
+        ])
+    };
+    let bake = |path: &std::path::Path, normal_map_y| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            path,
+            "Project.zon",
+            Q16PreviewRegion { min, max },
+            33,
+            Q16PreviewOptions {
+                normal_map_y,
+                ..Default::default()
+            },
+        )
+    };
+    let (tmp, path) = fixture(230);
+    let plain = bake(&path, None).unwrap();
+    let upward = bake(&path, Some(Q16NormalMapY::DecreasingV)).unwrap();
+    let downward = bake(&path, Some(Q16NormalMapY::IncreasingV)).unwrap();
+    assert!(plain.normal_textures.is_empty());
+    assert_ne!(plain.bake_revision, upward.bake_revision);
+    assert_ne!(upward.bake_revision, downward.bake_revision);
+    for (index, material) in upward.scene.materials.iter().enumerate() {
+        let color = material.texture_index.unwrap();
+        let normal = upward.normal_textures[&index].texture_index;
+        assert_eq!([color, normal], [2 * index, 2 * index + 1]);
+        assert_eq!(
+            upward.scene.textures[color].png_bytes,
+            plain.scene.textures[index].png_bytes
+        );
+    }
+    let pixels = |preview: &eqoxide_asset_server::eqg::terrain_source::Q16TerrainVisualPreview| {
+        image::load_from_memory(&preview.scene.textures[1].png_bytes)
+            .unwrap()
+            .into_rgb8()
+    };
+    let up = pixels(&upward);
+    let down = pixels(&downward);
+    assert_eq!(up.get_pixel(0, 0).0, [128, 128, 255]);
+    assert_eq!(up.get_pixel(32, 32).0, [128, 204, 230]);
+    assert_eq!(down.get_pixel(32, 32).0, [128, 51, 230]);
+    // At x = 4 and 12, normal repeat 2 hits opposite texel centers.
+    // The partial DAT mask takes 8/255 and 24/255 of the overlay there.
+    assert_eq!(up.get_pixel(4, 0).0, [42, 130, 222]);
+    assert_eq!(up.get_pixel(12, 0).0, [210, 135, 224]);
+
+    let file = tmp.path().join("normal.glb");
+    let report = write_static_visual_with_pbr_bindings(
+        &upward.scene,
+        &Default::default(),
+        StaticMaterialProfile::ScalarPbrV1,
+        StaticPbrBindings {
+            emission: &Default::default(),
+            normal_textures: &upward.normal_textures,
+        },
+        &upward.bake_revision,
+        &file,
+    )
+    .unwrap();
+    assert!(report
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == "pbr-normal-texture-v1"));
+    let (doc, _, images) = gltf::import(&file).unwrap();
+    for (index, material) in doc.materials().enumerate() {
+        let binding = material.normal_texture().unwrap();
+        assert_eq!(binding.texture().index(), 2 * index + 1);
+        assert_eq!(binding.tex_coord(), 0);
+        assert_eq!(binding.scale(), 1.);
+        let image = &images[binding.texture().source().index()];
+        assert_eq!([image.width, image.height], [33, 33]);
+    }
+
+    let (_tmp, invalid_path) = fixture(127);
+    assert!(bake(&invalid_path, None).is_ok());
+    let error = bake(&invalid_path, Some(Q16NormalMapY::DecreasingV)).unwrap_err();
+    assert!(format!("{error:#}").contains("blue below the tangent plane"));
 }
 
 #[test]
