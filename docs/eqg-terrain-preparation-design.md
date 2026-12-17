@@ -183,11 +183,13 @@ with byte 128 as neutral and uses the authored detail repeats. The
 bilinear sampler wraps each image with the same phase on adjoining
 tiles. The result uses RGB for the opaque surface.
 
-Within each ecosystem the underlying texture layer must fully cover the
-sample. Later texture layers blend over it using their height and slope
-eligibility. DAT masks then apply the ordered ecosystem overlays.
-Blending is in linear light. The report counts differences between the
-final 8-bit sRGB samples and records the largest channel difference.
+The first texture layer of the DAT base ecosystem must fully cover the
+sample. For each overlay ecosystem, its texture layers composite in order
+using their height and slope eligibility as opacity. The DAT mask scales
+the combined overlay's coverage once. Any uncovered portion reveals the
+color underneath. Blending is in linear light. The report counts
+differences between the final 8-bit sRGB samples and records the largest
+channel difference.
 
 Named blend maps shape the partial eligibility of an ECO layer before
 DAT overlays. The diffuse sampler accepts uncompressed 8-bit BMPs

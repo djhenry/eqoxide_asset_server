@@ -276,15 +276,14 @@ impl<'a> DiffuseProbe<'a> {
         side: u32,
         shared: bool,
     ) -> Result<SampleColors> {
-        let mut rgb = self.ecosystem(tile.base, point, side, sample, shared)?;
+        let (mut rgb, _) = self.ecosystem(tile.base, point, side, sample, shared, true)?;
         for (ecosystem, mask) in &tile.overlays {
-            let alpha = super::overlay::mask_alpha(mask, point, side);
-            if alpha > 0. {
-                blend(
-                    &mut rgb,
-                    self.ecosystem(*ecosystem, point, side, sample, shared)?,
-                    alpha,
-                );
+            let mask = super::overlay::mask_alpha(mask, point, side);
+            if mask > 0. {
+                let (color, uncovered) =
+                    self.ecosystem(*ecosystem, point, side, sample, shared, false)?;
+                // The ecosystem RGB is already weighted by its texture-layer coverage.
+                blend(&mut rgb, color, 1. - mask * (1. - uncovered), mask);
             }
         }
         Ok(rgb)
@@ -297,7 +296,8 @@ impl<'a> DiffuseProbe<'a> {
         side: u32,
         sample: SurfaceSample,
         shared: bool,
-    ) -> Result<SampleColors> {
+        require_opaque_base: bool,
+    ) -> Result<(SampleColors, f64)> {
         let source = &self.materials.ecosystems[ecosystem];
         // Each box-filtered sample can integrate up to nine rectangles, each
         // obtained from four integral values.
@@ -325,9 +325,7 @@ impl<'a> DiffuseProbe<'a> {
         *remaining -= cost;
         let degrees = sample.cosine.acos().to_degrees();
         let mut layers = source.texture_layers.iter();
-        let first = layers
-            .next()
-            .context("missing base ecosystem texture layer")?;
+        let first = layers.next().context("missing ecosystem texture layer")?;
         let eligibility = |layer: &super::super::TextureLayerSource| {
             let weight = interval_weight(&layer.height, sample.height)
                 * interval_weight(&layer.slope, degrees);
@@ -343,8 +341,9 @@ impl<'a> DiffuseProbe<'a> {
                 weight
             }
         };
+        let first_weight = eligibility(first);
         ensure!(
-            eligibility(first) == 1.,
+            !require_opaque_base || first_weight == 1.,
             "underlying texture layer in {:?} does not fully cover a terrain sample",
             source.member
         );
@@ -373,20 +372,25 @@ impl<'a> DiffuseProbe<'a> {
                 .unwrap_or([0.; 3]);
             [cover, modulate(detail), filtered]
         };
-        let mut rgb = colors(first);
+        let mut rgb = [[0.; 3]; 3];
+        let mut uncovered = 1. - first_weight;
+        if first_weight > 0. {
+            rgb = colors(first).map(|color| color.map(|value| value * first_weight));
+        }
         for layer in layers {
             let alpha = eligibility(layer);
             if alpha > 0. {
-                blend(&mut rgb, colors(layer), alpha);
+                blend(&mut rgb, colors(layer), 1. - alpha, alpha);
+                uncovered *= 1. - alpha;
             }
         }
-        Ok(rgb)
+        Ok((rgb, uncovered))
     }
 }
 
-fn blend(dst: &mut SampleColors, src: SampleColors, alpha: f64) {
+fn blend(dst: &mut SampleColors, src: SampleColors, dst_weight: f64, src_weight: f64) {
     for (dst, src) in dst.iter_mut().flatten().zip(src.into_iter().flatten()) {
-        *dst = *dst * (1. - alpha) + src * alpha;
+        *dst = *dst * dst_weight + src * src_weight;
     }
 }
 

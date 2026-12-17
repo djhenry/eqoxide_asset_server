@@ -979,6 +979,71 @@ fn q16_preview_cover_aliases_are_explicit_and_record_applied_providers() {
     }
 }
 
+#[test]
+fn q16_preview_composites_partial_ecosystems_over_opaque_terrain() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_53rz, Q16PreviewRegion,
+    };
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_heights(&[(tile, None)], &["Ground", "Overlay"], |_, x, _| {
+        if x < 8 {
+            -10.
+        } else {
+            5.
+        }
+    });
+    let ground = ecosystem(&[("Ground", "red.dds")]);
+    let overlay = ecosystem(&[
+        ("Excluded", "white.dds"),
+        ("Blue", "blue.dds"),
+        ("Green", "green.dds"),
+    ])
+    .replace("*MINHEIGHT -80", "*MINHEIGHT 10")
+    .replace(
+        "*LAYER Excluded\n*MINHEIGHT 10",
+        "*LAYER Excluded\n*MINHEIGHT 40",
+    );
+    let build = |ground: &str| {
+        let (_tmp, path) = archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("Ground.eco", ground.as_bytes()),
+            ("Overlay.eco", overlay.as_bytes()),
+            ("white.dds", &solid_bc1(0xffff)),
+            ("red.dds", &solid_bc1(0xf800)),
+            ("blue.dds", &solid_bc1(0x001f)),
+            ("green.dds", &solid_bc1(0x07e0)),
+            ("dust.dds", &solid_bc1(0xffff)),
+            ("wind.dds", b"normal"),
+        ]);
+        build_q16_archive_visual_preview_53rz(
+            &path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tile,
+                max: tile,
+            },
+            33,
+        )
+    };
+    let preview = build(&ground).unwrap();
+    let pixels = image::load_from_memory(&preview.scene.textures[0].png_bytes)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0]);
+    assert_eq!(pixels.get_pixel(0, 32).0, [255, 0, 0]);
+    // The second and third overlay layers each have 50% eligibility.
+    // With a full DAT mask, their linear weights are 25% blue and 50% green.
+    assert_eq!(pixels.get_pixel(32, 32).0, [137, 188, 137]);
+    // The DAT mask scales the completed overlay once (64 / 255 at this corner).
+    assert_eq!(pixels.get_pixel(32, 0).0, [233, 99, 71]);
+
+    let incomplete_base = ground.replace("*MINHEIGHT -80", "*MINHEIGHT 10");
+    let error = build(&incomplete_base).unwrap_err();
+    assert!(format!("{error:#}").contains("does not fully cover a terrain sample"));
+}
+
 fn blend_bmp() -> Vec<u8> {
     const OFFSET: usize = 54 + 256 * 4;
     let mut bytes = vec![0; OFFSET + 8];
