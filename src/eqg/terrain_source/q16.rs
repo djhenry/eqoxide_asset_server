@@ -4,6 +4,7 @@ use super::coverage::{
     OverlayBoundaryCoverage, PreviewBakeStats, Q16PreviewRegion, SharedBoundaryCoverage,
 };
 use super::materials::{bind_materials, Q16CoverMapAlias, TerrainMaterialSources};
+use super::normal_sources::{inspect_normal_sources, NormalTextureSource};
 use super::{
     bind_explicit, dat_limits, decode_tiles, finish_source, inspect_archive, invalid, summarize,
     tile_bounds, validate_dat_end, BoundProject, NamedSource, Profile, SourceError, SourceLimits,
@@ -58,6 +59,15 @@ pub struct Q16TerrainMaterialReport {
     pub schema: &'static str,
     pub terrain: Q16TerrainArchiveReport,
     pub materials: TerrainMaterialSources,
+}
+
+/// Bound normal resources and decoded base-level channel statistics.
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainNormalSourceReport {
+    pub schema: &'static str,
+    pub terrain: Q16TerrainArchiveReport,
+    pub materials: TerrainMaterialSources,
+    pub normal_sources: Vec<NormalTextureSource>,
 }
 
 /// Geometry, materials and base-layer coverage from one archive snapshot.
@@ -190,6 +200,25 @@ pub fn inspect_q16_archive_materials_53rz(
         schema: "eqg-terrain-q16-v21-material-sources-v1",
         terrain,
         materials,
+    })
+}
+
+/// Inspect each distinct normal DDS referenced by the archive's bound ecosystems.
+pub fn inspect_q16_archive_normal_sources_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<Q16TerrainNormalSourceReport> {
+    let (terrain, (materials, normal_sources)) =
+        inspect_q16(path, descriptor_member, |source, archive, limits| {
+            let materials = bind_materials(&source.dat, archive, limits)?;
+            let normal_sources = inspect_normal_sources(&materials, archive)?;
+            Ok((materials, normal_sources))
+        })?;
+    Ok(Q16TerrainNormalSourceReport {
+        schema: "eqg-terrain-q16-v21-normal-sources-v1",
+        terrain,
+        materials,
+        normal_sources,
     })
 }
 

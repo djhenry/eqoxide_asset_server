@@ -108,6 +108,20 @@ Named layering maps, child texture layers and missing or duplicate
 required data cause refusal. The report validates provider references. Texture decoding,
 material weights, mesh UVs and preview rendering are later stages.
 
+### Normal texture source inspection
+
+Add `--normal-sources` to the q16 materials invocation to decode the
+distinct bound ECO normal DDS providers. The report lists the DDS format,
+dimensions, and decoded RGBA ranges at the base level. It counts blue
+samples below the encoded tangent-plane midpoint and XY samples outside
+the unit disk for both red/green and alpha/green. The counts use the raw
+8-bit grid, including excursions caused by quantization or compression.
+
+These measurements help distinguish candidate encodings on the same
+inputs. Channel meaning, axis orientation, and rendering need separate
+validation with reference textures. This diagnostic uses the existing
+material bindings and shared static DDS decoder.
+
 ### Base ecosystem coverage inspection
 
 Add `--base-coverage-grid 64` to the q16 materials invocation to
