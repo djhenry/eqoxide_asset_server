@@ -3,7 +3,7 @@ use super::coverage::{
     BaseTerrainCoverage, DiffuseBoundaryCoverage, DiffuseProbe, DiffuseSampling,
     OverlayBoundaryCoverage, PreviewBakeStats, Q16PreviewRegion, SharedBoundaryCoverage,
 };
-use super::materials::{bind_materials, TerrainMaterialSources};
+use super::materials::{bind_materials, Q16CoverMapAlias, TerrainMaterialSources};
 use super::{
     bind_explicit, dat_limits, decode_tiles, finish_source, inspect_archive, invalid, summarize,
     tile_bounds, validate_dat_end, BoundProject, NamedSource, Profile, SourceError, SourceLimits,
@@ -109,16 +109,25 @@ pub fn build_q16_archive_visual_preview_53rz(
     region: Q16PreviewRegion,
     side: u32,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
+    build_q16_archive_visual_preview_with_cover_aliases_53rz(
+        path,
+        descriptor_member,
+        region,
+        side,
+        &[],
+    )
+}
+
+/// Prepare a q16 terrain preview with explicit substitutes for missing cover DDS members.
+pub fn build_q16_archive_visual_preview_with_cover_aliases_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    region: Q16PreviewRegion,
+    side: u32,
+    aliases: &[Q16CoverMapAlias],
+) -> anyhow::Result<Q16TerrainVisualPreview> {
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
-        let (scene, stats) = build_preview_scene(
-            &source.prepared,
-            source.metadata.units.value,
-            &source.dat,
-            limits,
-            region,
-            side,
-            archive,
-        )?;
+        let (scene, stats) = build_preview_scene(source, limits, region, side, archive, aliases)?;
         let mut revision = blake3::Hasher::new();
         revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v1\0");
         revision.update(archive.snapshot.hash.as_bytes());
@@ -126,6 +135,13 @@ pub fn build_q16_archive_visual_preview_53rz(
         revision.update(&side.to_le_bytes());
         for coordinate in region.min.into_iter().chain(region.max) {
             revision.update(&coordinate.to_le_bytes());
+        }
+        for alias in &stats.cover_map_aliases {
+            revision.update(b"cover-map-alias\0");
+            for member in [&alias.requested, &alias.provider] {
+                revision.update(&(member.len() as u32).to_le_bytes());
+                revision.update(member.as_bytes());
+            }
         }
         Ok(Q16TerrainVisualPreview {
             scene,

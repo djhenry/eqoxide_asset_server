@@ -897,6 +897,88 @@ fn solid_bc1(color: u16) -> [u8; 136] {
     bytes
 }
 
+#[test]
+fn q16_preview_cover_aliases_are_explicit_and_record_applied_providers() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_with_cover_aliases_53rz, Q16CoverMapAlias,
+        Q16PreviewRegion,
+    };
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
+    let eco = ecosystem(&[("Sand", "missing.dds")]);
+    let (_tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ground.eco", eco.as_bytes()),
+        ("white.dds", &solid_bc1(0xffff)),
+        ("red.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", b"normal"),
+    ]);
+    let build = |aliases: &[Q16CoverMapAlias]| {
+        build_q16_archive_visual_preview_with_cover_aliases_53rz(
+            &path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tile,
+                max: tile,
+            },
+            33,
+            aliases,
+        )
+    };
+    let alias = |requested: &str, provider: &str| Q16CoverMapAlias {
+        requested: requested.to_owned(),
+        provider: provider.to_owned(),
+    };
+
+    let missing = build(&[]).unwrap_err();
+    assert!(format!("{missing:#}").contains("missing archive member"));
+
+    let white = build(&[alias("MiSsing.DDS", "WHITE.dds")]).unwrap();
+    assert_eq!(
+        white.stats.cover_map_aliases,
+        [alias("missing.dds", "white.dds")]
+    );
+    let red = build(&[alias("missing.dds", "red.dds")]).unwrap();
+    for (preview, expected) in [(&white, [255, 255, 255]), (&red, [255, 0, 0])] {
+        let pixels = image::load_from_memory(&preview.scene.textures[0].png_bytes)
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(pixels.get_pixel(16, 16).0, expected);
+    }
+    assert_ne!(white.bake_revision, red.bake_revision);
+
+    let with_unused = build(&[
+        alias("unused.dds", "red.dds"),
+        alias("missing.dds", "white.dds"),
+    ])
+    .unwrap();
+    assert_eq!(
+        with_unused.stats.cover_map_aliases,
+        white.stats.cover_map_aliases
+    );
+    assert_eq!(with_unused.bake_revision, white.bake_revision);
+    for (aliases, message) in [
+        (
+            vec![alias("missing.dds", "nowhere.dds")],
+            "missing archive member",
+        ),
+        (vec![alias("white.dds", "red.dds")], "existing member"),
+        (
+            vec![
+                alias("missing.dds", "white.dds"),
+                alias("MISSING.DDS", "red.dds"),
+            ],
+            "duplicate",
+        ),
+    ] {
+        let error = build(&aliases).unwrap_err();
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+}
+
 fn blend_bmp() -> Vec<u8> {
     const OFFSET: usize = 54 + 256 * 4;
     let mut bytes = vec![0; OFFSET + 8];

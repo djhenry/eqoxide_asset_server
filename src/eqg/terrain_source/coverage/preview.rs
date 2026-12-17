@@ -9,7 +9,10 @@ use crate::{
     eqg::{
         archive::{Archive, ArchiveLimits},
         terrain_initial_load::Q16PreparedTile,
-        terrain_source::{materials::bind_materials_for, TILE_COORDINATE_BIAS},
+        terrain_source::{
+            materials::{bind_materials_for, CoverMapBindings, Q16CoverMapAlias},
+            TerrainSource, TILE_COORDINATE_BIAS,
+        },
     },
     source_material::encode_static_texture,
     static_scene::{
@@ -50,17 +53,20 @@ pub struct PreviewBakeStats {
     pub emitted_triangles: usize,
     pub padded_texels: usize,
     pub shared_surfaces: BoundaryReconciliation,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cover_map_aliases: Vec<Q16CoverMapAlias>,
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
-    prepared: &[Q16PreparedTile],
-    units: f32,
-    dat: &PackedV21<'_>,
+    source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
     limits: &ArchiveLimits,
     region: Q16PreviewRegion,
     side: u32,
     archive: &mut Archive,
+    aliases: &[Q16CoverMapAlias],
 ) -> Result<(StaticScene, PreviewBakeStats)> {
+    let prepared = &source.prepared;
+    let units = source.metadata.units.value;
     ensure!(
         (0..2).all(|axis| region.min[axis] <= region.max[axis]),
         "reversed terrain preview bounds"
@@ -92,11 +98,12 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         "terrain preview texel budget exceeded"
     );
 
-    let materials = bind_materials_for(dat, archive, limits, |tile| {
+    let mut covers = CoverMapBindings::new(aliases, archive, limits)?;
+    let materials = bind_materials_for(&source.dat, archive, limits, &mut covers, |tile| {
         selected_coordinates.contains(&tile)
     })?;
     let mut probe = DiffuseProbe::new(&materials, archive, DiffuseSampling::Filtered)?;
-    let masks = bind_masks(dat, &materials)?;
+    let masks = bind_masks(&source.dat, &materials)?;
     let neighbors = prepared
         .iter()
         .filter(|tile| region.contains(tile.coordinate(), 1));
@@ -144,6 +151,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         emitted_triangles: 0,
         padded_texels: 0,
         shared_surfaces,
+        cover_map_aliases: covers.used(),
     };
     for tile in prepared.iter().filter(|tile| selected(tile)) {
         let coordinate = tile.coordinate();
