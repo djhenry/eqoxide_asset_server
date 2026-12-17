@@ -358,3 +358,112 @@ fn static_emission_can_share_the_base_color_texture_without_duplicate_payloads()
     assert_eq!(doc["images"].as_array().unwrap().len(), 1);
     assert!(gltf::Gltf::open(&file).is_ok());
 }
+
+#[test]
+fn writer_gates_uv0_normal_textures_and_preserves_existing_artifacts() {
+    use eqoxide_asset_server::static_scene::{
+        write_static_visual_with_pbr_bindings, StaticEmission, StaticNormalTexture,
+        StaticPbrBindings, StaticTexture,
+    };
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("normal.glb");
+    let mut scene = scene(StaticAlphaMode::Opaque);
+    let mut png = std::io::Cursor::new(Vec::new());
+    let pixel = [204, 128, 230];
+    image::RgbImage::from_pixel(1, 1, image::Rgb(pixel))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    scene.textures.push(StaticTexture {
+        name: "authored normal".into(),
+        png_bytes: png.into_inner(),
+    });
+    let policy = StaticMaterialPolicy::default();
+    let profile = StaticMaterialProfile::ScalarPbrV1;
+    write_static_visual_with_surface_profile(&scene, &policy, profile, REV, &file).unwrap();
+    let plain = std::fs::read(&file).unwrap();
+    let emit = |policy: &StaticMaterialPolicy,
+                emission: &BTreeMap<usize, StaticEmission>,
+                normal_textures: &BTreeMap<usize, StaticNormalTexture>| {
+        write_static_visual_with_pbr_bindings(
+            &scene,
+            policy,
+            profile,
+            StaticPbrBindings {
+                emission,
+                normal_textures,
+            },
+            REV,
+            &file,
+        )
+    };
+    emit(&policy, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), plain);
+
+    let normal = StaticNormalTexture {
+        texture_index: 0,
+        scale: 0.65,
+    };
+    let normal_textures = BTreeMap::from([(0, normal)]);
+    let emission = BTreeMap::from([(
+        0,
+        StaticEmission {
+            factor: [0.2, 0.1, 0.],
+            texture_index: None,
+        },
+    )]);
+    let report = emit(&policy, &emission, &normal_textures).unwrap();
+    assert_eq!(
+        report.requirements.capabilities,
+        [
+            "pbr-emission-v1",
+            "pbr-metallic-roughness-factors-v1",
+            "pbr-normal-texture-v1",
+            "static-visual-v1",
+            "vertex-rgba-v1"
+        ]
+    );
+    let (json, _) = chunks(&file);
+    assert!(json.get("extensionsUsed").is_none());
+    assert_eq!(json["materials"][0]["emissiveFactor"][2], 0.);
+    assert_eq!(
+        json["extras"]["eqoxideAsset"]["requirements"]["capabilities"],
+        serde_json::json!(report.requirements.capabilities)
+    );
+    let (document, _, images) = gltf::import(&file).unwrap();
+    let material = document.materials().next().unwrap();
+    let binding = material.normal_texture().unwrap();
+    assert_eq!(binding.tex_coord(), 0);
+    assert_eq!(binding.scale(), normal.scale);
+    assert_eq!(images[binding.texture().source().index()].pixels, pixel);
+
+    let last_good = std::fs::read(&file).unwrap();
+    for (index, binding) in [
+        (1, normal),
+        (
+            0,
+            StaticNormalTexture {
+                texture_index: 1,
+                ..normal
+            },
+        ),
+        (
+            0,
+            StaticNormalTexture {
+                scale: f32::NAN,
+                ..normal
+            },
+        ),
+    ] {
+        assert!(emit(&policy, &emission, &BTreeMap::from([(index, binding)])).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), last_good);
+    }
+    let unlit = StaticMaterialPolicy {
+        default: StaticSurfaceModel::Unlit,
+        ..Default::default()
+    };
+    let error = emit(&unlit, &BTreeMap::new(), &normal_textures).unwrap_err();
+    assert!(error.to_string().contains("must use lit PBR"));
+    assert_eq!(std::fs::read(&file).unwrap(), last_good);
+}

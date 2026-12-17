@@ -62,6 +62,19 @@ pub struct StaticEmission {
     pub texture_index: Option<usize>,
 }
 
+/// Core glTF tangent-space normal texture on UV0. PNG RGB is sampled as linear data.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct StaticNormalTexture {
+    pub texture_index: usize,
+    pub scale: f32,
+}
+
+/// Optional core glTF bindings keyed by scene-local material index.
+pub struct StaticPbrBindings<'a> {
+    pub emission: &'a BTreeMap<usize, StaticEmission>,
+    pub normal_textures: &'a BTreeMap<usize, StaticNormalTexture>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StaticAlphaMode {
     Opaque,
@@ -187,6 +200,29 @@ pub fn write_static_visual_with_emission(
     bake_revision: &str,
     output: &Path,
 ) -> Result<StaticVisualPolicyReport> {
+    write_static_visual_with_pbr_bindings(
+        scene,
+        policy,
+        profile,
+        StaticPbrBindings {
+            emission,
+            normal_textures: &BTreeMap::new(),
+        },
+        bake_revision,
+        output,
+    )
+}
+
+/// Write optional emission and tangent-space normal textures for lit materials.
+/// Normal textures require the `pbr-normal-texture-v1` reader capability.
+pub fn write_static_visual_with_pbr_bindings(
+    scene: &StaticScene,
+    policy: &StaticMaterialPolicy,
+    profile: StaticMaterialProfile,
+    bindings: StaticPbrBindings<'_>,
+    bake_revision: &str,
+    output: &Path,
+) -> Result<StaticVisualPolicyReport> {
     validate_surface(policy.default).context("invalid default material policy")?;
     for (&index, &surface) in &policy.overrides {
         ensure!(
@@ -218,7 +254,7 @@ pub fn write_static_visual_with_emission(
             })
         })
         .collect::<Result<_>>()?;
-    for (&index, binding) in emission {
+    for (&index, binding) in bindings.emission {
         let material = materials
             .get(index)
             .with_context(|| format!("emissive material {index} out of bounds"))?;
@@ -237,12 +273,29 @@ pub fn write_static_visual_with_emission(
             "emissive material {index} texture out of bounds"
         );
     }
+    for (&index, binding) in bindings.normal_textures {
+        let material = materials
+            .get(index)
+            .with_context(|| format!("normal-textured material {index} out of bounds"))?;
+        ensure!(
+            matches!(material.surface, StaticSurfaceModel::Pbr { .. }),
+            "normal-textured material {index} must use lit PBR"
+        );
+        ensure!(
+            binding.scale.is_finite(),
+            "normal-textured material {index} scale must be finite"
+        );
+        ensure!(
+            binding.texture_index < scene.textures.len(),
+            "normal-textured material {index} texture out of bounds"
+        );
+    }
     let requirements = write_static_visual_profile(
         scene,
         Some(ResolvedVisualProfile {
             kind: profile,
             materials: &materials,
-            emission,
+            bindings,
         }),
         bake_revision,
         output,
@@ -282,7 +335,7 @@ pub fn write_static_visual(
 struct ResolvedVisualProfile<'a> {
     kind: StaticMaterialProfile,
     materials: &'a [ResolvedStaticMaterialPolicy],
-    emission: &'a BTreeMap<usize, StaticEmission>,
+    bindings: StaticPbrBindings<'a>,
 }
 
 fn write_static_visual_profile(
@@ -306,8 +359,11 @@ fn write_static_visual_profile(
         if profile.kind == StaticMaterialProfile::ScalarPbrHdrBlendV1 {
             capabilities.push("pbr-metallic-roughness-blend-v1".into());
         }
-        if !profile.emission.is_empty() {
+        if !profile.bindings.emission.is_empty() {
             capabilities.push("pbr-emission-v1".into());
+        }
+        if !profile.bindings.normal_textures.is_empty() {
+            capabilities.push("pbr-normal-texture-v1".into());
         }
         capabilities.sort();
     }
@@ -372,12 +428,22 @@ fn write_static_visual_profile(
             }
             if let Some(emission) = surface_profile
                 .as_ref()
-                .and_then(|profile| profile.emission.get(&index))
+                .and_then(|profile| profile.bindings.emission.get(&index))
             {
                 json["emissiveFactor"] = serde_json::json!(emission.factor);
                 if let Some(texture) = emission.texture_index {
                     json["emissiveTexture"] = serde_json::json!({"index": texture, "texCoord": 0});
                 }
+            }
+            if let Some(normal) = surface_profile
+                .as_ref()
+                .and_then(|profile| profile.bindings.normal_textures.get(&index))
+            {
+                json["normalTexture"] = serde_json::json!({
+                    "index": normal.texture_index,
+                    "texCoord": 0,
+                    "scale": normal.scale,
+                });
             }
             json
         })

@@ -106,3 +106,30 @@ Optional `images` and `textures` arrays are omitted when empty, as required by
 glTF. Textured outputs retain both arrays and their references. Regenerating an
 older untextured fixture therefore changes its GLB bytes without changing its
 geometry or materials.
+
+## Optional normal textures
+
+`write_static_visual_with_pbr_bindings` accepts scene-local
+`StaticNormalTexture` entries for lit materials. Each binds an embedded
+PNG to core glTF `normalTexture` on UV0 with a finite scale. Author the
+image as tangent-space XYZ in linear RGB. The writer embeds the PNG
+bytes and uses the existing scene texture validation. The reader derives
+tangents from positions, normals and UV0 using glTF's recommended
+MikkTSpace convention. [glTF specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+
+The writer adds `pbr-normal-texture-v1` to reader requirements when a
+normal binding is present. Empty bindings produce the same bytes as
+the existing material writer. Normal textures and emission can be
+requested together. Include normal bindings and source image data
+when deriving the bake revision.
+
+Generate an authored GLB with a flat control, standard UVs, mirrored U
+and a tilted swatch for editor and reader testing.
+
+```sh
+cargo run --locked --offline --example static_normal_fixture -- normal.glb
+```
+
+This producer support is for offline artifacts. The eqoxide reader
+and terrain importer will need their own changes before terrain
+previews can use it.
