@@ -176,7 +176,7 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
         let (scene, stats, normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
         let mut revision = blake3::Hasher::new();
-        revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v1\0");
+        revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0");
         revision.update(archive.snapshot.hash.as_bytes());
         revision.update(&source.source_id);
         revision.update(&side.to_le_bytes());

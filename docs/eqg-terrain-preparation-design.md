@@ -283,6 +283,13 @@ opaque base-color texture with filtered detail, ordered coverage and
 UVs inset to the texel centers. Texture samples under holes use nearby
 covered colors to support filtering along hole edges.
 
+At shared mesh vertices used by adjoining tiles, the preview averages
+their unit normals when the prepared heights agree. The same halo
+supplies contributors when a neighboring tile is outside the preview
+region. The bake keeps the prepared positions, indices and holes.
+Texture filtering at tile borders and edges with different vertex
+layouts still need visual checks.
+
 The command exports standard glTF metallic-roughness materials. It
 defaults to 64 texels per side and accepts sides from 17 to 512, up to
 64 visible tiles and 524,288 texels across the selected region. At

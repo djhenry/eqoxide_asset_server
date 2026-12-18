@@ -154,7 +154,9 @@ pub(super) fn inspect_base_coverage(
             }
             report.uncovered_samples += u64::from(!any);
         }
-        append_sites(&mut sites, tile.coordinate(), base, side_usize, &samples);
+        append_sites(&mut sites, tile.coordinate(), base, side_usize, |index| {
+            samples[index]
+        });
     }
     inspect_boundaries(
         sites,
@@ -181,11 +183,16 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1.0e-10 * a.abs().max(b.abs()).max(1.0)
 }
 
+struct PreparedGeometry {
+    points: [DVec3; VERTICES * VERTICES],
+    normals: [DVec3; VERTICES * VERTICES],
+}
+
 fn prepared_geometry(
     heights: &[[f32; VERTICES]; VERTICES],
     triangles: &[[u16; 3]],
     units: f32,
-) -> Result<([DVec3; VERTICES * VERTICES], [DVec3; VERTICES * VERTICES])> {
+) -> Result<PreparedGeometry> {
     let points: [DVec3; VERTICES * VERTICES] = std::array::from_fn(|index| {
         let x = index % VERTICES;
         let y = index / VERTICES;
@@ -207,7 +214,10 @@ fn prepared_geometry(
             normals[usize::from(id)] += upward;
         }
     }
-    Ok((points, normals.map(DVec3::normalize_or_zero)))
+    Ok(PreparedGeometry {
+        points,
+        normals: normals.map(DVec3::normalize_or_zero),
+    })
 }
 
 fn rasterize(
@@ -217,7 +227,16 @@ fn rasterize(
     side: u32,
     remaining_visits: &mut usize,
 ) -> Result<Vec<Option<Sample>>> {
-    let (points, normals) = prepared_geometry(heights, triangles, units)?;
+    let geometry = prepared_geometry(heights, triangles, units)?;
+    rasterize_geometry(&geometry, triangles, side, remaining_visits)
+}
+
+fn rasterize_geometry(
+    geometry: &PreparedGeometry,
+    triangles: &[[u16; 3]],
+    side: u32,
+    remaining_visits: &mut usize,
+) -> Result<Vec<Option<Sample>>> {
     let span = i64::from(side - 1);
     let mut samples: Vec<Option<Sample>> = vec![None; (side * side) as usize];
     for ids in triangles {
@@ -247,7 +266,7 @@ fn rasterize(
                 }
                 let interior = weights.iter().all(|&w| w > 0);
                 let [wa, wb, wc] = weights.map(|w| w as f64);
-                let [a, b, c] = ids.map(|id| points[id].z);
+                let [a, b, c] = ids.map(|id| geometry.points[id].z);
                 let height = (wa * a + wb * b + wc * c) / area;
                 let index = y as usize * side as usize + x as usize;
                 if let Some(previous) = &mut samples[index] {
@@ -256,7 +275,7 @@ fn rasterize(
                     previous.interior |= interior;
                     continue;
                 }
-                let [na, nb, nc] = ids.map(|id| normals[id]);
+                let [na, nb, nc] = ids.map(|id| geometry.normals[id]);
                 let normal = (wa * na + wb * nb + wc * nc).normalize();
                 samples[index] = Some(Sample {
                     height,
