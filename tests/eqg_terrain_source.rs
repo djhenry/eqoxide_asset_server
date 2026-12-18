@@ -1051,14 +1051,14 @@ fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
 
     let file = tmp.path().join("normal.glb");
     let report = write_static_visual_with_pbr_bindings(
-        &upward.scene,
+        &downward.scene,
         &Default::default(),
         StaticMaterialProfile::ScalarPbrV1,
         StaticPbrBindings {
             emission: &Default::default(),
-            normal_textures: &upward.normal_textures,
+            normal_textures: &downward.normal_textures,
         },
-        &upward.bake_revision,
+        &downward.bake_revision,
         &file,
     )
     .unwrap();
@@ -1067,7 +1067,7 @@ fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
         .capabilities
         .iter()
         .any(|cap| cap == "pbr-normal-texture-v1"));
-    let (doc, _, images) = gltf::import(&file).unwrap();
+    let (doc, buffers, images) = gltf::import(&file).unwrap();
     for (index, material) in doc.materials().enumerate() {
         let binding = material.normal_texture().unwrap();
         assert_eq!(binding.texture().index(), 2 * index + 1);
@@ -1076,6 +1076,22 @@ fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
         let image = &images[binding.texture().source().index()];
         assert_eq!([image.width, image.height], [33, 33]);
     }
+    let primitive = doc.meshes().next().unwrap().primitives().next().unwrap();
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+    let positions: Vec<_> = reader.read_positions().unwrap().collect();
+    let uv: Vec<_> = reader.read_tex_coords(0).unwrap().into_f32().collect();
+    let first = 11 * 17 + 2;
+    let along_source_y = 13 * 17 + 2;
+    // Source +Y becomes glTF -Z and points along increasing V. A source
+    // normal tilted that way encodes negative glTF tangent-space Y.
+    assert_eq!(positions[first], [8., 5., -44.]);
+    assert_eq!(positions[along_source_y], [8., 5., -52.]);
+    assert_eq!(uv[first][0], uv[along_source_y][0]);
+    assert!(uv[first][1] < uv[along_source_y][1]);
+    let binding = primitive.material().normal_texture().unwrap();
+    let image = &images[binding.texture().source().index()];
+    assert_eq!(image.format, gltf::image::Format::R8G8B8);
+    assert_eq!(&image.pixels[image.pixels.len() - 3..], &[128, 51, 230]);
 
     let (_tmp, invalid_path) = fixture(127);
     assert!(bake(&invalid_path, None).is_ok());

@@ -311,8 +311,17 @@ Normal and base-color textures share UV0 and use the same donors for
 samples under holes. The GLB uses standard `normalTexture` bindings.
 The report and revision record the source direction, and the artifact
 requires `pbr-normal-texture-v1` for eqoxide inspection. The default
-preview emits base color only. Native source orientation still needs
-confirmation on representative terrain before selecting a default.
+preview emits base color only.
+
+Use `--normal-map-y increasing-v` for RGB detail normals from the RoF2
+tiled terrain path inspected for this preview. In that path, the first
+texture coordinate's V increases along source +Y, and positive green
+tilts a flat surface normal toward +Y. The bake flips green for the
+standard glTF normal texture so that the exported surface retains that
+direction. Select the flag independently for other sources and for
+replacement normal maps. The source trace establishes the direction
+for this shader path. In-game lighting and appearance still need
+visual review.
 
 Use higher resolutions for close inspection of repeating normal detail.
 For one Feerrott2 tile with 12 repeats, baking at 64 texels reduced the
