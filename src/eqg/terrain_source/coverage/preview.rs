@@ -1,9 +1,10 @@
 use super::{
-    boundary::{append_sites, reconcile, BoundaryReconciliation},
+    boundary::{append_sites, reconcile, BoundaryReconciliation, Site},
     check_grid_budget,
     diffuse::{DiffuseProbe, DiffuseSampling},
     overlay::bind_masks,
-    prepared_geometry, rasterize, MAX_TRIANGLE_VISITS, QUADS, VERTICES,
+    prepared_geometry, rasterize_geometry, PreparedGeometry, Sample, MAX_TRIANGLE_VISITS, QUADS,
+    VERTICES,
 };
 use crate::{
     eqg::{
@@ -58,6 +59,11 @@ pub struct PreviewBakeStats {
     pub cover_map_aliases: Vec<Q16CoverMapAlias>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal_map_y: Option<Q16NormalMapY>,
+}
+
+struct PreviewSurface {
+    geometry: PreparedGeometry,
+    samples: Vec<Option<Sample>>,
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
@@ -121,39 +127,47 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         .filter(|tile| region.contains(tile.coordinate(), 1));
     let neighbor_count = neighbors.clone().count();
     check_grid_budget(neighbor_count, size)?;
-    let mut sites = Vec::new();
-    sites.try_reserve_exact(neighbor_count * 4 * (size - 1))?;
+    let mut texel_sites = Vec::new();
+    texel_sites.try_reserve_exact(neighbor_count * 4 * (size - 1))?;
+    let mut vertex_sites = Vec::new();
+    vertex_sites.try_reserve_exact(neighbor_count * 4 * QUADS)?;
     let mut retained = BTreeMap::new();
     let mut remaining_visits = MAX_TRIANGLE_VISITS;
     for tile in neighbors {
         let coordinate = tile.coordinate();
-        let samples = rasterize(
-            tile.heights(),
-            tile.triangles(),
-            units,
-            side,
-            &mut remaining_visits,
-        )?;
+        let geometry = prepared_geometry(tile.heights(), tile.triangles(), units)?;
+        let samples = rasterize_geometry(&geometry, tile.triangles(), side, &mut remaining_visits)?;
         // Sharing uses the surface alone, including for neighbors outside the region.
-        append_sites(&mut sites, coordinate, 0, size, &samples);
+        append_sites(&mut texel_sites, coordinate, 0, size, |index| {
+            samples[index]
+        });
+        append_sites(&mut vertex_sites, coordinate, 0, VERTICES, |index| {
+            let normal = geometry.normals[index];
+            // Unreferenced vertices, including those inside holes, cannot donate a normal.
+            (normal != glam::DVec3::ZERO).then_some(Sample {
+                height: geometry.points[index].z,
+                normal,
+                interior: false,
+                ambiguous: false,
+            })
+        });
         if selected(tile) {
-            retained.insert(coordinate, samples);
+            retained.insert(coordinate, PreviewSurface { geometry, samples });
         }
     }
-    sites.sort_unstable_by_key(|site| (site.point, site.tile));
-    let mut shared_surfaces = BoundaryReconciliation::default();
-    for group in sites.chunk_by(|a, b| a.point == b.point) {
-        if group.len() < 2 || !group.iter().any(|site| retained.contains_key(&site.tile)) {
-            continue;
+    let shared_surfaces =
+        reconcile_preview_sites(&mut texel_sites, &selected_coordinates, |site, sample| {
+            let surface = retained.get_mut(&site.tile).expect("selected preview tile");
+            let (x, y) = site.local_point(side);
+            surface.samples[y as usize * size + x as usize] = sample;
+        });
+    reconcile_preview_sites(&mut vertex_sites, &selected_coordinates, |site, sample| {
+        if let Some(sample) = sample {
+            let surface = retained.get_mut(&site.tile).expect("selected preview tile");
+            let (x, y) = site.local_point(VERTICES as u32);
+            surface.geometry.normals[y as usize * VERTICES + x as usize] = sample.normal;
         }
-        let corrected = reconcile(group, &mut shared_surfaces);
-        for (site, sample) in group.iter().zip(corrected) {
-            if let Some(samples) = retained.get_mut(&site.tile) {
-                let (x, y) = site.local_point(side);
-                samples[y as usize * size + x as usize] = sample;
-            }
-        }
-    }
+    });
 
     let mut scene = StaticScene::default();
     let mut normal_textures = BTreeMap::new();
@@ -169,7 +183,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     };
     for tile in prepared.iter().filter(|tile| selected(tile)) {
         let coordinate = tile.coordinate();
-        let samples = retained
+        let PreviewSurface { geometry, samples } = retained
             .remove(&coordinate)
             .context("missing prepared terrain preview raster")?;
         let mut texels = Vec::with_capacity(samples.len());
@@ -227,7 +241,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         });
         scene
             .meshes
-            .push(tile_mesh(tile, units, side, index, name)?);
+            .push(tile_mesh(tile, geometry, units, side, index, name));
         scene.instances.push(StaticInstance {
             mesh_index: index,
             matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
@@ -237,14 +251,36 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     Ok((scene, stats, normal_textures))
 }
 
+fn reconcile_preview_sites(
+    sites: &mut [Site],
+    selected: &BTreeSet<[i32; 2]>,
+    mut apply: impl FnMut(Site, Option<Sample>),
+) -> BoundaryReconciliation {
+    sites.sort_unstable_by_key(|site| (site.point, site.tile));
+    let mut report = BoundaryReconciliation::default();
+    for group in sites.chunk_by(|a, b| a.point == b.point) {
+        if group.len() < 2 || !group.iter().any(|site| selected.contains(&site.tile)) {
+            continue;
+        }
+        let corrected = reconcile(group, &mut report);
+        for (&site, sample) in group.iter().zip(corrected) {
+            if selected.contains(&site.tile) {
+                apply(site, sample);
+            }
+        }
+    }
+    report
+}
+
 fn tile_mesh(
     tile: &Q16PreparedTile,
+    geometry: PreparedGeometry,
     units: f32,
     side: u32,
     material_index: usize,
     name: String,
-) -> Result<StaticMesh> {
-    let (points, normals) = prepared_geometry(tile.heights(), tile.triangles(), units)?;
+) -> StaticMesh {
+    let PreparedGeometry { points, normals } = geometry;
     let origin = tile.coordinate().map(|coordinate| {
         (i64::from(coordinate) - TILE_COORDINATE_BIAS) as f64 * f64::from(units) * QUADS as f64
     });
@@ -281,7 +317,7 @@ fn tile_mesh(
         }
         indices.extend(indices_ccw);
     }
-    Ok(StaticMesh {
+    StaticMesh {
         name,
         positions,
         normals,
@@ -291,7 +327,7 @@ fn tile_mesh(
             material_index,
             colors: None,
         }],
-    })
+    }
 }
 
 fn pad_missing_texels<T: Copy>(texels: &mut [Option<T>], size: usize) -> Result<usize> {

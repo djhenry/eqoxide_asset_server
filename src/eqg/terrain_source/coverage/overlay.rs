@@ -110,7 +110,7 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
             coordinate,
             masks[&coordinate].base,
             size,
-            &samples,
+            |index| samples[index],
         );
     }
     sites.sort_unstable_by_key(|site| (site.point, site.tile));

@@ -55,7 +55,7 @@ pub(super) fn append_sites(
     tile: [i32; 2],
     base: usize,
     side: usize,
-    samples: &[Option<Sample>],
+    sample_at: impl Fn(usize) -> Option<Sample>,
 ) {
     let last = side - 1;
     let mut append = |x, y| {
@@ -66,7 +66,7 @@ pub(super) fn append_sites(
             ],
             tile,
             base,
-            sample: samples[y * side + x],
+            sample: sample_at(y * side + x),
         });
     };
     for x in 0..side {

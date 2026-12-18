@@ -1477,6 +1477,10 @@ fn q16_terrain_preview_writes_editable_pbr_glb_with_holes_and_shared_colors() {
         single.scene.textures[0].png_bytes,
         baked.scene.textures[1].png_bytes
     );
+    assert_eq!(
+        single.scene.meshes[0].normals,
+        baked.scene.meshes[1].normals
+    );
     assert_ne!(single.bake_revision, baked.bake_revision);
 
     let output = tmp.path().join("preview.glb");
@@ -1512,6 +1516,22 @@ fn q16_terrain_preview_writes_editable_pbr_glb_with_holes_and_shared_colors() {
         assert_eq!(uv[288], [32.5 / 33.; 2]);
         assert_eq!(points[0], glam::Vec3::new(tile as f32 * 64., 0., 0.));
         let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+        let normals: Vec<_> = reader
+            .read_normals()
+            .unwrap()
+            .map(glam::Vec3::from)
+            .collect();
+        let boundary_corner = if tile == 0 { 16 } else { 0 };
+        assert!(indices.contains(&(boundary_corner as u32)));
+        let angle = std::f32::consts::FRAC_PI_8;
+        let shared_normal = glam::Vec3::new(-angle.sin(), angle.cos(), 0.);
+        assert!(normals[boundary_corner].abs_diff_eq(shared_normal, 1.0e-6));
+        let (outer_corner, unshared_normal) = if tile == 0 {
+            (0, glam::Vec3::Y)
+        } else {
+            (16, glam::Vec3::new(-1., 1., 0.).normalize())
+        };
+        assert!(normals[outer_corner].abs_diff_eq(unshared_normal, 1.0e-6));
         for t in indices.chunks_exact(3) {
             let (a, b, c) = (
                 points[t[0] as usize],
