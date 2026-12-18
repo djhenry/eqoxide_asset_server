@@ -38,6 +38,9 @@ struct Arguments {
     /// Bake RGB normal maps using the declared direction of positive green in the source image.
     #[arg(long, value_enum)]
     normal_map_y: Option<NormalMapY>,
+    /// Share textures across a complete rectangle with identical baked border texels.
+    #[arg(long)]
+    shared_tile_textures: bool,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -78,6 +81,7 @@ fn main() -> Result<()> {
         args.texture_side,
         Q16PreviewOptions {
             cover_map_aliases: &args.cover_map_alias,
+            shared_tile_textures: args.shared_tile_textures,
             normal_map_y: args.normal_map_y.map(|orientation| match orientation {
                 NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
                 NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,

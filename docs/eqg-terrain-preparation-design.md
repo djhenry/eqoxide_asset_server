@@ -299,6 +299,29 @@ report records the bake revision, emitted geometry, padding and shared
 surface counts. Live acceptance still includes shading across tile
 borders, zone objects, collision and water.
 
+For a compatible rectangle, add `--shared-tile-textures`. All tiles
+reference one base-color image and, when enabled, one normal image.
+The bake uses one texel row or column at each interior edge. The tiles
+use the same UVs along that edge, so a viewer sampling the same mip
+level reads the same part of the image on both sides.
+
+Every tile in the selected rectangle must have surface triangles, and
+its composed color and normal texels must match its neighbors wherever
+they overlap, including texels padded under holes. When samples
+disagree, bake a smaller compatible rectangle or use the default
+per-tile textures to keep those material changes. The report records
+the shared image dimensions. Each tile keeps its material and selecting
+one of the shared images in Blender shows the complete baked region.
+
+At 128 texels per side, a survey of five RoF2 regions found 15 of 18
+covered edges agreed on every covered texel. For the 2,248 individual
+color samples that agreed, the 95th percentile difference grew to
+0.043 in linear RGB after one box-filter mip step with repeat sampling.
+Clamping increased that value to 0.061. The shared image avoids
+sampling two independent mip chains along its interior edges. The
+survey modeled mip filtering on the CPU. The shared eqoxide inspector
+currently samples the base image.
+
 For an explicitly selected substitute for a missing cover texture, add
 `--cover-map-alias REQUESTED.dds=MEMBER.dds`. The provider must exist
 in the selected archive. An alias applies only to the ECO cover-map
