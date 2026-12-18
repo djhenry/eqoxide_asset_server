@@ -18,7 +18,7 @@ use crate::{
     source_material::encode_static_texture,
     static_scene::{
         StaticAlphaMode, StaticInstance, StaticMaterial, StaticMesh, StaticNormalTexture,
-        StaticPrimitive, StaticScene,
+        StaticPrimitive, StaticScene, MAX_TEXTURE_DIMENSION,
     },
 };
 use anyhow::{ensure, Context, Result};
@@ -59,11 +59,77 @@ pub struct PreviewBakeStats {
     pub cover_map_aliases: Vec<Q16CoverMapAlias>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal_map_y: Option<Q16NormalMapY>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_texture_size: Option<[u32; 2]>,
 }
 
 struct PreviewSurface {
     geometry: PreparedGeometry,
     samples: Vec<Option<Sample>>,
+}
+
+#[derive(Clone, Copy)]
+struct TextureWindow {
+    origin: [u32; 2],
+    size: [u32; 2],
+}
+
+struct SharedTextures {
+    color: RgbImage,
+    normal: Option<RgbImage>,
+    occupied: Vec<bool>,
+}
+
+impl SharedTextures {
+    fn new(region: Q16PreviewRegion, count: usize, side: u32, normals: bool) -> Result<Self> {
+        let tiles =
+            [0, 1].map(|axis| i64::from(region.max[axis]) - i64::from(region.min[axis]) + 1);
+        let count = count as i64;
+        ensure!(
+            tiles[0] <= count && tiles[1] <= count && tiles[0] * tiles[1] == count,
+            "shared terrain textures require a complete rectangle of visible tiles"
+        );
+        let [width, height] = tiles.map(|tiles| tiles as u32 * (side - 1) + 1);
+        ensure!(
+            width <= MAX_TEXTURE_DIMENSION && height <= MAX_TEXTURE_DIMENSION,
+            "shared terrain texture exceeds the GLB texture dimension limit"
+        );
+        Ok(Self {
+            color: RgbImage::new(width, height),
+            normal: normals.then(|| RgbImage::new(width, height)),
+            occupied: vec![false; width as usize * height as usize],
+        })
+    }
+
+    fn add_tile(
+        &mut self,
+        coordinate: [i32; 2],
+        window: TextureWindow,
+        color: &RgbImage,
+        normal: Option<&RgbImage>,
+    ) -> Result<()> {
+        for (x, y, pixel) in color.enumerate_pixels() {
+            let dest_x = window.origin[0] + x;
+            let dest_y = window.origin[1] + y;
+            let slot = dest_y as usize * self.color.width() as usize + dest_x as usize;
+            let occupied = self.occupied[slot];
+            ensure!(
+                !occupied || self.color.get_pixel(dest_x, dest_y) == pixel,
+                "shared terrain base-color texels disagree at [{dest_x}, {dest_y}] in tile {coordinate:?}"
+            );
+            self.color.put_pixel(dest_x, dest_y, *pixel);
+            if let Some((dest, source)) = self.normal.as_mut().zip(normal) {
+                let pixel = source.get_pixel(x, y);
+                ensure!(
+                    !occupied || dest.get_pixel(dest_x, dest_y) == pixel,
+                    "shared terrain normal texels disagree at [{dest_x}, {dest_y}] in tile {coordinate:?}"
+                );
+                dest.put_pixel(dest_x, dest_y, *pixel);
+            }
+            self.occupied[slot] = true;
+        }
+        Ok(())
+    }
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
@@ -110,6 +176,10 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         count <= MAX_PREVIEW_TEXELS / (size * size),
         "terrain preview texel budget exceeded"
     );
+    let mut shared_textures = options
+        .shared_tile_textures
+        .then(|| SharedTextures::new(region, count, side, options.normal_map_y.is_some()))
+        .transpose()?;
 
     let mut covers = CoverMapBindings::new(options.cover_map_aliases, archive, limits)?;
     let materials = bind_materials_for(&source.dat, archive, limits, &mut covers, |tile| {
@@ -180,6 +250,10 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         shared_surfaces,
         cover_map_aliases: covers.used(),
         normal_map_y: options.normal_map_y,
+        shared_texture_size: shared_textures.as_ref().map(|textures| {
+            let (width, height) = textures.color.dimensions();
+            [width, height]
+        }),
     };
     for tile in prepared.iter().filter(|tile| selected(tile)) {
         let coordinate = tile.coordinate();
@@ -201,36 +275,47 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
             });
         }
         stats.padded_texels += pad_missing_texels(&mut texels, size)?;
-        let image = RgbImage::from_fn(side, side, |x, y| {
+        let color = RgbImage::from_fn(side, side, |x, y| {
             Rgb(texels[y as usize * size + x as usize]
                 .expect("padded terrain texel")
                 .0)
         });
         let name = format!("terrain {} {}", coordinate[0], coordinate[1]);
         let index = scene.meshes.len();
-        let color_index = scene.textures.len();
-        scene.textures.push(encode_static_texture(
-            name.clone(),
-            &DynamicImage::ImageRgb8(image),
-        )?);
-        if options.normal_map_y.is_some() {
-            let image = RgbImage::from_fn(side, side, |x, y| {
+        let normal = options.normal_map_y.map(|_| {
+            RgbImage::from_fn(side, side, |x, y| {
                 Rgb(texels[y as usize * size + x as usize]
                     .expect("padded terrain texel")
                     .1
                     .expect("normal map sample"))
-            });
+            })
+        });
+        let (color_index, window) = if let Some(shared) = &mut shared_textures {
+            let window = TextureWindow {
+                origin: [0, 1].map(|axis| coordinate[axis].abs_diff(region.min[axis]) * (side - 1)),
+                size: [shared.color.width(), shared.color.height()],
+            };
+            shared.add_tile(coordinate, window, &color, normal.as_ref())?;
+            (0, window)
+        } else {
+            let color_index = scene.textures.len();
+            append_texture_pair(&mut scene, &name, color, normal)?;
+            (
+                color_index,
+                TextureWindow {
+                    origin: [0; 2],
+                    size: [side; 2],
+                },
+            )
+        };
+        if options.normal_map_y.is_some() {
             normal_textures.insert(
                 index,
                 StaticNormalTexture {
-                    texture_index: scene.textures.len(),
+                    texture_index: color_index + 1,
                     scale: 1.,
                 },
             );
-            scene.textures.push(encode_static_texture(
-                format!("{name} normal"),
-                &DynamicImage::ImageRgb8(image),
-            )?);
         }
         scene.materials.push(StaticMaterial {
             name: name.clone(),
@@ -241,14 +326,36 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         });
         scene
             .meshes
-            .push(tile_mesh(tile, geometry, units, side, index, name));
+            .push(tile_mesh(tile, geometry, units, side, window, index, name));
         scene.instances.push(StaticInstance {
             mesh_index: index,
             matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
         });
         stats.emitted_triangles += tile.triangles().len();
     }
+    if let Some(shared) = shared_textures {
+        append_texture_pair(&mut scene, "shared terrain", shared.color, shared.normal)?;
+    }
     Ok((scene, stats, normal_textures))
+}
+
+fn append_texture_pair(
+    scene: &mut StaticScene,
+    name: &str,
+    color: RgbImage,
+    normal: Option<RgbImage>,
+) -> Result<()> {
+    scene.textures.push(encode_static_texture(
+        name.to_owned(),
+        &DynamicImage::ImageRgb8(color),
+    )?);
+    if let Some(normal) = normal {
+        scene.textures.push(encode_static_texture(
+            format!("{name} normal"),
+            &DynamicImage::ImageRgb8(normal),
+        )?);
+    }
+    Ok(())
 }
 
 fn reconcile_preview_sites(
@@ -277,6 +384,7 @@ fn tile_mesh(
     geometry: PreparedGeometry,
     units: f32,
     side: u32,
+    window: TextureWindow,
     material_index: usize,
     name: String,
 ) -> StaticMesh {
@@ -304,9 +412,12 @@ fn tile_mesh(
             }
         })
         .collect();
-    let uv = |index: usize| (0.5 + index as f32 * (side - 1) as f32 / QUADS as f32) / side as f32;
+    let uv = |axis: usize, index: usize| {
+        let local = 0.5 + index as f32 * (side - 1) as f32 / QUADS as f32;
+        (window.origin[axis] as f32 + local) / window.size[axis] as f32
+    };
     let uvs = (0..points.len())
-        .map(|i| [uv(i % VERTICES), uv(i / VERTICES)])
+        .map(|i| [uv(0, i % VERTICES), uv(1, i / VERTICES)])
         .collect();
     let mut indices = Vec::with_capacity(tile.triangles().len() * 3);
     for triangle in tile.triangles() {

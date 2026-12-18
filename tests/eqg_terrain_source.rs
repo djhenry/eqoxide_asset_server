@@ -1044,6 +1044,21 @@ fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
     assert_eq!(up.get_pixel(0, 0).0, [128, 128, 255]);
     assert_eq!(up.get_pixel(32, 32).0, [128, 204, 230]);
     assert_eq!(down.get_pixel(32, 32).0, [128, 51, 230]);
+    let shared = build_q16_archive_visual_preview_with_options_53rz(
+        &path,
+        "Project.zon",
+        Q16PreviewRegion { min, max },
+        33,
+        Q16PreviewOptions {
+            normal_map_y: Some(Q16NormalMapY::IncreasingV),
+            shared_tile_textures: true,
+            ..Default::default()
+        },
+    );
+    assert!(shared
+        .unwrap_err()
+        .to_string()
+        .contains("shared terrain normal texels disagree"));
     // At x = 4 and 12, normal repeat 2 hits opposite texel centers.
     // The partial DAT mask takes 8/255 and 24/255 of the overlay there.
     assert_eq!(up.get_pixel(4, 0).0, [42, 130, 222]);
@@ -1407,6 +1422,126 @@ fn q16_preview_uses_named_grayscale_blend_map_for_partial_eco_layer() {
     let (_tmp, path) = archive_with_map(&colored);
     let error = inspect_q16_archive_diffuse_boundary_53rz(&path, "Project.zon", 3).unwrap_err();
     assert!(format!("{error:#}").contains("identity grayscale palette"));
+}
+
+#[test]
+fn q16_preview_shares_matching_color_and_normal_textures_across_a_rectangle() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16NormalMapY, Q16PreviewOptions,
+            Q16PreviewRegion,
+        },
+        static_scene::{
+            write_static_visual_with_pbr_bindings, StaticMaterialProfile, StaticPbrBindings,
+        },
+    };
+    use image::GenericImageView;
+
+    let min = [100_000, 100_000];
+    let max = [100_001, 100_001];
+    let tiles = [
+        (max, None),
+        (min, None),
+        ([min[0], max[1]], None),
+        ([max[0], min[1]], None),
+    ];
+    let eco = ecosystem(&[("Ground", "cover.dds")]);
+    let normal = rgba32_dds(2, 1, &[[96, 164, 230, 255], [208, 128, 230, 255]]);
+    let fixture = |tiles: &[([i32; 2], Option<[u32; 4]>)]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat_v21_with_layers(tiles, &["Ground"])),
+            ("Ground.eco", eco.as_bytes()),
+            ("cover.dds", &solid_bc1(0xffff)),
+            ("dust.dds", &solid_bc1(0xffff)),
+            ("wind.dds", &normal),
+        ])
+    };
+    let (tmp, path) = fixture(&tiles);
+    let side = 33;
+    let bake = |path: &std::path::Path, shared_tile_textures| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            path,
+            "Project.zon",
+            Q16PreviewRegion { min, max },
+            side,
+            Q16PreviewOptions {
+                normal_map_y: Some(Q16NormalMapY::IncreasingV),
+                shared_tile_textures,
+                ..Default::default()
+            },
+        )
+    };
+    let separate = bake(&path, false).unwrap();
+    let shared = bake(&path, true).unwrap();
+    assert_eq!(separate.scene.textures.len(), 8);
+    assert_eq!(shared.scene.textures.len(), 2);
+    assert_eq!(shared.stats.shared_texture_size, Some([65, 65]));
+    assert_ne!(separate.bake_revision, shared.bake_revision);
+
+    let file = tmp.path().join("shared.glb");
+    write_static_visual_with_pbr_bindings(
+        &shared.scene,
+        &Default::default(),
+        StaticMaterialProfile::ScalarPbrV1,
+        StaticPbrBindings {
+            emission: &Default::default(),
+            normal_textures: &shared.normal_textures,
+        },
+        &shared.bake_revision,
+        &file,
+    )
+    .unwrap();
+    let (doc, buffers, images) = gltf::import(&file).unwrap();
+    assert_eq!(images.len(), 2);
+    let width = side * 2 - 1;
+    let atlas: Vec<_> = images
+        .into_iter()
+        .map(|decoded| {
+            image::RgbImage::from_raw(decoded.width, decoded.height, decoded.pixels).unwrap()
+        })
+        .collect();
+    assert!(atlas
+        .iter()
+        .all(|image| image.dimensions() == (width, width)));
+    let mut central_uv = None;
+    for (index, mesh) in doc.meshes().enumerate() {
+        let primitive = mesh.primitives().next().unwrap();
+        let material = primitive.material();
+        let color = material
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .unwrap();
+        let normal = material.normal_texture().unwrap();
+        assert_eq!(color.texture().source().index(), 0);
+        assert_eq!(normal.texture().source().index(), 1);
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+        let position = reader.read_positions().unwrap().next().unwrap();
+        let col = u32::from(position[0] > 0.);
+        let row = u32::from(position[2] < 0.);
+        let uv: Vec<_> = reader.read_tex_coords(0).unwrap().into_f32().collect();
+        let at_center = (16 * (1 - row) * 17 + 16 * (1 - col)) as usize;
+        assert_eq!(*central_uv.get_or_insert(uv[at_center]), uv[at_center]);
+        for (plane, image) in atlas.iter().enumerate() {
+            let expected =
+                image::load_from_memory(&separate.scene.textures[2 * index + plane].png_bytes)
+                    .unwrap()
+                    .into_rgb8();
+            let tile = image.view(col * (side - 1), row * (side - 1), side, side);
+            assert_eq!(tile.to_image(), expected);
+        }
+        let before = &separate.scene.meshes[index];
+        let after = &shared.scene.meshes[index];
+        assert_eq!(before.positions, after.positions);
+        assert_eq!(before.normals, after.normals);
+        assert_eq!(before.primitives[0].indices, after.primitives[0].indices);
+    }
+
+    let (_tmp, sparse) = fixture(&tiles[..3]);
+    assert!(bake(&sparse, true)
+        .unwrap_err()
+        .to_string()
+        .contains("complete rectangle"));
 }
 
 #[test]

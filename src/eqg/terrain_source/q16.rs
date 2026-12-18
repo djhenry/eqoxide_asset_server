@@ -126,6 +126,8 @@ pub enum Q16NormalMapY {
 pub struct Q16PreviewOptions<'a> {
     pub cover_map_aliases: &'a [Q16CoverMapAlias],
     pub normal_map_y: Option<Q16NormalMapY>,
+    /// Share textures across a rectangle with matching baked edge samples.
+    pub shared_tile_textures: bool,
 }
 
 /// Prepare a terrain-only opaque PBR preview of an explicitly selected q16 region.
@@ -196,6 +198,9 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
                 Q16NormalMapY::DecreasingV => b"decreasing-v",
                 Q16NormalMapY::IncreasingV => b"increasing-v",
             });
+        }
+        if options.shared_tile_textures {
+            revision.update(b"shared-tile-textures-v1\0");
         }
         Ok(Q16TerrainVisualPreview {
             scene,
