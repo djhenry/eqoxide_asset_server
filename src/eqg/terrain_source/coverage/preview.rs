@@ -79,8 +79,8 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         "reversed terrain preview bounds"
     );
     ensure!(
-        (17..=128).contains(&side),
-        "terrain preview grid side must be in 17..=128"
+        (17..=512).contains(&side),
+        "terrain preview grid side must be in 17..=512"
     );
     let size = side as usize;
     let selected = |tile: &Q16PreparedTile| {

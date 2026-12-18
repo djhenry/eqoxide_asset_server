@@ -1084,6 +1084,71 @@ fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
 }
 
 #[test]
+fn q16_preview_higher_resolution_preserves_repeating_normal_detail_within_budget() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_with_options_53rz, Q16NormalMapY, Q16PreviewOptions,
+        Q16PreviewRegion,
+    };
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_layers(
+        &[
+            (tile, None),
+            ([100_001, 100_000], None),
+            ([100_002, 100_000], None),
+        ],
+        &["Ground"],
+    );
+    let project = std::str::from_utf8(PROJECT_Q16)
+        .unwrap()
+        .replace("*MAX_EXTENTS 128 128", "*MAX_EXTENTS 192 128");
+    let eco = ecosystem(&[("Ground", "cover.dds")]).replace("*NORMALREPEAT 12", "*NORMALREPEAT 16");
+    let pixels: Vec<_> = (0..16)
+        .map(|i| [if i % 2 == 0 { 32 } else { 224 }, 128, 230, 255])
+        .collect();
+    let normal = rgba32_dds(16, 1, &pixels);
+    let (_tmp, path) = archive(&[
+        ("Project.zon", project.as_bytes()),
+        ("Custom.dat", &dat),
+        ("Ground.eco", eco.as_bytes()),
+        ("cover.dds", &solid_bc1(0xffff)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", &normal),
+    ]);
+    let bake = |side, max| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            &path,
+            "Project.zon",
+            Q16PreviewRegion { min: tile, max },
+            side,
+            Q16PreviewOptions {
+                normal_map_y: Some(Q16NormalMapY::DecreasingV),
+                ..Default::default()
+            },
+        )
+    };
+    let low = bake(64, tile).unwrap();
+    let high = bake(512, tile).unwrap();
+    assert_eq!(low.stats.emitted_triangles, high.stats.emitted_triangles);
+    let normals = |preview: &eqoxide_asset_server::eqg::terrain_source::Q16TerrainVisualPreview| {
+        let binding = preview.normal_textures[&0];
+        image::load_from_memory(&preview.scene.textures[binding.texture_index].png_bytes)
+            .unwrap()
+            .into_rgb8()
+    };
+    let low = normals(&low);
+    let high = normals(&high);
+    assert_eq!(high.dimensions(), (512, 512));
+    assert!(low.pixels().all(|p| p[0].abs_diff(128) < 5));
+    assert!(high.get_pixel(1, 0)[0] < 55);
+    assert!(high.get_pixel(3, 0)[0] > 200);
+    let error = bake(513, tile).unwrap_err();
+    assert!(format!("{error:#}").contains("grid side"));
+    let error = bake(512, [100_002, 100_000]).unwrap_err();
+    assert!(format!("{error:#}").contains("texel budget exceeded"));
+}
+
+#[test]
 fn q16_preview_cover_aliases_are_explicit_and_record_applied_providers() {
     use eqoxide_asset_server::eqg::terrain_source::{
         build_q16_archive_visual_preview_with_cover_aliases_53rz, Q16CoverMapAlias,
