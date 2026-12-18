@@ -29,7 +29,7 @@ struct Arguments {
     /// Inclusive upper DAT tile coordinate, as X,Y.
     #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true)]
     max_tile: [i32; 2],
-    /// Base-color texture side in texels.
+    /// Texture side in texels, within the region's texel budget.
     #[arg(long, default_value_t = 64)]
     texture_side: u32,
     /// Explicit replacement for a missing cover map, as REQUESTED.dds=MEMBER.dds. Repeatable.

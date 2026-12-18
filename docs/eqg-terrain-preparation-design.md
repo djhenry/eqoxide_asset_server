@@ -284,8 +284,10 @@ UVs inset to the texel centers. Texture samples under holes use nearby
 covered colors to support filtering along hole edges.
 
 The command exports standard glTF metallic-roughness materials. It
-defaults to 64 texels per side and accepts sides from 17 to 128, up to
-64 visible tiles and 524,288 texels across the selected region. The
+defaults to 64 texels per side and accepts sides from 17 to 512, up to
+64 visible tiles and 524,288 texels across the selected region. At
+256 texels per side, this budget admits eight tiles. At 512 it admits
+two tiles. Material and raster work still use their existing limits. The
 report records the bake revision, emitted geometry, padding and shared
 surface counts. Live acceptance still includes shading across tile
 borders, zone objects, collision and water.
@@ -311,3 +313,12 @@ The report and revision record the source direction, and the artifact
 requires `pbr-normal-texture-v1` for eqoxide inspection. The default
 preview emits base color only. Native source orientation still needs
 confirmation on representative terrain before selecting a default.
+
+Use higher resolutions for close inspection of repeating normal detail.
+For one Feerrott2 tile with 12 repeats, baking at 64 texels reduced the
+variation in signed tangent XY to an RMS deviation of 0.016. The same
+tile at 256 and 512 measured 0.090 and 0.145. Its two source maps
+measured 0.220 and 0.313. With these 256×256 source maps, the filter
+averages about 49 source texels along each axis at 64 and six at 512.
+Scene resolution and viewing distance still affect how much of
+that detail is visible.
