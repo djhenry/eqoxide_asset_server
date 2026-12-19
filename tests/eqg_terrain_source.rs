@@ -675,6 +675,96 @@ fn dat_v21_with_heights(
 }
 
 #[test]
+fn tiled_placement_inventory_uses_exact_local_members_and_preserves_missing_names() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_archive_placement_sources_53rz, inspect_q16_archive_placement_sources_53rz,
+    };
+    use serde_json::json;
+
+    fn placement_sections(mut dat: Vec<u8>) -> Vec<u8> {
+        dat.truncate(dat.len() - 4 * 4);
+        dat.extend(3u32.to_le_bytes());
+        for name in [b"Post".as_slice(), b"Post", b"\xff"] {
+            dat.extend(name);
+            dat.extend([0; 47]);
+        }
+        dat.extend(0u32.to_le_bytes());
+        dat.extend(0u32.to_le_bytes());
+        dat.extend(3u32.to_le_bytes());
+        for name in [b"Set".as_slice(), b"set", b"missing"] {
+            dat.extend(name);
+            dat.extend([0; 49]);
+        }
+        dat
+    }
+
+    for (q16, project, dat) in [
+        (false, PROJECT, dat(&[([100_000, 100_000], 5., 0)])),
+        (true, PROJECT_Q16, dat_v21(&[([100_000, 100_000], None)])),
+    ] {
+        let source = placement_sections(dat);
+        let group = b"*BEGIN_OBJECTGROUP *BEGIN_OBJECT *NAME Post *FILE alias post.mod \
+                      *FILE other missing.mod *END_OBJECT *END_OBJECTGROUP";
+        let (_tmp, path) = archive(&[
+            ("Project.zon", project),
+            ("Custom.dat", &source),
+            ("PoST.MOD", b"opaque model"),
+            ("Set.TOG", group),
+            ("unreferenced.tog", b"unsupported grammar"),
+        ]);
+        let report = if q16 {
+            serde_json::to_value(
+                inspect_q16_archive_placement_sources_53rz(&path, "project.zon").unwrap(),
+            )
+            .unwrap()
+        } else {
+            serde_json::to_value(
+                inspect_archive_placement_sources_53rz(&path, "project.zon").unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(report["schema"], "eqg-terrain-placement-sources-v1");
+        let placements = &report["placements"];
+        assert_eq!(placements["section_a_records"], 3);
+        assert_eq!(placements["section_d_records"], 3);
+        assert_eq!(
+            placements["model_candidates"],
+            json!([
+                {"name":"Post","records":2,"member":"PoST.MOD"},
+                {"name":[255],"records":1,"member":null}
+            ])
+        );
+        assert_eq!(
+            placements["group_candidates"],
+            json!([
+                {"name":"Set","records":1,"member":"Set.TOG"},
+                {"name":"missing","records":1,"member":null},
+                {"name":"set","records":1,"member":"Set.TOG"}
+            ])
+        );
+        assert_eq!(
+            placements["definitions"],
+            json!([
+                {"member":"Set.TOG","object_blocks":1,"files":[
+                    {"first_operand":"alias","second_operand":"post.mod","records":1,"member":"PoST.MOD"},
+                    {"first_operand":"other","second_operand":"missing.mod","records":1,"member":null}
+                ]}
+            ])
+        );
+        if q16 {
+            let (_tmp, malformed) = archive(&[
+                ("Project.zon", project),
+                ("Custom.dat", &source),
+                ("Set.TOG", b"*BEGIN_OBJECTGROUP *BEGIN_AREA"),
+            ]);
+            let error =
+                inspect_q16_archive_placement_sources_53rz(&malformed, "Project.zon").unwrap_err();
+            assert!(format!("{error:#}").contains("reading referenced TOG \"Set.TOG\""));
+        }
+    }
+}
+
+#[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,
