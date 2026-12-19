@@ -130,6 +130,8 @@ pub struct Q16PreviewOptions<'a> {
     pub shared_tile_textures: bool,
     /// Group visible tiles into compatible rectangular textures.
     pub group_tile_textures: bool,
+    /// Include local rigid Section A model instances from the selected DAT tiles.
+    pub include_direct_models: bool,
 }
 
 /// Prepare a terrain-only opaque PBR preview of an explicitly selected q16 region.
@@ -177,8 +179,13 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
     options: Q16PreviewOptions<'_>,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
-        let (scene, stats, normal_textures) =
+        let (mut scene, mut stats, normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
+        if options.include_direct_models {
+            stats.direct_models = Some(super::rigid_preview::append_direct_models(
+                source, archive, limits, region, &mut scene,
+            )?);
+        }
         let mut revision = blake3::Hasher::new();
         revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0");
         revision.update(archive.snapshot.hash.as_bytes());
@@ -206,6 +213,9 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
         }
         if options.group_tile_textures {
             revision.update(b"group-tile-textures-v1\0");
+        }
+        if options.include_direct_models {
+            revision.update(b"direct-rigid-models-v1\0");
         }
         Ok(Q16TerrainVisualPreview {
             scene,

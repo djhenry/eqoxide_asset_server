@@ -102,7 +102,7 @@ fn inspect<'a>(
     Ok(placements)
 }
 
-fn direct_placement(
+pub(super) fn direct_placement(
     record: &terrain_dat::RecordA<'_>,
     containing_tile: [i32; 2],
     tile_width: f32,

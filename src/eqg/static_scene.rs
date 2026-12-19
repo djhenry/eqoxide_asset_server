@@ -14,6 +14,7 @@ use libeq_eqg::mesh::MeshKind;
 use std::collections::BTreeMap;
 
 mod preview_repair;
+pub(super) use preview_repair::exact_face_cross;
 use preview_repair::{FaceEdit, MeshVertices, PreviewRepair, RepairCounts};
 
 /// Deduplicated mesh index and source material TABLE ordinal, never its declared ID.

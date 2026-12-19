@@ -87,20 +87,7 @@ pub(super) fn validate(
     props: &[report::PropertyReport],
     mesh: &ZoneMesh,
 ) -> Result<()> {
-    let schema = schema(shader, props.len())?;
-    ensure!(
-        props.len() == schema.len(),
-        "mandatory property set cardinality mismatch for {shader}"
-    );
-    let mut seen = BTreeSet::new();
-    for p in props {
-        ensure!(seen.insert(p.name.as_str()), "duplicate material property");
-        ensure!(
-            schema.contains(&(p.name.as_str(), p.kind)),
-            "unknown or wrong-kind material property {:?} for {shader}",
-            p.name
-        );
-    }
+    validate_schema(shader, props)?;
     if shader == ALPHA_MAX_CE1 {
         ensure!(
             mesh.kind == MeshKind::Model && mesh.version == 2 && mesh.bone_count == Some(0),
@@ -114,6 +101,24 @@ pub(super) fn validate(
                 p.name
             );
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_schema(shader: &str, props: &[report::PropertyReport]) -> Result<()> {
+    let schema = schema(shader, props.len())?;
+    ensure!(
+        props.len() == schema.len(),
+        "mandatory property set cardinality mismatch for {shader}"
+    );
+    let mut seen = BTreeSet::new();
+    for p in props {
+        ensure!(seen.insert(p.name.as_str()), "duplicate material property");
+        ensure!(
+            schema.contains(&(p.name.as_str(), p.kind)),
+            "unknown or wrong-kind material property {:?} for {shader}",
+            p.name
+        );
     }
     Ok(())
 }

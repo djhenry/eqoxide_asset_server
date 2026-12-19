@@ -336,6 +336,24 @@ report records the bake revision, emitted geometry, padding and shared
 surface counts. Live acceptance still includes shading across tile
 borders, zone objects, collision and water.
 
+Add `--include-direct-models` to include local rigid models referenced
+by section A of the selected DAT tiles. Selection uses the tile containing
+each record. Its packed anchor, local offset, rotation and scale then
+determine the node transform. A model can extend beyond the selected
+terrain. Instances share one mesh per archive member. Each model uses
+the same glTF world axes and editable lighting as the terrain.
+
+The first profile handles unskinned EQGM v3 with the
+`Opaque_MPLBump.fx`, `Opaque_MPLBump2UV.fx` and `Chroma_MPLBasicAT.fx`
+material schemas. It uses UV0 diffuse RGBA and packed vertex alpha for
+the cutout material. Coverage and normal-map operands resolve locally
+but are left unapplied on models. TOG children, animation, effects and
+collision are outside this direct-placement preview. Missing required
+models and unsupported material or transform data fail the bake. The
+report counts unique and instanced triangles separately and records
+omitted sentinel and exact zero-area faces. Without the option, the
+command emits the terrain preview alone.
+
 For a compatible rectangle, add `--shared-tile-textures`. All tiles
 reference one base-color image and, when enabled, one normal image.
 The bake uses one texel row or column at each interior edge. The tiles
