@@ -27,6 +27,8 @@ use libeq_eqg::terrain_dat::PackedV21;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod texture_groups;
+
 const MAX_PREVIEW_TILES: usize = 64;
 const MAX_PREVIEW_TEXELS: usize = 512 * 1024;
 
@@ -61,6 +63,14 @@ pub struct PreviewBakeStats {
     pub normal_map_y: Option<Q16NormalMapY>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_texture_size: Option<[u32; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub texture_groups: Vec<PreviewTextureGroup>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewTextureGroup {
+    pub region: Q16PreviewRegion,
+    pub size: [u32; 2],
 }
 
 struct PreviewSurface {
@@ -72,6 +82,11 @@ struct PreviewSurface {
 struct TextureWindow {
     origin: [u32; 2],
     size: [u32; 2],
+}
+
+struct TileImages {
+    color: RgbImage,
+    normal: Option<RgbImage>,
 }
 
 struct SharedTextures {
@@ -130,6 +145,17 @@ impl SharedTextures {
         }
         Ok(())
     }
+
+    fn size(&self) -> [u32; 2] {
+        [self.color.width(), self.color.height()]
+    }
+
+    fn window(&self, coordinate: [i32; 2], min: [i32; 2], side: u32) -> TextureWindow {
+        TextureWindow {
+            origin: [0, 1].map(|axis| coordinate[axis].abs_diff(min[axis]) * (side - 1)),
+            size: self.size(),
+        }
+    }
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
@@ -155,6 +181,10 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         "terrain preview grid side must be in 17..=512"
     );
     let size = side as usize;
+    ensure!(
+        !(options.shared_tile_textures && options.group_tile_textures),
+        "choose one terrain texture sharing mode"
+    );
     let selected = |tile: &Q16PreparedTile| {
         region.contains(tile.coordinate(), 0) && !tile.triangles().is_empty()
     };
@@ -250,16 +280,12 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         shared_surfaces,
         cover_map_aliases: covers.used(),
         normal_map_y: options.normal_map_y,
-        shared_texture_size: shared_textures.as_ref().map(|textures| {
-            let (width, height) = textures.color.dimensions();
-            [width, height]
-        }),
+        shared_texture_size: shared_textures.as_ref().map(SharedTextures::size),
+        texture_groups: Vec::new(),
     };
-    for tile in prepared.iter().filter(|tile| selected(tile)) {
-        let coordinate = tile.coordinate();
-        let PreviewSurface { geometry, samples } = retained
-            .remove(&coordinate)
-            .context("missing prepared terrain preview raster")?;
+    let mut images_by_tile = BTreeMap::new();
+    for (&coordinate, surface) in &mut retained {
+        let samples = std::mem::take(&mut surface.samples);
         let mut texels = Vec::with_capacity(samples.len());
         for (index, sample) in samples.into_iter().enumerate() {
             let point = ((index % size) as u32, (index / size) as u32);
@@ -280,8 +306,6 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
                 .expect("padded terrain texel")
                 .0)
         });
-        let name = format!("terrain {} {}", coordinate[0], coordinate[1]);
-        let index = scene.meshes.len();
         let normal = options.normal_map_y.map(|_| {
             RgbImage::from_fn(side, side, |x, y| {
                 Rgb(texels[y as usize * size + x as usize]
@@ -290,23 +314,70 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
                     .expect("normal map sample"))
             })
         });
-        let (color_index, window) = if let Some(shared) = &mut shared_textures {
-            let window = TextureWindow {
-                origin: [0, 1].map(|axis| coordinate[axis].abs_diff(region.min[axis]) * (side - 1)),
-                size: [shared.color.width(), shared.color.height()],
-            };
-            shared.add_tile(coordinate, window, &color, normal.as_ref())?;
-            (0, window)
-        } else {
+        images_by_tile.insert(coordinate, TileImages { color, normal });
+    }
+    let mut group_bindings = BTreeMap::new();
+    if options.group_tile_textures {
+        for group in texture_groups::plan(&images_by_tile, side) {
+            let tiles = (group.min[0]..=group.max[0])
+                .flat_map(|x| (group.min[1]..=group.max[1]).map(move |y| [x, y]));
+            let mut shared = SharedTextures::new(
+                group,
+                tiles.clone().count(),
+                side,
+                options.normal_map_y.is_some(),
+            )?;
             let color_index = scene.textures.len();
-            append_texture_pair(&mut scene, &name, color, normal)?;
-            (
-                color_index,
-                TextureWindow {
-                    origin: [0; 2],
-                    size: [side; 2],
-                },
-            )
+            for coordinate in tiles {
+                let tile = images_by_tile
+                    .remove(&coordinate)
+                    .context("missing grouped terrain texture")?;
+                let window = shared.window(coordinate, group.min, side);
+                shared.add_tile(coordinate, window, &tile.color, tile.normal.as_ref())?;
+                group_bindings.insert(coordinate, (color_index, window));
+            }
+            stats.texture_groups.push(PreviewTextureGroup {
+                region: group,
+                size: shared.size(),
+            });
+            let [x, y] = group.min;
+            append_texture_pair(
+                &mut scene,
+                &format!("terrain group {x} {y}"),
+                shared.color,
+                shared.normal,
+            )?;
+        }
+    }
+    for tile in prepared.iter().filter(|tile| selected(tile)) {
+        let coordinate = tile.coordinate();
+        let geometry = retained
+            .remove(&coordinate)
+            .context("missing prepared terrain preview geometry")?
+            .geometry;
+        let name = format!("terrain {} {}", coordinate[0], coordinate[1]);
+        let index = scene.meshes.len();
+        let (color_index, window) = if options.group_tile_textures {
+            group_bindings[&coordinate]
+        } else {
+            let TileImages { color, normal } = images_by_tile
+                .remove(&coordinate)
+                .context("missing terrain preview texture")?;
+            if let Some(shared) = &mut shared_textures {
+                let window = shared.window(coordinate, region.min, side);
+                shared.add_tile(coordinate, window, &color, normal.as_ref())?;
+                (0, window)
+            } else {
+                let color_index = scene.textures.len();
+                append_texture_pair(&mut scene, &name, color, normal)?;
+                (
+                    color_index,
+                    TextureWindow {
+                        origin: [0; 2],
+                        size: [side; 2],
+                    },
+                )
+            }
         };
         if options.normal_map_y.is_some() {
             normal_textures.insert(

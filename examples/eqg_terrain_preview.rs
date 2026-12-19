@@ -41,6 +41,9 @@ struct Arguments {
     /// Share textures across a complete rectangle with identical baked border texels.
     #[arg(long)]
     shared_tile_textures: bool,
+    /// Group matching tiles into rectangular textures, including in sparse regions.
+    #[arg(long, conflicts_with = "shared_tile_textures")]
+    group_tile_textures: bool,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -82,6 +85,7 @@ fn main() -> Result<()> {
         Q16PreviewOptions {
             cover_map_aliases: &args.cover_map_alias,
             shared_tile_textures: args.shared_tile_textures,
+            group_tile_textures: args.group_tile_textures,
             normal_map_y: args.normal_map_y.map(|orientation| match orientation {
                 NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
                 NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,

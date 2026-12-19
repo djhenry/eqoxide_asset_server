@@ -1059,6 +1059,23 @@ fn q16_preview_composes_rgb_normals_with_repeat_coverage_and_glb_orientation() {
         .unwrap_err()
         .to_string()
         .contains("shared terrain normal texels disagree"));
+    let grouped = build_q16_archive_visual_preview_with_options_53rz(
+        &path,
+        "Project.zon",
+        Q16PreviewRegion { min, max },
+        33,
+        Q16PreviewOptions {
+            normal_map_y: Some(Q16NormalMapY::IncreasingV),
+            group_tile_textures: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(grouped.stats.texture_groups.len(), 2);
+    assert_eq!(grouped.scene.textures.len(), downward.scene.textures.len());
+    for (grouped, separate) in grouped.scene.textures.iter().zip(&downward.scene.textures) {
+        assert_eq!(grouped.png_bytes, separate.png_bytes);
+    }
     // At x = 4 and 12, normal repeat 2 hits opposite texel centers.
     // The partial DAT mask takes 8/255 and 24/255 of the overlay there.
     assert_eq!(up.get_pixel(4, 0).0, [42, 130, 222]);
@@ -1459,7 +1476,7 @@ fn q16_preview_shares_matching_color_and_normal_textures_across_a_rectangle() {
     };
     let (tmp, path) = fixture(&tiles);
     let side = 33;
-    let bake = |path: &std::path::Path, shared_tile_textures| {
+    let bake = |path: &std::path::Path, shared_tile_textures, group_tile_textures| {
         build_q16_archive_visual_preview_with_options_53rz(
             path,
             "Project.zon",
@@ -1468,12 +1485,13 @@ fn q16_preview_shares_matching_color_and_normal_textures_across_a_rectangle() {
             Q16PreviewOptions {
                 normal_map_y: Some(Q16NormalMapY::IncreasingV),
                 shared_tile_textures,
+                group_tile_textures,
                 ..Default::default()
             },
         )
     };
-    let separate = bake(&path, false).unwrap();
-    let shared = bake(&path, true).unwrap();
+    let separate = bake(&path, false, false).unwrap();
+    let shared = bake(&path, true, false).unwrap();
     assert_eq!(separate.scene.textures.len(), 8);
     assert_eq!(shared.scene.textures.len(), 2);
     assert_eq!(shared.stats.shared_texture_size, Some([65, 65]));
@@ -1538,10 +1556,33 @@ fn q16_preview_shares_matching_color_and_normal_textures_across_a_rectangle() {
     }
 
     let (_tmp, sparse) = fixture(&tiles[..3]);
-    assert!(bake(&sparse, true)
+    assert!(bake(&sparse, true, false)
         .unwrap_err()
         .to_string()
         .contains("complete rectangle"));
+    let grouped = bake(&sparse, false, true).unwrap();
+    assert_eq!(grouped.stats.texture_groups.len(), 2);
+    assert_eq!(grouped.scene.textures.len(), 4);
+    assert_eq!(grouped.scene.meshes.len(), 3);
+    let named = |coordinate: [i32; 2]| {
+        grouped
+            .scene
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == format!("terrain {} {}", coordinate[0], coordinate[1]))
+            .unwrap()
+    };
+    let bottom = named(min);
+    let top = named([min[0], max[1]]);
+    let separate = named(max);
+    let base = |i: usize| grouped.scene.materials[i].texture_index.unwrap();
+    assert_eq!(base(bottom), base(top));
+    assert_ne!(base(top), base(separate));
+    assert_eq!(grouped.normal_textures[&top].texture_index, base(top) + 1);
+    assert_eq!(
+        grouped.scene.meshes[bottom].uvs[16 * 17],
+        grouped.scene.meshes[top].uvs[0]
+    );
 }
 
 #[test]
