@@ -675,6 +675,109 @@ fn dat_v21_with_heights(
 }
 
 #[test]
+fn tiled_direct_placement_uses_packed_anchor_elevation_and_actor_rotation() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_archive_direct_placements_53rz, inspect_q16_archive_direct_placements_53rz,
+    };
+    use glam::{Mat4, Vec3};
+
+    fn direct_record(mut dat: Vec<u8>, anchor: [i32; 2], scale: [f32; 3]) -> Vec<u8> {
+        dat.truncate(dat.len() - 4 * 4);
+        dat.extend(1u32.to_le_bytes());
+        dat.extend(b"Post\0variant\0");
+        for coordinate in anchor {
+            dat.extend(coordinate.to_le_bytes());
+        }
+        for value in [181.25_f32, -5.5, -13.0, 17.0, 31.0, -47.0]
+            .into_iter()
+            .chain(scale)
+        {
+            dat.extend(value.to_le_bytes());
+        }
+        dat.push(219);
+        dat.extend([0; 3 * 4]);
+        dat
+    }
+
+    let tile = [100_000, 100_000];
+    let cases = [
+        (
+            false,
+            PROJECT,
+            dat(&[(tile, 5., 0)]),
+            [501.25, -165.5, -13.],
+        ),
+        (
+            true,
+            PROJECT_Q16,
+            dat_v21(&[(tile, None)]),
+            [309.25, -69.5, -13.],
+        ),
+    ];
+    for (q16, project, dat, expected_position) in cases {
+        let source = direct_record(dat.clone(), [100_002, 99_999], [2.; 3]);
+        let (_tmp, path) = archive(&[
+            ("Project.zon", project),
+            ("Custom.dat", &source),
+            ("PoST.MOD", b"opaque model"),
+        ]);
+        let placements = if q16 {
+            inspect_q16_archive_direct_placements_53rz(&path, "project.zon")
+                .unwrap()
+                .direct_placements
+        } else {
+            inspect_archive_direct_placements_53rz(&path, "project.zon")
+                .unwrap()
+                .direct_placements
+        };
+        let [placement] = placements.as_slice() else {
+            panic!("expected one direct placement")
+        };
+        assert_eq!(&source[placement.source_offset..][..5], b"Post\0");
+        assert_eq!(placement.containing_tile, tile);
+        assert_eq!(placement.anchor_tile, [100_002, 99_999]);
+        assert_eq!(placement.source_byte, 219);
+        assert_eq!(placement.model_member.as_deref(), Some("PoST.MOD"));
+        assert_eq!(placement.position, expected_position);
+        assert_eq!(placement.angles_degrees, [17., 31., -47.]);
+        assert_eq!(placement.scale, 2.);
+        let m = Mat4::from_cols_array_2d(&placement.actor_to_source_world);
+        let origin = Vec3::from_array(expected_position);
+        assert_eq!(m.transform_point3(Vec3::ZERO), origin);
+        // Basis vectors independently evaluated from the native actor's mixed-angle arithmetic.
+        let expected_columns = [
+            Vec3::new(0.5845867, -0.6268925, 0.5150381),
+            Vec3::new(0.5967, 0.7623274, 0.2506115),
+            Vec3::new(-0.5497341, 0.1608191, 0.8197132),
+        ];
+        for (axis, expected) in [Vec3::X, Vec3::Y, Vec3::Z]
+            .into_iter()
+            .zip(expected_columns)
+        {
+            assert!(m.transform_vector3(axis).abs_diff_eq(2. * expected, 1.0e-6));
+        }
+        if q16 {
+            for (anchor, scale, message) in [
+                ([100_002, 99_999], [1., 2., 1.], "positive uniform scale"),
+                (
+                    [i32::MIN, 99_999],
+                    [2.; 3],
+                    "anchor offset exceeds signed 32-bit range",
+                ),
+            ] {
+                let bad = direct_record(dat.clone(), anchor, scale);
+                let (_tmp, path) = archive(&[("Project.zon", project), ("Custom.dat", &bad)]);
+                let error =
+                    inspect_q16_archive_direct_placements_53rz(&path, "project.zon").unwrap_err();
+                let error = format!("{error:#}");
+                assert!(error.contains("tile [100000, 100000]"));
+                assert!(error.contains(message));
+            }
+        }
+    }
+}
+
+#[test]
 fn tiled_placement_inventory_uses_exact_local_members_and_preserves_missing_names() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_archive_placement_sources_53rz, inspect_q16_archive_placement_sources_53rz,
