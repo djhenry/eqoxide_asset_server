@@ -193,7 +193,7 @@ fn inspect_group(
     })
 }
 
-fn local_member(
+pub(super) fn local_member(
     archive: &Archive,
     limits: &ArchiveLimits,
     name: &[u8],

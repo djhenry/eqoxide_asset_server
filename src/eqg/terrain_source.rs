@@ -17,6 +17,7 @@ use sha2::Digest;
 use std::path::Path;
 
 mod coverage;
+mod direct_placements;
 mod materials;
 mod normal_sources;
 mod placement_sources;
@@ -26,6 +27,10 @@ pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
     DiffuseBoundaryCoverage, FilteredDetailCoverage, OverlayBoundaryCoverage, PreviewBakeStats,
     Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage,
+};
+pub use direct_placements::{
+    inspect_archive_direct_placements_53rz, inspect_q16_archive_direct_placements_53rz,
+    DirectPlacement, TerrainDirectPlacementReport,
 };
 pub use materials::{
     BlendMapSource, EcosystemSource, MaterialInterval, Q16CoverMapAlias, TerrainMaterialSources,

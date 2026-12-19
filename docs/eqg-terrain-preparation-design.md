@@ -107,6 +107,24 @@ B and C contribute record counts. Transform composition, cross-archive
 provider precedence, and placement and collision output are separate
 implementation steps.
 
+Add `--direct-placements` to inspect the section A rest-pose
+transforms. Each row records its DAT offset, containing tile, packed
+anchor, two original names, final source byte, and local model
+candidate. Source-world X and Y come from the packed anchor minus
+100000, multiplied by tile width, plus the stored local offsets.
+The fifth word supplies elevation in source-world Z. The offsets
+may extend beyond their containing tile.
+
+The report lists a column-major matrix from the actor's local frame
+to Z-up source world. It applies uniform scale, then the rotation
+`Rz(rz) * Ry(-ry) * Rx(rx)`, then translation. The angles in the
+report are raw degrees. The inspection uses continuous trigonometry
+and zero runtime angular offsets. Non-finite transforms, overflowing
+anchor offsets, and scales outside the positive uniform profile give
+an error with tile and DAT offset. Applying the actor matrix to
+stored model vertices, composing TOG children, and exporting placed
+models are separate steps.
+
 ### Material source inspection
 
 Add `--materials` to the `--profile q16-v21` invocation to bind the
