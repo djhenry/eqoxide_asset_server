@@ -1,11 +1,11 @@
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::eqg::terrain_source::{
-    inspect_archive_terrain_53rz, inspect_q16_archive_base_coverage_53rz,
-    inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
-    inspect_q16_archive_materials_53rz, inspect_q16_archive_normal_sources_53rz,
-    inspect_q16_archive_overlay_boundary_coverage_53rz,
-    inspect_q16_archive_shared_boundary_coverage_53rz,
+    inspect_archive_placement_sources_53rz, inspect_archive_terrain_53rz,
+    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_diffuse_boundary_53rz,
+    inspect_q16_archive_filtered_diffuse_boundary_53rz, inspect_q16_archive_materials_53rz,
+    inspect_q16_archive_normal_sources_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
+    inspect_q16_archive_placement_sources_53rz, inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
 };
 use std::{io::Write, path::PathBuf};
@@ -20,6 +20,9 @@ struct Arguments {
     /// Resolve material providers for the q16-v21 inspection profile.
     #[arg(long)]
     materials: bool,
+    /// Inspect direct model and object-group provider candidates in this archive.
+    #[arg(long, conflicts_with = "materials")]
+    placement_sources: bool,
     /// Inspect decoded channels of the normal DDS files referenced by the bound ecosystems.
     #[arg(
         long,
@@ -59,6 +62,12 @@ enum Profile {
 fn main() -> Result<()> {
     let args = Arguments::parse();
     let report = match (args.profile, args.materials, args.base_coverage_grid) {
+        (Profile::Q32V20, false, _) if args.placement_sources => serde_json::to_vec(
+            &inspect_archive_placement_sources_53rz(&args.archive, &args.descriptor_member)?,
+        )?,
+        (Profile::Q16V21, false, _) if args.placement_sources => serde_json::to_vec(
+            &inspect_q16_archive_placement_sources_53rz(&args.archive, &args.descriptor_member)?,
+        )?,
         (Profile::Q32V20, true, _) => anyhow::bail!("--materials requires --profile q16-v21"),
         (Profile::Q32V20, false, _) => serde_json::to_vec(&inspect_archive_terrain_53rz(
             &args.archive,

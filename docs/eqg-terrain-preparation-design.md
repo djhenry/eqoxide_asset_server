@@ -88,6 +88,25 @@ and geometry digest domains. Counts of marked rectangles and authored holes
 describe the source input. Tile extension words and layer records remain
 available through the borrowed source reader.
 
+### Placement source inspection
+
+Add `--placement-sources` with either terrain profile for a read-only
+report of the four counted DAT sections after terrain layers. Section A names
+are checked as `NAME.mod` candidates and section D names as
+`NAME.tog` candidates. The report counts each original spelling and
+reports the exact member name when the selected archive has a unique
+ASCII-case-insensitive match. Non-UTF-8 names are represented as byte
+arrays. Unresolved candidates have a null member.
+
+The report reads each referenced local TOG definition once. It counts
+object blocks and lists the original pairs of `*FILE` operands, their
+occurrence counts, and any exact local member for the second operand.
+TOG input is bounded to 1 MiB per file and 16 MiB in total. A referenced
+definition with unsupported syntax gives a contextual error. Sections
+B and C contribute record counts. Transform composition, cross-archive
+provider precedence, and placement and collision output are separate
+implementation steps.
+
 ### Material source inspection
 
 Add `--materials` to the `--profile q16-v21` invocation to bind the

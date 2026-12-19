@@ -19,6 +19,7 @@ use std::path::Path;
 mod coverage;
 mod materials;
 mod normal_sources;
+mod placement_sources;
 mod q16;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
 pub use coverage::{
@@ -31,6 +32,11 @@ pub use materials::{
     TextureLayerSource, TileLayerSource, TileMaterialSources,
 };
 pub use normal_sources::NormalTextureSource;
+pub use placement_sources::{
+    inspect_archive_placement_sources_53rz, inspect_q16_archive_placement_sources_53rz,
+    PlacementBinding, PlacementName, PlacementSources, TerrainPlacementSourceReport, TogDefinition,
+    TogFileSource,
+};
 pub use q16::{
     build_q16_archive_visual_preview_53rz,
     build_q16_archive_visual_preview_with_cover_aliases_53rz,
@@ -399,21 +405,29 @@ pub fn inspect_archive_terrain_53rz(
     path: &Path,
     descriptor_member: &str,
 ) -> anyhow::Result<TerrainArchiveReport> {
-    let (report, ()) = inspect_archive(
+    let (report, ()) = inspect_q32(path, descriptor_member, |_, _, _| Ok(()))?;
+    Ok(report)
+}
+
+fn inspect_q32<T>(
+    path: &Path,
+    descriptor_member: &str,
+    inspect: impl FnOnce(&SourceDiagnostic<'_>, &mut Archive, &ArchiveLimits) -> anyhow::Result<T>,
+) -> anyhow::Result<(TerrainArchiveReport, T)> {
+    inspect_archive(
         path,
         descriptor_member,
         Profile::Q32V20,
-        |bound, limits, _, _| {
+        |bound, limits, archive, archive_limits| {
             let diagnostic = prepare_bound_project_53rz(bound, limits)?;
             let summary = summarize(
                 &diagnostic,
                 diagnostic.dat.tiles().len(),
                 b"eqoxide/q32-prepared-geometry/53rz/v1\0",
             );
-            Ok((summary, ()))
+            Ok((summary, inspect(&diagnostic, archive, archive_limits)?))
         },
-    )?;
-    Ok(report)
+    )
 }
 
 fn inspect_archive<T>(

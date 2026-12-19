@@ -421,7 +421,7 @@ fn inspect_q16_archive_coverage(
     })
 }
 
-fn inspect_q16<T>(
+pub(super) fn inspect_q16<T>(
     path: &Path,
     descriptor_member: &str,
     inspect: impl FnOnce(
