@@ -313,6 +313,14 @@ per-tile textures to keep those material changes. The report records
 the shared image dimensions. Each tile keeps its material and selecting
 one of the shared images in Blender shows the complete baked region.
 
+Use `--group-tile-textures` to group a larger or sparse selection.
+The baker picks the first unused tile in X-then-Y coordinate order
+and chooses the largest compatible rectangle beginning there. It
+favors the wider rectangle when areas tie. Each group preserves the
+exact bake of every tile it covers.
+Missing tiles and mismatched color or normal samples end a rectangle.
+The report lists the tile bounds and image dimensions for each group.
+
 At 128 texels per side, a survey of five RoF2 regions found 15 of 18
 covered edges agreed on every covered texel. For the 2,248 individual
 color samples that agreed, the 95th percentile difference grew to
