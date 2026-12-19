@@ -40,7 +40,7 @@ pub struct Q16PreviewRegion {
 }
 
 impl Q16PreviewRegion {
-    fn contains(self, tile: [i32; 2], halo: i32) -> bool {
+    pub(in crate::eqg::terrain_source) fn contains(self, tile: [i32; 2], halo: i32) -> bool {
         (0..2).all(|axis| {
             let low = self.min[axis].saturating_sub(halo);
             let high = self.max[axis].saturating_add(halo);
@@ -65,6 +65,8 @@ pub struct PreviewBakeStats {
     pub shared_texture_size: Option<[u32; 2]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub texture_groups: Vec<PreviewTextureGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_models: Option<crate::eqg::terrain_source::DirectModelBakeStats>,
 }
 
 #[derive(Debug, Serialize)]
@@ -282,6 +284,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         normal_map_y: options.normal_map_y,
         shared_texture_size: shared_textures.as_ref().map(SharedTextures::size),
         texture_groups: Vec::new(),
+        direct_models: None,
     };
     let mut images_by_tile = BTreeMap::new();
     for (&coordinate, surface) in &mut retained {

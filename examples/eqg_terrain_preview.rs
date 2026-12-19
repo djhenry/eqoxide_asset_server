@@ -44,6 +44,9 @@ struct Arguments {
     /// Group matching tiles into rectangular textures, including in sparse regions.
     #[arg(long, conflicts_with = "shared_tile_textures")]
     group_tile_textures: bool,
+    /// Bake local rigid models from direct placements in the selected DAT tiles.
+    #[arg(long)]
+    include_direct_models: bool,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -86,6 +89,7 @@ fn main() -> Result<()> {
             cover_map_aliases: &args.cover_map_alias,
             shared_tile_textures: args.shared_tile_textures,
             group_tile_textures: args.group_tile_textures,
+            include_direct_models: args.include_direct_models,
             normal_map_y: args.normal_map_y.map(|orientation| match orientation {
                 NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
                 NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,

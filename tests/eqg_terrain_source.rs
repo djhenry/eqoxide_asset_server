@@ -2237,3 +2237,180 @@ fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
     assert_eq!(shared.different_samples, 0);
     assert_eq!(shared.max_channel_difference, 0);
 }
+
+#[test]
+fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
+        },
+        static_scene::{write_static_visual_with_material_policy, StaticMaterialPolicy},
+    };
+    use glam::{Mat4, Vec3};
+
+    fn tile_with_placements(tile: [i32; 2], names: &[&str]) -> Vec<u8> {
+        let mut bytes = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
+        bytes.truncate(bytes.len() - 16);
+        bytes.extend((names.len() as u32).to_le_bytes());
+        for (index, name) in names.iter().enumerate() {
+            bytes.extend(name.as_bytes());
+            bytes.extend([0, 0]);
+            for anchor in [100_001_i32, 99_999] {
+                bytes.extend(anchor.to_le_bytes());
+            }
+            for value in [10. + index as f32, -3., 6., 0., 0., 90., 2., 2., 2.] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.push(0);
+        }
+        bytes.extend([0; 12]);
+        bytes
+    }
+
+    let tile = [100_000, 100_000];
+    let other = [100_001, 100_000];
+    let mut dat = tile_with_placements(tile, &["Ledger", "LEDGER"]);
+    let off_tile = tile_with_placements(other, &["missing"]);
+    let header_len = 12 + b"v21-header\0".len() + 4;
+    dat[header_len - 4..header_len].copy_from_slice(&2u32.to_le_bytes());
+    dat.extend(&off_tile[header_len..]);
+
+    let mut strings = Vec::new();
+    let offsets: Vec<_> = [
+        "Test cutout",
+        "Chroma_MPLBasicAT.fx",
+        "e_TextureDiffuse0",
+        "paint.dds",
+    ]
+    .iter()
+    .map(|value| {
+        let offset = strings.len() as u32;
+        strings.extend(value.as_bytes());
+        strings.push(0);
+        offset
+    })
+    .collect();
+    let mut model = b"EQGM".to_vec();
+    for value in [3, strings.len() as u32, 1, 3, 3, 0] {
+        model.extend(value.to_le_bytes());
+    }
+    model.extend(strings);
+    for value in [73, offsets[0], offsets[1], 1, offsets[2], 2, offsets[3]] {
+        model.extend(value.to_le_bytes());
+    }
+    for (point, color, uv) in [
+        ([1.0f32, 2., 3.], 0x80313233u32, [0.25f32, 0.5]),
+        ([3., 2., 3.], 0xff313233, [0.5, 0.5]),
+        ([1., 5., 3.], 0x00313233, [0.25, 0.75]),
+    ] {
+        for value in point.into_iter().chain([0., 0., 2.]) {
+            model.extend(value.to_le_bytes());
+        }
+        model.extend(color.to_le_bytes());
+        for value in uv.into_iter().chain([0., 0.]) {
+            model.extend(value.to_le_bytes());
+        }
+    }
+    for words in [[0u32, 1, 2, 0, 0], [0, 0, 2, 0, 0], [0, 1, 2, u32::MAX, 0]] {
+        for word in words {
+            model.extend(word.to_le_bytes());
+        }
+    }
+
+    let eco = ecosystem(&[("Ground", "cover.dds")]);
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ground.eco", eco.as_bytes()),
+        ("cover.dds", &solid_bc1(0xffff)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", b"bound terrain normal"),
+        ("Ledger.MOD", &model),
+        ("PAINT.DDS", &rgba32_dds(1, 1, &[[69, 123, 201, 173]])),
+    ]);
+    let bake = |tile, include_direct_models| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            &path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tile,
+                max: tile,
+            },
+            33,
+            Q16PreviewOptions {
+                include_direct_models,
+                ..Default::default()
+            },
+        )
+    };
+    let terrain = bake(tile, false).unwrap();
+    let preview = bake(tile, true).unwrap();
+    assert_ne!(preview.bake_revision, terrain.bake_revision);
+    assert!(serde_json::to_value(&terrain.stats)
+        .unwrap()
+        .get("direct_models")
+        .is_none());
+    assert_eq!(terrain.scene.meshes.len(), 1);
+    assert_eq!(terrain.scene.instances.len(), 1);
+    assert_eq!(preview.scene.meshes.len(), 2);
+    assert_eq!(preview.scene.instances.len(), 3);
+    assert!(preview.scene.instances[1..]
+        .iter()
+        .all(|i| i.mesh_index == 1));
+    let stats = preview.stats.direct_models.as_ref().unwrap();
+    assert_eq!((stats.models, stats.instances), (1, 2));
+    assert_eq!((stats.unique_triangles, stats.instanced_triangles), (1, 2));
+    assert_eq!(
+        (
+            stats.omitted_zero_area_triangles,
+            stats.omitted_sentinel_triangles
+        ),
+        (1, 1)
+    );
+
+    let output = tmp.path().join("preview.glb");
+    write_static_visual_with_material_policy(
+        &preview.scene,
+        &StaticMaterialPolicy::default(),
+        &preview.bake_revision,
+        &output,
+    )
+    .unwrap();
+    let (doc, buffers, images) = gltf::import(&output).unwrap();
+    let mesh = doc.meshes().nth(1).unwrap();
+    let primitive = mesh.primitives().next().unwrap();
+    let material = primitive.material();
+    assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Mask);
+    assert_eq!(material.alpha_cutoff(), Some(96. / 255.));
+    assert_eq!(images[1].pixels, [69, 123, 201, 173]);
+    let reader = primitive.reader(|b| Some(&buffers[b.index()].0));
+    assert_eq!(
+        reader
+            .read_indices()
+            .unwrap()
+            .into_u32()
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(reader.read_normals().unwrap().next(), Some([0., 1., 0.]));
+    assert_eq!(
+        reader.read_colors(0).unwrap().into_rgba_f32().next(),
+        Some([1., 1., 1., 128. / 255.])
+    );
+    let point = Vec3::from_array(reader.read_positions().unwrap().next().unwrap());
+    assert_eq!(point, Vec3::new(1., 3., -2.));
+    let nodes: Vec<_> = doc
+        .nodes()
+        .filter(|n| n.mesh().is_some_and(|m| m.index() == 1))
+        .collect();
+    for (index, node) in nodes.iter().enumerate() {
+        let matrix = Mat4::from_cols_array_2d(&node.transform().matrix());
+        assert!(matrix
+            .transform_point3(point)
+            .abs_diff_eq(Vec3::new(70. + index as f32, 12., 65.), 1e-5));
+    }
+    assert_eq!(nodes.len(), 2);
+    let error = bake(other, true).unwrap_err();
+    assert!(format!("{error:#}").contains("missing local model"));
+    assert!(bake(other, false).is_ok());
+}

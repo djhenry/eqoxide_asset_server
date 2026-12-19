@@ -127,7 +127,7 @@ impl<'a> PreviewRepair<'a> {
     }
 }
 
-fn exact_face_cross([a, b, c]: [[f32; 3]; 3]) -> DVec3 {
+pub(in crate::eqg) fn exact_face_cross([a, b, c]: [[f32; 3]; 3]) -> DVec3 {
     let [a, b, c] = [a, b, c].map(|p| p.map(f64::from));
     let component = |i: usize, j: usize| {
         // Each product of two promoted binary32 coordinates is exactly

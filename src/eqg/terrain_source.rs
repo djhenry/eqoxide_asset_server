@@ -22,6 +22,7 @@ mod materials;
 mod normal_sources;
 mod placement_sources;
 mod q16;
+mod rigid_preview;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
@@ -57,6 +58,7 @@ pub use q16::{
     Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport, Q16TerrainVisualPreview,
     SourceXyBounds,
 };
+pub use rigid_preview::DirectModelBakeStats;
 
 /// One explicitly named borrowed byte resource; no IO or provider precedence.
 #[derive(Clone, Copy)]
