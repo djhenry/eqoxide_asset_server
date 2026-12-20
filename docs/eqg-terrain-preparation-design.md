@@ -144,8 +144,8 @@ orientation and reports the product of the parent and child scales.
 
 The inspection profile requires finite numbers and positive uniform
 group scale. It describes candidate child rest poses from the local
-files. It does not determine which native actors are instantiated or
-apply TOG objects, dynamic state, or collision to the preview GLB.
+files. The visual bake below adds model selection for a rigid local
+subset.
 
 ### Material source inspection
 
@@ -369,12 +369,30 @@ The first profile handles unskinned EQGM v3 with the
 `Opaque_MPLBump.fx`, `Opaque_MPLBump2UV.fx` and `Chroma_MPLBasicAT.fx`
 material schemas. It uses UV0 diffuse RGBA and packed vertex alpha for
 the cutout material. Coverage and normal-map operands resolve locally
-but are left unapplied on models. TOG children, animation, effects and
-collision are outside this direct-placement preview. Missing required
+but are left unapplied on models. This direct-placement option handles
+section A models. Animation, effects and collision are outside its
+scope. Missing required
 models and unsupported material or transform data fail the bake. The
 report counts unique and instanced triangles separately and records
 omitted sentinel and exact zero-area faces. Without the option, the
 command emits the terrain preview alone.
+
+Add `--include-object-groups` for the local rigid children of section D
+placements in the selected DAT tiles. The bake resolves each TOG
+`*NAME` as a local `NAME.mod` member and uses the inspected child
+transform. When both placement options are enabled, direct and grouped
+instances share a mesh and its material resources. Missing selected TOG
+and model providers fail the bake. LIT entries describe source lighting
+and are counted as present or missing. The preview uses shared runtime
+lighting for both cases.
+
+The group profile also accepts the diffuse-and-normal-only form of
+`Opaque_MPLBump2UV.fx` and the existing static `Opaque_MaxWaterFall.fx`
+material. The waterfall uses editable glTF PBR BLEND with roughness
+0.2 and the source diffuse alpha. The bake selects the shared HDR
+profile when a waterfall is present. Texture slides and actor
+animation stay at rest for this preview. Other TOG FILE roles and
+unsupported meshes or shaders fail with source context.
 
 For a compatible rectangle, add `--shared-tile-textures`. All tiles
 reference one base-color image and, when enabled, one normal image.

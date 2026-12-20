@@ -5,10 +5,7 @@ use eqoxide_asset_server::{
         build_q16_archive_visual_preview_with_options_53rz, Q16CoverMapAlias, Q16NormalMapY,
         Q16PreviewOptions, Q16PreviewRegion,
     },
-    static_scene::{
-        write_static_visual_with_pbr_bindings, StaticMaterialPolicy, StaticMaterialProfile,
-        StaticPbrBindings,
-    },
+    static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 
@@ -47,6 +44,9 @@ struct Arguments {
     /// Bake local rigid models from direct placements in the selected DAT tiles.
     #[arg(long)]
     include_direct_models: bool,
+    /// Bake local rigid child models from TOG placements in the selected DAT tiles.
+    #[arg(long)]
+    include_object_groups: bool,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -90,6 +90,7 @@ fn main() -> Result<()> {
             shared_tile_textures: args.shared_tile_textures,
             group_tile_textures: args.group_tile_textures,
             include_direct_models: args.include_direct_models,
+            include_object_groups: args.include_object_groups,
             normal_map_y: args.normal_map_y.map(|orientation| match orientation {
                 NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
                 NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,
@@ -98,8 +99,8 @@ fn main() -> Result<()> {
     )?;
     let report = write_static_visual_with_pbr_bindings(
         &preview.scene,
-        &StaticMaterialPolicy::default(),
-        StaticMaterialProfile::ScalarPbrV1,
+        &preview.material_policy,
+        preview.material_profile,
         StaticPbrBindings {
             emission: &BTreeMap::new(),
             normal_textures: &preview.normal_textures,

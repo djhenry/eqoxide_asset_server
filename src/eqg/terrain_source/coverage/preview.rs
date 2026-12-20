@@ -67,6 +67,8 @@ pub struct PreviewBakeStats {
     pub texture_groups: Vec<PreviewTextureGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direct_models: Option<crate::eqg::terrain_source::DirectModelBakeStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_groups: Option<crate::eqg::terrain_source::GroupModelBakeStats>,
 }
 
 #[derive(Debug, Serialize)]
@@ -285,6 +287,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         shared_texture_size: shared_textures.as_ref().map(SharedTextures::size),
         texture_groups: Vec::new(),
         direct_models: None,
+        object_groups: None,
     };
     let mut images_by_tile = BTreeMap::new();
     for (&coordinate, surface) in &mut retained {

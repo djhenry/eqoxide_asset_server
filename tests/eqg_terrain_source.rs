@@ -2239,7 +2239,7 @@ fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
 }
 
 #[test]
-fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
+fn q16_placement_preview_preserves_local_axes_and_shares_direct_and_group_meshes() {
     use eqoxide_asset_server::{
         eqg::terrain_source::{
             build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
@@ -2248,7 +2248,7 @@ fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
     };
     use glam::{Mat4, Vec3};
 
-    fn tile_with_placements(tile: [i32; 2], names: &[&str]) -> Vec<u8> {
+    fn tile_with_placements(tile: [i32; 2], names: &[&str], group: &[u8]) -> Vec<u8> {
         let mut bytes = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
         bytes.truncate(bytes.len() - 16);
         bytes.extend((names.len() as u32).to_le_bytes());
@@ -2263,14 +2263,23 @@ fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
             }
             bytes.push(0);
         }
-        bytes.extend([0; 12]);
+        bytes.extend([0; 8]);
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(group);
+        bytes.push(0);
+        for anchor in tile {
+            bytes.extend(anchor.to_le_bytes());
+        }
+        for value in [4.0f32, 8., 2., 0., 0., 0., 1., 1., 1., 0.] {
+            bytes.extend(value.to_le_bytes());
+        }
         bytes
     }
 
     let tile = [100_000, 100_000];
     let other = [100_001, 100_000];
-    let mut dat = tile_with_placements(tile, &["Ledger", "LEDGER"]);
-    let off_tile = tile_with_placements(other, &["missing"]);
+    let mut dat = tile_with_placements(tile, &["Ledger", "LEDGER"], b"Scene");
+    let off_tile = tile_with_placements(other, &["missing"], b"MissingGroup");
     let header_len = 12 + b"v21-header\0".len() + 4;
     dat[header_len - 4..header_len].copy_from_slice(&2u32.to_le_bytes());
     dat.extend(&off_tile[header_len..]);
@@ -2326,9 +2335,15 @@ fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
         ("dust.dds", &solid_bc1(0xffff)),
         ("wind.dds", b"bound terrain normal"),
         ("Ledger.MOD", &model),
+        (
+            "Scene.TOG",
+            b"*BEGIN_OBJECTGROUP
+*BEGIN_OBJECT *NAME ledger *POSITION 2 3 4 *ROTATION 0 0 0 *SCALE 1
+*FILE LIT missing-light.lit *END_OBJECT *END_OBJECTGROUP",
+        ),
         ("PAINT.DDS", &rgba32_dds(1, 1, &[[69, 123, 201, 173]])),
     ]);
-    let bake = |tile, include_direct_models| {
+    let bake = |tile, include_direct_models, include_object_groups| {
         build_q16_archive_visual_preview_with_options_53rz(
             &path,
             "Project.zon",
@@ -2339,12 +2354,13 @@ fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
             33,
             Q16PreviewOptions {
                 include_direct_models,
+                include_object_groups,
                 ..Default::default()
             },
         )
     };
-    let terrain = bake(tile, false).unwrap();
-    let preview = bake(tile, true).unwrap();
+    let terrain = bake(tile, false, false).unwrap();
+    let preview = bake(tile, true, false).unwrap();
     assert_ne!(preview.bake_revision, terrain.bake_revision);
     assert!(serde_json::to_value(&terrain.stats)
         .unwrap()
@@ -2410,9 +2426,38 @@ fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
             .abs_diff_eq(Vec3::new(70. + index as f32, 12., 65.), 1e-5));
     }
     assert_eq!(nodes.len(), 2);
-    let error = bake(other, true).unwrap_err();
+    let error = bake(other, true, false).unwrap_err();
     assert!(format!("{error:#}").contains("missing local model"));
-    assert!(bake(other, false).is_ok());
+    assert!(bake(other, false, false).is_ok());
+
+    let both = bake(tile, true, true).unwrap();
+    assert_ne!(both.bake_revision, preview.bake_revision);
+    assert_eq!(both.scene.meshes.len(), 2);
+    assert_eq!(both.scene.instances.len(), 4);
+    assert_eq!(both.scene.textures.len(), 2);
+    assert!(both.scene.instances[1..]
+        .iter()
+        .all(|node| node.mesh_index == 1));
+    assert_eq!(both.scene.instances[3].matrix[3], [6., 11., 6., 1.]);
+    let groups = both.stats.object_groups.unwrap();
+    assert_eq!(
+        (
+            groups.placements,
+            groups.models,
+            groups.instances,
+            groups.new_meshes
+        ),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(groups.missing_lighting_files, 1);
+    assert_eq!(groups.instanced_triangles, 1);
+
+    let grouped = bake(tile, false, true).unwrap();
+    assert_eq!(grouped.scene.instances.len(), 2);
+    assert_eq!(grouped.stats.object_groups.unwrap().new_meshes, 1);
+    assert!(grouped.stats.direct_models.is_none());
+    let error = bake(other, false, true).unwrap_err();
+    assert!(format!("{error:#}").contains("missing local TOG definition"));
 }
 
 #[test]
