@@ -386,13 +386,24 @@ and model providers fail the bake. LIT entries describe source lighting
 and are counted as present or missing. The preview uses shared runtime
 lighting for both cases.
 
-The group profile also accepts the diffuse-and-normal-only form of
-`Opaque_MPLBump2UV.fx` and the existing static `Opaque_MaxWaterFall.fx`
-material. The waterfall uses editable glTF PBR BLEND with roughness
-0.2 and the source diffuse alpha. The bake selects the shared HDR
-profile when a waterfall is present. Texture slides and actor
-animation stay at rest for this preview. Other TOG FILE roles and
-unsupported meshes or shaders fail with source context.
+The group profile accepts the diffuse-and-normal-only form of
+`Opaque_MPLBump2UV.fx` and the exact property sets for
+`Opaque_MPLSB.fx` and `Opaque_MPLGB.fx`. The latter two use opaque
+PBR with UV0 diffuse color and the same rough nonmetal default as the
+other rigid opaque models. Coverage, normal sampling and shininess
+stay unapplied. `Chroma_MPLBasicA.fx` uses the same UV0 diffuse alpha,
+packed vertex alpha and 96/255 MASK cutoff as `Chroma_MPLBasicAT.fx`,
+matching their shared native chroma pass. `Alpha_MPLBasicA.fx` and
+`Alpha_MPLBasicAT.fx` use single-sided BLEND with a product of
+texture and vertex alpha. The standard material omits the native
+doubling and clamp.
+
+The existing static `Opaque_MaxWaterFall.fx` approximation uses
+editable glTF PBR BLEND with roughness 0.2 and the source diffuse
+alpha. The bake selects the shared HDR profile for blended
+materials. Texture slides and actor animation stay at rest for this
+preview. Other TOG FILE roles and unsupported meshes or shaders fail
+with source context.
 
 For a compatible rectangle, add `--shared-tile-textures`. All tiles
 reference one base-color image and, when enabled, one normal image.

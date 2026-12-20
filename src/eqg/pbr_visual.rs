@@ -197,18 +197,11 @@ pub(super) fn resolve_tiled_rigid_material(
     let get = |offset| text_ref(mesh.string_table, offset, limits);
     let name = get(row.name_offset)?;
     let shader = get(row.shader_offset.context("unresolved shader")?)?;
+    let schema = materials::tiled_schema(shader, row.properties.len(), group_preview)?;
+    // Bound string validation and allocation to the exact property set.
     ensure!(
-        matches!(
-            shader,
-            "Opaque_MPLBump.fx" | materials::MPL_BUMP_2UV | materials::CHROMA_MPL_BASIC_AT
-        ) || (group_preview && shader == materials::WATERFALL),
-        "unsupported tiled rigid model shader {shader:?}"
-    );
-    // Refuse oversized records before collecting any property strings.
-    let max_properties = if shader == materials::WATERFALL { 5 } else { 4 };
-    ensure!(
-        row.properties.len() <= max_properties,
-        "oversized tiled rigid material"
+        row.properties.len() == schema.len(),
+        "mandatory property set cardinality mismatch for {shader}"
     );
     let properties = row
         .properties
@@ -223,11 +216,7 @@ pub(super) fn resolve_tiled_rigid_material(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if group_preview {
-        materials::validate_tiled_group_schema(shader, &properties)?;
-    } else {
-        materials::validate_schema(shader, &properties)?;
-    }
+    materials::validate_properties(shader, &properties, schema)?;
     let mut diffuse = None;
     for property in &properties {
         if property.kind == 2 {
@@ -253,7 +242,13 @@ pub(super) fn resolve_tiled_rigid_material(
             shader,
             Some(diffuse.context("missing diffuse binding")?),
         ),
-        mesh_vertex_alpha: shader == materials::CHROMA_MPL_BASIC_AT,
+        mesh_vertex_alpha: matches!(
+            shader,
+            materials::CHROMA_MPL_BASIC_A
+                | materials::CHROMA_MPL_BASIC_AT
+                | materials::ALPHA_MPL_BASIC_A
+                | materials::ALPHA_MPL_BASIC_AT
+        ),
         surface: materials::surface(shader, &properties)?,
     })
 }
