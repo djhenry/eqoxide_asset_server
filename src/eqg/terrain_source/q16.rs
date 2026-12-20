@@ -138,6 +138,8 @@ pub struct Q16PreviewOptions<'a> {
     pub include_direct_models: bool,
     /// Include local rigid TOG child models from Section D of the selected DAT tiles.
     pub include_object_groups: bool,
+    /// Explicit source for selected missing rigid-model texture members.
+    pub model_texture_provider: Option<&'a super::Q16ModelTextureProvider>,
 }
 
 /// Prepare a terrain-only opaque PBR preview of an explicitly selected q16 region.
@@ -184,6 +186,12 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
     side: u32,
     options: Q16PreviewOptions<'_>,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
+    anyhow::ensure!(
+        options.model_texture_provider.is_none()
+            || options.include_direct_models
+            || options.include_object_groups,
+        "model texture provider requires at least one model placement option"
+    );
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
         let (mut scene, mut stats, normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
@@ -236,6 +244,14 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
         }
         if options.include_object_groups {
             revision.update(b"tog-rigid-models-v1\0");
+        }
+        if let Some(provider) = &stats.model_texture_provider {
+            revision.update(b"model-texture-provider-v1\0");
+            revision.update(provider.archive_blake3.as_bytes());
+            for member in &provider.members {
+                revision.update(&(member.len() as u32).to_le_bytes());
+                revision.update(member.as_bytes());
+            }
         }
         Ok(Q16TerrainVisualPreview {
             scene,

@@ -2,8 +2,8 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_with_options_53rz, Q16CoverMapAlias, Q16NormalMapY,
-        Q16PreviewOptions, Q16PreviewRegion,
+        build_q16_archive_visual_preview_with_options_53rz, Q16CoverMapAlias,
+        Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16PreviewRegion,
     },
     static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
@@ -47,6 +47,12 @@ struct Arguments {
     /// Bake local rigid child models from TOG placements in the selected DAT tiles.
     #[arg(long)]
     include_object_groups: bool,
+    /// Supplemental PFS archive containing explicitly selected missing model textures.
+    #[arg(long, requires = "model_texture_member")]
+    model_texture_archive: Option<PathBuf>,
+    /// Missing model texture name to resolve in the supplemental archive. Repeatable.
+    #[arg(long, requires = "model_texture_archive")]
+    model_texture_member: Vec<String>,
     archive: PathBuf,
     output: PathBuf,
 }
@@ -71,11 +77,24 @@ fn cover_map_alias(value: &str) -> Result<Q16CoverMapAlias> {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
+    let texture_provider = args
+        .model_texture_archive
+        .map(|archive| Q16ModelTextureProvider {
+            archive,
+            members: args.model_texture_member,
+        });
     if args.output.try_exists()? {
+        let output = args.output.canonicalize()?;
         ensure!(
-            args.output.canonicalize()? != args.archive.canonicalize()?,
+            output != args.archive.canonicalize()?,
             "output aliases the source archive"
         );
+        if let Some(provider) = &texture_provider {
+            ensure!(
+                output != provider.archive.canonicalize()?,
+                "output aliases the model texture provider archive"
+            );
+        }
     }
     let preview = build_q16_archive_visual_preview_with_options_53rz(
         &args.archive,
@@ -91,6 +110,7 @@ fn main() -> Result<()> {
             group_tile_textures: args.group_tile_textures,
             include_direct_models: args.include_direct_models,
             include_object_groups: args.include_object_groups,
+            model_texture_provider: texture_provider.as_ref(),
             normal_map_y: args.normal_map_y.map(|orientation| match orientation {
                 NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
                 NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,

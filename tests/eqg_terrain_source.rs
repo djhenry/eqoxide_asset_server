@@ -2238,52 +2238,35 @@ fn q16_shared_boundary_eliminates_same_ecosystem_weight_steps() {
     assert_eq!(shared.max_channel_difference, 0);
 }
 
-#[test]
-fn q16_placement_preview_preserves_local_axes_and_shares_direct_and_group_meshes() {
-    use eqoxide_asset_server::{
-        eqg::terrain_source::{
-            build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
-        },
-        static_scene::{write_static_visual_with_material_policy, StaticMaterialPolicy},
-    };
-    use glam::{Mat4, Vec3};
-
-    fn tile_with_placements(tile: [i32; 2], names: &[&str], group: &[u8]) -> Vec<u8> {
-        let mut bytes = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
-        bytes.truncate(bytes.len() - 16);
-        bytes.extend((names.len() as u32).to_le_bytes());
-        for (index, name) in names.iter().enumerate() {
-            bytes.extend(name.as_bytes());
-            bytes.extend([0, 0]);
-            for anchor in [100_001_i32, 99_999] {
-                bytes.extend(anchor.to_le_bytes());
-            }
-            for value in [10. + index as f32, -3., 6., 0., 0., 90., 2., 2., 2.] {
-                bytes.extend(value.to_le_bytes());
-            }
-            bytes.push(0);
-        }
-        bytes.extend([0; 8]);
-        bytes.extend(1u32.to_le_bytes());
-        bytes.extend(group);
-        bytes.push(0);
-        for anchor in tile {
+fn dat_v21_with_preview_placements(tile: [i32; 2], names: &[&str], group: &[u8]) -> Vec<u8> {
+    let mut bytes = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
+    bytes.truncate(bytes.len() - 16);
+    bytes.extend((names.len() as u32).to_le_bytes());
+    for (index, name) in names.iter().enumerate() {
+        bytes.extend(name.as_bytes());
+        bytes.extend([0, 0]);
+        for anchor in [100_001_i32, 99_999] {
             bytes.extend(anchor.to_le_bytes());
         }
-        for value in [4.0f32, 8., 2., 0., 0., 0., 1., 1., 1., 0.] {
+        for value in [10. + index as f32, -3., 6., 0., 0., 90., 2., 2., 2.] {
             bytes.extend(value.to_le_bytes());
         }
-        bytes
+        bytes.push(0);
     }
+    bytes.extend([0; 8]);
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(group);
+    bytes.push(0);
+    for anchor in tile {
+        bytes.extend(anchor.to_le_bytes());
+    }
+    for value in [4.0f32, 8., 2., 0., 0., 0., 1., 1., 1., 0.] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes
+}
 
-    let tile = [100_000, 100_000];
-    let other = [100_001, 100_000];
-    let mut dat = tile_with_placements(tile, &["Ledger", "LEDGER"], b"Scene");
-    let off_tile = tile_with_placements(other, &["missing"], b"MissingGroup");
-    let header_len = 12 + b"v21-header\0".len() + 4;
-    dat[header_len - 4..header_len].copy_from_slice(&2u32.to_le_bytes());
-    dat.extend(&off_tile[header_len..]);
-
+fn authored_preview_cutout() -> Vec<u8> {
     let mut strings = Vec::new();
     let offsets: Vec<_> = [
         "Test cutout",
@@ -2325,6 +2308,28 @@ fn q16_placement_preview_preserves_local_axes_and_shares_direct_and_group_meshes
             model.extend(word.to_le_bytes());
         }
     }
+    model
+}
+
+#[test]
+fn q16_placement_preview_preserves_local_axes_and_shares_direct_and_group_meshes() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
+        },
+        static_scene::{write_static_visual_with_material_policy, StaticMaterialPolicy},
+    };
+    use glam::{Mat4, Vec3};
+
+    let tile = [100_000, 100_000];
+    let other = [100_001, 100_000];
+    let mut dat = dat_v21_with_preview_placements(tile, &["Ledger", "LEDGER"], b"Scene");
+    let off_tile = dat_v21_with_preview_placements(other, &["missing"], b"MissingGroup");
+    let header_len = 12 + b"v21-header\0".len() + 4;
+    dat[header_len - 4..header_len].copy_from_slice(&2u32.to_le_bytes());
+    dat.extend(&off_tile[header_len..]);
+
+    let model = authored_preview_cutout();
 
     let eco = ecosystem(&[("Ground", "cover.dds")]);
     let (tmp, path) = archive(&[
@@ -2540,4 +2545,99 @@ fn tiled_group_placement_reports_native_child_offsets_and_euler_addition() {
     let error = format!("{error:#}");
     assert!(error.contains("DAT byte") && error.contains("TOG object at byte"));
     assert!(error.contains("scale must be positive"));
+}
+
+#[test]
+fn tiled_model_textures_use_only_explicit_supplemental_members() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_with_options_53rz, Q16ModelTextureProvider,
+        Q16PreviewOptions, Q16PreviewRegion,
+    };
+    use std::path::Path;
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_preview_placements(tile, &["Ledger"], b"Ignored");
+    let eco = ecosystem(&[("Ground", "cover.dds")]);
+    let model = authored_preview_cutout();
+    let cover = solid_bc1(0xffff);
+    let a = rgba32_dds(1, 1, &[[69, 123, 201, 173]]);
+    let b = rgba32_dds(1, 1, &[[32, 45, 56, 67]]);
+    let mut members: Vec<(&str, &[u8])> = vec![
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ground.eco", eco.as_bytes()),
+        ("cover.dds", &cover),
+        ("dust.dds", &cover),
+        ("wind.dds", b"bound terrain normal"),
+        ("Ledger.MOD", &model),
+    ];
+    let (_zone, missing) = archive(&members);
+    members.push(("paint.dds", &a));
+    let (_zone, local) = archive(&members);
+    let (_first, first) = archive(&[("PAINT.DDS", &a), ("unused.dds", &a)]);
+    let (_second, second) = archive(&[("PAINT.DDS", &b)]);
+    let config = |path: &Path, names: &[&str]| Q16ModelTextureProvider {
+        archive: path.to_owned(),
+        members: names.iter().map(|name| name.to_string()).collect(),
+    };
+    let bake = |path: &Path, provider: Option<&Q16ModelTextureProvider>| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tile,
+                max: tile,
+            },
+            33,
+            Q16PreviewOptions {
+                include_direct_models: true,
+                model_texture_provider: provider,
+                ..Default::default()
+            },
+        )
+    };
+    for provider in [None, Some(&config(&first, &["unused.dds"]))] {
+        let error = bake(&missing, provider).unwrap_err();
+        assert!(format!("{error:#}").contains("missing archive member \"paint.dds\""));
+    }
+
+    let first_used = bake(&missing, Some(&config(&first, &["paint.dds"]))).unwrap();
+    let second_used = bake(&missing, Some(&config(&second, &["PAINT.DDS"]))).unwrap();
+    assert_ne!(first_used.bake_revision, second_used.bake_revision);
+    for (result, path, pixels) in [
+        (&first_used, &first, [69, 123, 201, 173]),
+        (&second_used, &second, [32, 45, 56, 67]),
+    ] {
+        assert_eq!(result.scene.textures[1].name, "PAINT.DDS");
+        let image = image::load_from_memory(&result.scene.textures[1].png_bytes)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(image.get_pixel(0, 0).0, pixels);
+        let provider = result.stats.model_texture_provider.as_ref().unwrap();
+        assert_eq!(provider.members, ["PAINT.DDS"]);
+        assert_eq!(
+            provider.archive_blake3,
+            blake3::hash(&std::fs::read(path).unwrap())
+                .to_hex()
+                .to_string()
+        );
+    }
+
+    let same = bake(
+        &missing,
+        Some(&config(&first, &["unused.dds", "PaiNT.DdS"])),
+    )
+    .unwrap();
+    assert_eq!(same.bake_revision, first_used.bake_revision);
+    assert_eq!(
+        serde_json::to_value(&same.stats).unwrap(),
+        serde_json::to_value(&first_used.stats).unwrap()
+    );
+
+    let local_only = bake(&local, None).unwrap();
+    let unused = bake(&local, Some(&config(&first, &["unused.dds"]))).unwrap();
+    assert!(unused.stats.model_texture_provider.is_none());
+    assert_eq!(unused.bake_revision, local_only.bake_revision);
+    let error = bake(&local, Some(&config(&first, &["PAINT.DDS"]))).unwrap_err();
+    assert!(format!("{error:#}").contains("would override local member"));
 }

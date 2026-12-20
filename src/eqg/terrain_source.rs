@@ -19,6 +19,7 @@ use std::path::Path;
 mod coverage;
 mod direct_placements;
 mod materials;
+mod model_texture_provider;
 mod normal_sources;
 mod placement_sources;
 mod q16;
@@ -38,6 +39,7 @@ pub use materials::{
     BlendMapSource, EcosystemSource, MaterialInterval, Q16CoverMapAlias, TerrainMaterialSources,
     TextureLayerSource, TileLayerSource, TileMaterialSources,
 };
+pub use model_texture_provider::{ModelTextureProviderUsage, Q16ModelTextureProvider};
 pub use normal_sources::NormalTextureSource;
 pub use placement_sources::{
     inspect_archive_placement_sources_53rz, inspect_q16_archive_placement_sources_53rz,
