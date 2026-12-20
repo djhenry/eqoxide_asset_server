@@ -12,7 +12,9 @@ use super::{
 };
 use crate::eqg::archive::{Archive, ArchiveLimits};
 use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16PreparedTile};
-use crate::static_scene::{StaticNormalTexture, StaticScene};
+use crate::static_scene::{
+    StaticAlphaMode, StaticMaterialPolicy, StaticMaterialProfile, StaticNormalTexture, StaticScene,
+};
 use libeq_eqg::{terrain_dat, terrain_project};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
@@ -111,6 +113,8 @@ pub struct Q16TerrainVisualPreview {
     pub bake_revision: String,
     pub stats: PreviewBakeStats,
     pub normal_textures: BTreeMap<usize, StaticNormalTexture>,
+    pub material_policy: StaticMaterialPolicy,
+    pub material_profile: StaticMaterialProfile,
 }
 
 /// Direction of positive green in the source normal DDS relative to its V coordinate.
@@ -132,6 +136,8 @@ pub struct Q16PreviewOptions<'a> {
     pub group_tile_textures: bool,
     /// Include local rigid Section A model instances from the selected DAT tiles.
     pub include_direct_models: bool,
+    /// Include local rigid TOG child models from Section D of the selected DAT tiles.
+    pub include_object_groups: bool,
 }
 
 /// Prepare a terrain-only opaque PBR preview of an explicitly selected q16 region.
@@ -181,11 +187,22 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
         let (mut scene, mut stats, normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
-        if options.include_direct_models {
-            stats.direct_models = Some(super::rigid_preview::append_direct_models(
-                source, archive, limits, region, &mut scene,
-            )?);
-        }
+        let material_policy = if options.include_direct_models || options.include_object_groups {
+            super::rigid_preview::append_models(
+                source, archive, limits, &options, &mut scene, &mut stats,
+            )?
+        } else {
+            StaticMaterialPolicy::default()
+        };
+        let material_profile = if scene
+            .materials
+            .iter()
+            .any(|m| m.alpha_mode == StaticAlphaMode::Blend)
+        {
+            StaticMaterialProfile::ScalarPbrHdrBlendV1
+        } else {
+            StaticMaterialProfile::ScalarPbrV1
+        };
         let mut revision = blake3::Hasher::new();
         revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0");
         revision.update(archive.snapshot.hash.as_bytes());
@@ -217,8 +234,13 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
         if options.include_direct_models {
             revision.update(b"direct-rigid-models-v1\0");
         }
+        if options.include_object_groups {
+            revision.update(b"tog-rigid-models-v1\0");
+        }
         Ok(Q16TerrainVisualPreview {
             scene,
+            material_policy,
+            material_profile,
             bake_revision: revision.finalize().to_hex().to_string(),
             stats,
             normal_textures,

@@ -180,12 +180,19 @@ const NORMAL_ABSENCE_DECISION: &str =
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
+pub(super) struct TiledRigidMaterial {
+    pub material: crate::static_scene::StaticMaterial,
+    pub mesh_vertex_alpha: bool,
+    pub surface: crate::static_scene::StaticSurfaceModel,
+}
+
 pub(super) fn resolve_tiled_rigid_material(
     mesh: &libeq_eqg::mesh::Mesh<'_>,
     ordinal: usize,
     limits: &EqgPbrLimits,
+    group_preview: bool,
     mut bind_texture: impl FnMut(TextureRole, &str) -> Result<Option<usize>>,
-) -> Result<(crate::static_scene::StaticMaterial, bool)> {
+) -> Result<TiledRigidMaterial> {
     let row = &mesh.materials[ordinal];
     let get = |offset| text_ref(mesh.string_table, offset, limits);
     let name = get(row.name_offset)?;
@@ -193,12 +200,16 @@ pub(super) fn resolve_tiled_rigid_material(
     ensure!(
         matches!(
             shader,
-            "Opaque_MPLBump.fx" | "Opaque_MPLBump2UV.fx" | materials::CHROMA_MPL_BASIC_AT
-        ),
+            "Opaque_MPLBump.fx" | materials::MPL_BUMP_2UV | materials::CHROMA_MPL_BASIC_AT
+        ) || (group_preview && shader == materials::WATERFALL),
         "unsupported tiled rigid model shader {shader:?}"
     );
     // Refuse oversized records before collecting any property strings.
-    ensure!(row.properties.len() <= 4, "oversized tiled rigid material");
+    let max_properties = if shader == materials::WATERFALL { 5 } else { 4 };
+    ensure!(
+        row.properties.len() <= max_properties,
+        "oversized tiled rigid material"
+    );
     let properties = row
         .properties
         .iter()
@@ -212,7 +223,11 @@ pub(super) fn resolve_tiled_rigid_material(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    materials::validate_schema(shader, &properties)?;
+    if group_preview {
+        materials::validate_tiled_group_schema(shader, &properties)?;
+    } else {
+        materials::validate_schema(shader, &properties)?;
+    }
     let mut diffuse = None;
     for property in &properties {
         if property.kind == 2 {
@@ -232,14 +247,15 @@ pub(super) fn resolve_tiled_rigid_material(
             );
         }
     }
-    Ok((
-        materials::material(
+    Ok(TiledRigidMaterial {
+        material: materials::material(
             name.to_owned(),
             shader,
             Some(diffuse.context("missing diffuse binding")?),
         ),
-        shader == materials::CHROMA_MPL_BASIC_AT,
-    ))
+        mesh_vertex_alpha: shader == materials::CHROMA_MPL_BASIC_AT,
+        surface: materials::surface(shader, &properties)?,
+    })
 }
 
 fn text(table: &[u8], offset: u32, l: &EqgPbrLimits) -> Result<String> {
@@ -1043,7 +1059,7 @@ pub fn load_eqg_pbr_preview(
             };
         let i = resolved.materials.len();
         let mat = materials::material(row.name.clone(), &row.shader, texture_index);
-        let surface = materials::surface(row)?;
+        let surface = materials::surface(&row.shader, &row.properties)?;
         if surface != policy.default {
             policy.overrides.insert(i, surface);
         }

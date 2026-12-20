@@ -1,8 +1,8 @@
-//! Local EQGM v3 models placed directly by q16 DAT section A records.
+//! Shared mesh baking for direct and TOG child placements in a q16 region.
 
 use super::{
-    direct_placements::direct_placement, placement_sources::local_member, PlacementName,
-    Q16PreviewRegion, TerrainSource,
+    direct_placements::direct_placement, placement_sources::local_member, tog_placements,
+    PlacementName, PreviewBakeStats, Q16PreviewOptions, TerrainSource,
 };
 use crate::{
     eqg::{
@@ -13,17 +13,19 @@ use crate::{
         terrain_initial_load::Q16PreparedTile,
     },
     source_material::{decode_static_texture_checked, TextureDecodePolicy},
-    static_scene::{StaticInstance, StaticMesh, StaticPrimitive, StaticScene},
+    static_scene::{
+        StaticInstance, StaticMaterialPolicy, StaticMesh, StaticPrimitive, StaticScene,
+    },
 };
 use anyhow::{bail, ensure, Context, Result};
 use glam::DVec3;
 use libeq_eqg::{mesh, terrain_dat::PackedV21};
 use serde::Serialize;
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_INSTANCED_MODEL_TRIANGLES: usize = 50_000_000;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct DirectModelBakeStats {
     pub models: usize,
     pub instances: usize,
@@ -41,15 +43,31 @@ struct Budget {
     png_bytes: usize,
 }
 
-pub(super) fn append_direct_models(
+#[derive(Debug, Default, Serialize)]
+pub struct GroupModelBakeStats {
+    pub placements: usize,
+    pub instances: usize,
+    /// Distinct child models, including meshes already emitted by direct placements.
+    pub models: usize,
+    /// Meshes first emitted by a group child.
+    pub new_meshes: usize,
+    pub instanced_triangles: usize,
+    pub omitted_sentinel_triangles_in_new_meshes: usize,
+    pub omitted_zero_area_triangles_in_new_meshes: usize,
+    pub unapplied_lighting_files: usize,
+    pub missing_lighting_files: usize,
+}
+
+pub(super) fn append_models(
     source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
-    region: Q16PreviewRegion,
+    options: &Q16PreviewOptions<'_>,
     scene: &mut StaticScene,
-) -> Result<DirectModelBakeStats> {
+    preview_stats: &mut PreviewBakeStats,
+) -> Result<StaticMaterialPolicy> {
     let limits = EqgPbrLimits::default();
-    let mut world_vertices = scene
+    let world_vertices = scene
         .instances
         .iter()
         .map(|instance| scene.meshes[instance.mesh_index].positions.len())
@@ -61,67 +79,31 @@ pub(super) fn append_direct_models(
         budget: Budget::default(),
         stats: DirectModelBakeStats::default(),
         textures: BTreeMap::new(),
+        models: BTreeMap::new(),
+        material_policy: StaticMaterialPolicy::default(),
+        group_preview: options.include_object_groups,
+        world_vertices,
     };
-    let mut models = BTreeMap::new();
-    for tile in source.dat.tiles() {
-        let tile = &tile.common;
-        let coordinate = tile.coordinates.map(|v| v as i32);
-        if !region.contains(coordinate, 0) {
-            continue;
-        }
-        for record in &tile.section_a {
-            (|| -> Result<()> {
-                let member = local_member(bake.archive, archive_limits, record.name1.bytes, ".mod")
-                    .with_context(|| {
-                        format!(
-                            "missing local model {:?}",
-                            PlacementName::from(record.name1.bytes)
-                        )
-                    })?;
-                let transform =
-                    direct_placement(record, coordinate, source.metadata.tile_width, None)?;
-                charge(
-                    &mut bake.stats.instances,
-                    1,
-                    limits.bridge.max_resources,
-                    "rigid model instance",
-                )?;
-                let (mesh_index, triangles) = *match models.entry(member) {
-                    Entry::Occupied(model) => model.into_mut(),
-                    Entry::Vacant(model) => {
-                        let loaded = bake
-                            .build_model(model.key())
-                            .with_context(|| format!("bake local rigid model {:?}", model.key()))?;
-                        model.insert(loaded)
-                    }
-                };
-                charge(
-                    &mut bake.stats.instanced_triangles,
-                    triangles,
-                    MAX_INSTANCED_MODEL_TRIANGLES,
-                    "rigid model instanced triangle",
-                )?;
-                charge(
-                    &mut world_vertices,
-                    bake.scene.meshes[mesh_index].positions.len(),
-                    limits.bridge.max_transform_visits,
-                    "preview world vertex evaluations",
-                )?;
-                bake.scene.instances.push(StaticInstance {
-                    mesh_index,
-                    matrix: transform.actor_to_source_world,
-                });
-                Ok(())
-            })()
-            .with_context(|| {
-                format!(
-                    "direct model at DAT byte {} in tile {coordinate:?}",
-                    record.source_range.start
-                )
-            })?;
-        }
+    let tiles = source
+        .dat
+        .tiles()
+        .iter()
+        .map(|tile| &tile.common)
+        .filter(|tile| {
+            preview_stats
+                .region
+                .contains(tile.coordinates.map(|v| v as i32), 0)
+        });
+    let tile_width = source.metadata.tile_width;
+    if options.include_direct_models {
+        bake.append_direct(tiles.clone(), tile_width, archive_limits)?;
+        preview_stats.direct_models = Some(bake.stats);
     }
-    Ok(bake.stats)
+    if options.include_object_groups {
+        let groups = tog_placements::inspect(tiles, tile_width, bake.archive, archive_limits)?;
+        preview_stats.object_groups = Some(bake.append_groups(&groups, archive_limits)?);
+    }
+    Ok(bake.material_policy)
 }
 
 struct RigidBake<'a> {
@@ -131,9 +113,138 @@ struct RigidBake<'a> {
     budget: Budget,
     stats: DirectModelBakeStats,
     textures: BTreeMap<String, usize>,
+    models: BTreeMap<String, (usize, usize)>,
+    material_policy: StaticMaterialPolicy,
+    group_preview: bool,
+    world_vertices: usize,
 }
 
 impl RigidBake<'_> {
+    fn append_direct<'a>(
+        &mut self,
+        tiles: impl Iterator<Item = &'a libeq_eqg::terrain_dat::Tile<'a>>,
+        tile_width: f32,
+        limits: &ArchiveLimits,
+    ) -> Result<()> {
+        for tile in tiles {
+            let coordinate = tile.coordinates.map(|v| v as i32);
+            for record in &tile.section_a {
+                (|| {
+                    let member = local_member(self.archive, limits, record.name1.bytes, ".mod")
+                        .with_context(|| {
+                            format!(
+                                "missing local model {:?}",
+                                PlacementName::from(record.name1.bytes)
+                            )
+                        })?;
+                    let transform = direct_placement(record, coordinate, tile_width, None)?;
+                    self.append_instance(member, transform.actor_to_source_world)?;
+                    Ok::<_, anyhow::Error>(())
+                })()
+                .with_context(|| {
+                    format!(
+                        "direct model at DAT byte {} in tile {coordinate:?}",
+                        record.source_range.start
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn append_groups(
+        &mut self,
+        groups: &tog_placements::GroupInspection,
+        limits: &ArchiveLimits,
+    ) -> Result<GroupModelBakeStats> {
+        let before = self.stats;
+        let mut stats = GroupModelBakeStats::default();
+        let mut meshes = BTreeSet::new();
+        for placement in &groups.placements {
+            (|| {
+                let index = placement.definition
+                    .with_context(|| format!("missing local TOG definition {:?}", placement.name))?;
+                let definition = &groups.definitions[index];
+                for (object, transform) in definition.objects.iter().zip(&placement.children) {
+                    (|| {
+                        for file in &object.files {
+                            ensure!(
+                                matches!(&file.operands[0], PlacementName::Text(role) if role == "LIT"),
+                                "unsupported TOG FILE role {:?}", file.operands[0]
+                            );
+                            if file.local_member.is_some() {
+                                stats.unapplied_lighting_files += 1;
+                            } else {
+                                stats.missing_lighting_files += 1;
+                            }
+                        }
+                        let name = match &object.name {
+                            PlacementName::Text(name) => name.as_bytes(),
+                            PlacementName::Bytes(name) => name.as_slice(),
+                        };
+                        let member = local_member(self.archive, limits, name, ".mod")
+                            .with_context(|| format!("missing local model for TOG object {:?}", object.name))?;
+                        meshes.insert(self.append_instance(member, transform.actor_to_source_world)?);
+                        Ok::<_, anyhow::Error>(())
+                    })()
+                    .with_context(|| format!("TOG {:?} object at byte {}", definition.member, object.source_offset))?;
+                }
+                stats.placements += 1;
+                Ok::<_, anyhow::Error>(())
+            })()
+            .with_context(|| {
+                format!(
+                    "object group at DAT byte {} in tile {:?}",
+                    placement.source_offset, placement.containing_tile
+                )
+            })?;
+        }
+        stats.models = meshes.len();
+        stats.instances = self.stats.instances - before.instances;
+        stats.new_meshes = self.stats.models - before.models;
+        stats.instanced_triangles = self.stats.instanced_triangles - before.instanced_triangles;
+        stats.omitted_sentinel_triangles_in_new_meshes =
+            self.stats.omitted_sentinel_triangles - before.omitted_sentinel_triangles;
+        stats.omitted_zero_area_triangles_in_new_meshes =
+            self.stats.omitted_zero_area_triangles - before.omitted_zero_area_triangles;
+        Ok(stats)
+    }
+
+    fn append_instance(&mut self, member: String, matrix: [[f32; 4]; 4]) -> Result<usize> {
+        charge(
+            &mut self.stats.instances,
+            1,
+            self.limits.bridge.max_resources,
+            "rigid model instance",
+        )?;
+        let (mesh_index, triangles) = match self.models.get(&member) {
+            Some(&model) => model,
+            None => {
+                let model = self
+                    .build_model(&member)
+                    .with_context(|| format!("bake local rigid model {member:?}"))?;
+                self.models.insert(member, model);
+                model
+            }
+        };
+        charge(
+            &mut self.stats.instanced_triangles,
+            triangles,
+            MAX_INSTANCED_MODEL_TRIANGLES,
+            "rigid model instanced triangle",
+        )?;
+        charge(
+            &mut self.world_vertices,
+            self.scene.meshes[mesh_index].positions.len(),
+            self.limits.bridge.max_transform_visits,
+            "preview world vertex evaluations",
+        )?;
+        self.scene
+            .instances
+            .push(StaticInstance { mesh_index, matrix });
+        Ok(mesh_index)
+    }
+
     fn build_model(&mut self, member: &str) -> Result<(usize, usize)> {
         let (_, len) = self.archive.exact(member, self.limits.max_name_bytes)?;
         charge(
@@ -201,12 +312,15 @@ impl RigidBake<'_> {
         let mut triangles = 0;
         let mut primitives = Vec::with_capacity(groups.len());
         for (ordinal, indices) in groups {
-            let (material, vertex_alpha) =
-                resolve_tiled_rigid_material(&model, ordinal, self.limits, |role, name| {
-                    self.resolve_texture(role, name)
-                })
-                .with_context(|| format!("model material ordinal {ordinal}"))?;
-            let colors = if vertex_alpha {
+            let resolved = resolve_tiled_rigid_material(
+                &model,
+                ordinal,
+                self.limits,
+                self.group_preview,
+                |role, name| self.resolve_texture(role, name),
+            )
+            .with_context(|| format!("model material ordinal {ordinal}"))?;
+            let colors = if resolved.mesh_vertex_alpha {
                 self.charge_geometry(model.vertices.len(), 16)?;
                 Some(
                     model
@@ -222,7 +336,12 @@ impl RigidBake<'_> {
                 None
             };
             let material_index = self.scene.materials.len();
-            self.scene.materials.push(material);
+            if resolved.surface != self.material_policy.default {
+                self.material_policy
+                    .overrides
+                    .insert(material_index, resolved.surface);
+            }
+            self.scene.materials.push(resolved.material);
             triangles += indices.len() / 3;
             primitives.push(StaticPrimitive {
                 indices,

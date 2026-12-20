@@ -5,6 +5,7 @@ use crate::static_scene::{StaticAlphaMode, StaticMaterial, StaticSurfaceModel};
 // Coverage is an explicit exact-name policy. No shader prefix is interpreted.
 pub(super) const ALPHA_MPL_BASIC_A: &str = "Alpha_MPLBasicA.fx";
 pub(super) const OPAQUE_MPL_BASIC: &str = "Opaque_MPLBasic.fx";
+pub(super) const MPL_BUMP_2UV: &str = "Opaque_MPLBump2UV.fx";
 const D: (&str, u32) = ("e_TextureDiffuse0", 2);
 const N: (&str, u32) = ("e_TextureNormal0", 2);
 const C: (&str, u32) = ("e_TextureCoverage0", 2);
@@ -48,7 +49,7 @@ fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str
     Ok(match shader {
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
         "Opaque_MPLBump.fx" => &[C, D, N, CS],
-        "Opaque_MPLBump2UV.fx" | "Opaque_MPLGB2UV.fx" => &[C, D, N],
+        MPL_BUMP_2UV | "Opaque_MPLGB2UV.fx" => &[C, D, N],
         OPAQUE_MPL_BASIC if property_count == 0 => &[],
         OPAQUE_MPL_BASIC | "Opaque_MaxC1.fx" | "Chroma_MaxC1.fx" | ALPHA_MPL_BASIC_A => &[D],
         "Opaque_MPLSB.fx" => &[C, D, N, CS, S],
@@ -106,7 +107,24 @@ pub(super) fn validate(
 }
 
 pub(super) fn validate_schema(shader: &str, props: &[report::PropertyReport]) -> Result<()> {
-    let schema = schema(shader, props.len())?;
+    validate_properties(shader, props, schema(shader, props.len())?)
+}
+
+pub(super) fn validate_tiled_group_schema(
+    shader: &str,
+    props: &[report::PropertyReport],
+) -> Result<()> {
+    if shader == MPL_BUMP_2UV && props.len() == 2 {
+        return validate_properties(shader, props, &[D, N]);
+    }
+    validate_schema(shader, props)
+}
+
+fn validate_properties(
+    shader: &str,
+    props: &[report::PropertyReport],
+    schema: &[(&str, u32)],
+) -> Result<()> {
     ensure!(
         props.len() == schema.len(),
         "mandatory property set cardinality mismatch for {shader}"
@@ -160,13 +178,15 @@ pub(super) fn material(name: String, shader: &str, texture_index: Option<usize>)
         double_sided: water,
     }
 }
-pub(super) fn surface(row: &report::MaterialReport) -> Result<StaticSurfaceModel> {
-    let roughness = match row.shader.as_str() {
+pub(super) fn surface(
+    shader: &str,
+    properties: &[report::PropertyReport],
+) -> Result<StaticSurfaceModel> {
+    let roughness = match shader {
         ADD_ALPHA_MAX_C1 => return Ok(StaticSurfaceModel::Unlit),
         "Opaque_MaxWater.fx" | WATERFALL => 0.2,
         ALPHA_MAX_CE1 => {
-            let gloss = row
-                .properties
+            let gloss = properties
                 .iter()
                 .find(|p| p.name == GLOSS)
                 .context("missing CE1 gloss")?;

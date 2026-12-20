@@ -59,7 +59,7 @@ pub use q16::{
     Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport, Q16TerrainVisualPreview,
     SourceXyBounds,
 };
-pub use rigid_preview::DirectModelBakeStats;
+pub use rigid_preview::{DirectModelBakeStats, GroupModelBakeStats};
 pub use tog_placements::{
     inspect_archive_group_placements_53rz, inspect_q16_archive_group_placements_53rz,
     GroupChildPlacement, GroupPlacement, TerrainGroupPlacementReport, TogObject, TogObjectFile,

@@ -110,9 +110,9 @@ pub fn inspect_q16_archive_group_placements_53rz(
 }
 
 #[derive(Default)]
-struct GroupInspection {
-    definitions: Vec<TogPlacementDefinition>,
-    placements: Vec<GroupPlacement>,
+pub(super) struct GroupInspection {
+    pub definitions: Vec<TogPlacementDefinition>,
+    pub placements: Vec<GroupPlacement>,
     definition_bytes: usize,
     records: usize,
 }
@@ -126,7 +126,7 @@ fn report<T>(terrain: T, groups: GroupInspection) -> TerrainGroupPlacementReport
     }
 }
 
-fn inspect<'a>(
+pub(super) fn inspect<'a>(
     tiles: impl Iterator<Item = &'a terrain_dat::Tile<'a>>,
     tile_width: f32,
     archive: &mut Archive,
