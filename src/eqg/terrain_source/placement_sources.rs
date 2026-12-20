@@ -8,8 +8,8 @@ use std::{
     path::Path,
 };
 
-const MAX_TOG_BYTES: usize = 1024 * 1024;
-const MAX_TOTAL_TOG_BYTES: usize = 16 * MAX_TOG_BYTES;
+pub(super) const MAX_TOG_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_TOTAL_TOG_BYTES: usize = 16 * MAX_TOG_BYTES;
 
 /// Archived terrain and the placement providers visible in the same archive.
 #[derive(Debug, Serialize)]

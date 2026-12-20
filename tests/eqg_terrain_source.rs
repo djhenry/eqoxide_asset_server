@@ -2414,3 +2414,85 @@ fn q16_direct_model_preview_preserves_local_axes_and_shares_rigid_instances() {
     assert!(format!("{error:#}").contains("missing local model"));
     assert!(bake(other, false).is_ok());
 }
+
+#[test]
+fn tiled_group_placement_reports_native_child_offsets_and_euler_addition() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_group_placements_53rz;
+    use glam::{Mat4, Vec3};
+
+    let tile = [100_000, 100_000];
+    let mut dat = dat_v21(&[(tile, None)]);
+    dat.truncate(dat.len() - 4);
+    dat.extend(3u32.to_le_bytes());
+    for name in [b"GroupA".as_slice(), b"GROUPA", b"Missing"] {
+        dat.extend(name);
+        dat.push(0);
+        for word in [100_002i32, 99_999] {
+            dat.extend(word.to_le_bytes());
+        }
+        for word in [10.0f32, 20., 7., 90., 0., 90.5, 2., 2., 2., -4.] {
+            dat.extend(word.to_le_bytes());
+        }
+    }
+    let group = b"*BEGIN_OBJECTGROUP
+*BEGIN_OBJECT *NAME post *POSITION 1 2 3 *ROTATION 0 90 0 *SCALE 0.5
+*FILE MOD post.mod *FILE LIT post.lit
+*END_OBJECT *END_OBJECTGROUP";
+    let fixture = |group: &[u8]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("gRouPA.TOG", group),
+            ("Post.MOD", b"opaque geometry"),
+        ])
+    };
+    let (_tmp, path) = fixture(group);
+    let report = inspect_q16_archive_group_placements_53rz(&path, "Project.zon").unwrap();
+    let [group] = report.definitions.as_slice() else {
+        panic!("expected one shared definition")
+    };
+    assert_eq!(group.member, "gRouPA.TOG");
+    let [object] = group.objects.as_slice() else {
+        panic!("expected one child definition")
+    };
+    assert_eq!(object.files[0].local_member.as_deref(), Some("Post.MOD"));
+    assert!(object.files[1].local_member.is_none());
+    let [first, second, missing] = report.group_placements.as_slice() else {
+        panic!("expected all placements in source order")
+    };
+    for placed in [first, second] {
+        assert_eq!(placed.containing_tile, tile);
+        assert_eq!(placed.anchor_tile, [100_002, 99_999]);
+        assert_eq!(placed.definition, Some(0));
+        assert_eq!(placed.position, [138., -44., 7.]);
+        assert_eq!(placed.vertical_offset_per_scale, -4.);
+        let [child] = placed.children.as_slice() else {
+            panic!("expected one child transform")
+        };
+        assert_eq!(child.angles_degrees, [90., 90., 90.5]);
+        assert_eq!(child.scale, 1.);
+        let m = Mat4::from_cols_array_2d(&child.actor_to_source_world);
+        assert!(m
+            .transform_point3(Vec3::ZERO)
+            .abs_diff_eq(Vec3::new(144., -42., 3.), 1e-5));
+        assert!(m.transform_vector3(Vec3::X).abs_diff_eq(Vec3::Z, 1e-5));
+        let (sin, cos) = 0.5f32.to_radians().sin_cos();
+        assert!(m
+            .transform_vector3(Vec3::Y)
+            .abs_diff_eq(Vec3::new(sin, -cos, 0.), 1e-5));
+        assert!(m
+            .transform_vector3(Vec3::Z)
+            .abs_diff_eq(Vec3::new(cos, sin, 0.), 1e-5));
+    }
+    assert!(missing.definition.is_none() && missing.children.is_empty());
+
+    let (_tmp, bad) = fixture(
+        b"*BEGIN_OBJECTGROUP
+*BEGIN_OBJECT *NAME post *POSITION 1 2 3 *ROTATION 0 90 0 *SCALE -0.5
+*FILE MOD post.mod *END_OBJECT *END_OBJECTGROUP",
+    );
+    let error = inspect_q16_archive_group_placements_53rz(&bad, "Project.zon").unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("DAT byte") && error.contains("TOG object at byte"));
+    assert!(error.contains("scale must be positive"));
+}

@@ -1,10 +1,11 @@
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::eqg::terrain_source::{
-    inspect_archive_direct_placements_53rz, inspect_archive_placement_sources_53rz,
-    inspect_archive_terrain_53rz, inspect_q16_archive_base_coverage_53rz,
-    inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_direct_placements_53rz,
-    inspect_q16_archive_filtered_diffuse_boundary_53rz, inspect_q16_archive_materials_53rz,
+    inspect_archive_direct_placements_53rz, inspect_archive_group_placements_53rz,
+    inspect_archive_placement_sources_53rz, inspect_archive_terrain_53rz,
+    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_diffuse_boundary_53rz,
+    inspect_q16_archive_direct_placements_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
+    inspect_q16_archive_group_placements_53rz, inspect_q16_archive_materials_53rz,
     inspect_q16_archive_normal_sources_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_placement_sources_53rz, inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
@@ -27,6 +28,9 @@ struct Arguments {
     /// Inspect direct model rest-pose transforms in the source coordinate frame.
     #[arg(long, conflicts_with_all = ["materials", "placement_sources"])]
     direct_placements: bool,
+    /// Inspect object-group placements and candidate child rest-pose transforms.
+    #[arg(long, conflicts_with_all = ["materials", "placement_sources", "direct_placements"])]
+    group_placements: bool,
     /// Inspect decoded channels of the normal DDS files referenced by the bound ecosystems.
     #[arg(
         long,
@@ -66,6 +70,20 @@ enum Profile {
 fn main() -> Result<()> {
     let args = Arguments::parse();
     let mut stdout = std::io::stdout().lock();
+    if args.group_placements {
+        match args.profile {
+            Profile::Q32V20 => serde_json::to_writer(
+                &mut stdout,
+                &inspect_archive_group_placements_53rz(&args.archive, &args.descriptor_member)?,
+            )?,
+            Profile::Q16V21 => serde_json::to_writer(
+                &mut stdout,
+                &inspect_q16_archive_group_placements_53rz(&args.archive, &args.descriptor_member)?,
+            )?,
+        }
+        writeln!(stdout)?;
+        return Ok(());
+    }
     if args.direct_placements {
         match args.profile {
             Profile::Q32V20 => serde_json::to_writer(

@@ -23,6 +23,7 @@ mod normal_sources;
 mod placement_sources;
 mod q16;
 mod rigid_preview;
+mod tog_placements;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
@@ -59,6 +60,11 @@ pub use q16::{
     SourceXyBounds,
 };
 pub use rigid_preview::DirectModelBakeStats;
+pub use tog_placements::{
+    inspect_archive_group_placements_53rz, inspect_q16_archive_group_placements_53rz,
+    GroupChildPlacement, GroupPlacement, TerrainGroupPlacementReport, TogObject, TogObjectFile,
+    TogPlacementDefinition,
+};
 
 /// One explicitly named borrowed byte resource; no IO or provider precedence.
 #[derive(Clone, Copy)]
