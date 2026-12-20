@@ -1521,3 +1521,94 @@ fn selected_source_assembly_checks_identity_caps_before_member_reads() {
 }
 
 mod environment_cube;
+
+#[test]
+fn tiled_groups_accept_exact_mpl_materials() {
+    const D: (&str, u32) = ("e_TextureDiffuse0", 2);
+    const N: (&str, u32) = ("e_TextureNormal0", 2);
+    const C: (&str, u32) = ("e_TextureCoverage0", 2);
+    const CS: (&str, u32) = ("e_fCoverageScale0", 0);
+    const S: (&str, u32) = ("e_fShininess0", 0);
+
+    let cases: &[(&str, &[(&str, u32)], StaticAlphaMode)] = &[
+        (
+            "Opaque_MPLSB.fx",
+            &[C, D, N, CS, S],
+            StaticAlphaMode::Opaque,
+        ),
+        ("Opaque_MPLGB.fx", &[C, D, N, CS], StaticAlphaMode::Opaque),
+        (
+            "Chroma_MPLBasicA.fx",
+            &[D],
+            StaticAlphaMode::Mask { cutoff: 96. / 255. },
+        ),
+        ("Alpha_MPLBasicA.fx", &[D], StaticAlphaMode::Blend),
+        ("Alpha_MPLBasicAT.fx", &[D], StaticAlphaMode::Blend),
+    ];
+    let limits = EqgPbrLimits::default();
+    let source_bytes = |shader, props: &[(&str, u32)]| {
+        let mut bytes = model(shader, props, false);
+        let strings = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let value_offset = 28 + strings + 16 + 8;
+        for (ordinal, &(_, kind)) in props.iter().enumerate() {
+            if kind == 0 {
+                let begin = value_offset + ordinal * 12;
+                bytes[begin..begin + 4].copy_from_slice(&12.0f32.to_le_bytes());
+            }
+        }
+        bytes
+    };
+
+    for &(shader, props, alpha) in cases {
+        let bytes = source_bytes(shader, props);
+        let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+        let mut roles = Vec::new();
+        let resolved =
+            resolve_tiled_rigid_material(&source, 0, &limits, true, |role, requested| {
+                assert_eq!(requested, "Asymmetric.PNG");
+                roles.push(role);
+                Ok((role == TextureRole::Diffuse).then_some(7))
+            })
+            .unwrap();
+        assert_eq!(resolved.material.alpha_mode, alpha);
+        let vertex_alpha = alpha != StaticAlphaMode::Opaque;
+        assert_eq!(resolved.mesh_vertex_alpha, vertex_alpha);
+        assert_eq!(resolved.material.texture_index, Some(7));
+        assert_eq!(
+            resolved.surface,
+            StaticSurfaceModel::Pbr {
+                metallic: 0.,
+                roughness: 1.
+            }
+        );
+        assert_eq!(
+            roles,
+            if vertex_alpha {
+                vec![TextureRole::Diffuse]
+            } else {
+                vec![
+                    TextureRole::Coverage,
+                    TextureRole::Diffuse,
+                    TextureRole::Normal,
+                ]
+            }
+        );
+        assert!(
+            resolve_tiled_rigid_material(&source, 0, &limits, false, |_, _| {
+                panic!("rejected profile must not load a texture")
+            })
+            .is_err()
+        );
+
+        let mut wrong = props.to_vec();
+        wrong[0] = ("e_TextureUnused0", 2);
+        let bytes = source_bytes(shader, &wrong);
+        let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+        assert!(
+            resolve_tiled_rigid_material(&source, 0, &limits, true, |_, _| {
+                panic!("invalid properties must not load a texture")
+            })
+            .is_err()
+        );
+    }
+}

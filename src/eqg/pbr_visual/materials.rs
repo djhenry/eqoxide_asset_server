@@ -4,6 +4,7 @@ use crate::static_scene::{StaticAlphaMode, StaticMaterial, StaticSurfaceModel};
 
 // Coverage is an explicit exact-name policy. No shader prefix is interpreted.
 pub(super) const ALPHA_MPL_BASIC_A: &str = "Alpha_MPLBasicA.fx";
+pub(super) const ALPHA_MPL_BASIC_AT: &str = "Alpha_MPLBasicAT.fx";
 pub(super) const OPAQUE_MPL_BASIC: &str = "Opaque_MPLBasic.fx";
 pub(super) const MPL_BUMP_2UV: &str = "Opaque_MPLBump2UV.fx";
 const D: (&str, u32) = ("e_TextureDiffuse0", 2);
@@ -20,6 +21,7 @@ pub(super) const WATERFALL: &str = "Opaque_MaxWaterFall.fx";
 const GLOSS: &str = "e_fGloss0";
 const ENVIRONMENT: &str = "e_TextureEnvironment";
 const CE1_ALPHA_REFERENCE: u8 = 16;
+pub(super) const CHROMA_MPL_BASIC_A: &str = "Chroma_MPLBasicA.fx";
 pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
 pub(super) const CHROMA_MPL_BUMP_AT: &str = "Chroma_MPLBumpAT.fx";
 
@@ -110,17 +112,24 @@ pub(super) fn validate_schema(shader: &str, props: &[report::PropertyReport]) ->
     validate_properties(shader, props, schema(shader, props.len())?)
 }
 
-pub(super) fn validate_tiled_group_schema(
+pub(super) fn tiled_schema(
     shader: &str,
-    props: &[report::PropertyReport],
-) -> Result<()> {
-    if shader == MPL_BUMP_2UV && props.len() == 2 {
-        return validate_properties(shader, props, &[D, N]);
-    }
-    validate_schema(shader, props)
+    property_count: usize,
+    group_preview: bool,
+) -> Result<&'static [(&'static str, u32)]> {
+    Ok(match shader {
+        MPL_BUMP_2UV if group_preview && property_count == 2 => &[D, N],
+        "Opaque_MPLBump.fx" | MPL_BUMP_2UV | CHROMA_MPL_BASIC_AT => schema(shader, property_count)?,
+        "Opaque_MPLSB.fx" | WATERFALL | ALPHA_MPL_BASIC_A if group_preview => {
+            schema(shader, property_count)?
+        }
+        "Opaque_MPLGB.fx" if group_preview => &[C, D, N, CS],
+        CHROMA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT if group_preview => &[D],
+        _ => bail!("unsupported tiled rigid model shader {shader:?}"),
+    })
 }
 
-fn validate_properties(
+pub(super) fn validate_properties(
     shader: &str,
     props: &[report::PropertyReport],
     schema: &[(&str, u32)],
@@ -155,14 +164,13 @@ pub(super) fn role(shader: &str, name: &str) -> Result<TextureRole> {
 pub(super) fn material(name: String, shader: &str, texture_index: Option<usize>) -> StaticMaterial {
     let water = shader == "Opaque_MaxWater.fx";
     let alpha_mode = match shader {
-        "Opaque_MaxWater.fx" | WATERFALL | ALPHA_MPL_BASIC_A | ADD_ALPHA_MAX_C1 | ALPHA_MAX_CE1 => {
-            StaticAlphaMode::Blend
-        }
+        "Opaque_MaxWater.fx" | WATERFALL | ALPHA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT
+        | ADD_ALPHA_MAX_C1 | ALPHA_MAX_CE1 => StaticAlphaMode::Blend,
         "Chroma_MaxC1.fx" | "Chroma_MaxCB1.fx" => StaticAlphaMode::Mask {
             cutoff: 192.0 / 255.0,
         },
         // With unity tint, the source doubled-alpha test reduces to this cutoff.
-        CHROMA_MPL_BASIC_AT => StaticAlphaMode::Mask {
+        CHROMA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT => StaticAlphaMode::Mask {
             cutoff: 96.0 / 255.0,
         },
         CHROMA_MPL_BUMP_AT => StaticAlphaMode::Mask {
