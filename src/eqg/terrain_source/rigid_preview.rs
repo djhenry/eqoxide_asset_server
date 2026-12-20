@@ -1,8 +1,9 @@
 //! Shared mesh baking for direct and TOG child placements in a q16 region.
 
 use super::{
-    direct_placements::direct_placement, placement_sources::local_member, tog_placements,
-    PlacementName, PreviewBakeStats, Q16PreviewOptions, TerrainSource,
+    direct_placements::direct_placement, model_texture_provider::ModelTextureProvider,
+    placement_sources::local_member, tog_placements, PlacementName, PreviewBakeStats,
+    Q16PreviewOptions, TerrainSource,
 };
 use crate::{
     eqg::{
@@ -74,8 +75,13 @@ pub(super) fn append_models(
         .iter()
         .map(|instance| scene.meshes[instance.mesh_index].positions.len())
         .sum();
+    let texture_provider = options
+        .model_texture_provider
+        .map(|config| ModelTextureProvider::open(config, archive, archive_limits))
+        .transpose()?;
     let mut bake = RigidBake {
         archive,
+        texture_provider,
         scene,
         limits: &limits,
         budget: Budget::default(),
@@ -106,11 +112,15 @@ pub(super) fn append_models(
         let groups = tog_placements::inspect(tiles, tile_width, bake.archive, archive_limits)?;
         preview_stats.object_groups = Some(bake.append_groups(&groups, archive_limits)?);
     }
+    if let Some(provider) = bake.texture_provider {
+        preview_stats.model_texture_provider = provider.finish()?;
+    }
     Ok(bake.material_policy)
 }
 
 struct RigidBake<'a> {
     archive: &'a mut Archive,
+    texture_provider: Option<ModelTextureProvider>,
     scene: &'a mut StaticScene,
     limits: &'a EqgPbrLimits,
     budget: Budget,
@@ -386,9 +396,14 @@ impl RigidBake<'_> {
         name: &str,
         require_opaque_coverage: bool,
     ) -> Result<Option<usize>> {
-        let (exact, _) = self.archive.exact(name, self.limits.max_name_bytes)?;
+        let (archive, exact) = if let Some(provider) = &mut self.texture_provider {
+            provider.resolve(self.archive, name, self.limits.max_name_bytes)?
+        } else {
+            let (exact, _) = self.archive.exact(name, self.limits.max_name_bytes)?;
+            (&mut *self.archive, exact)
+        };
         if require_opaque_coverage && !self.opaque_coverage.contains(&exact) {
-            let bytes = self.archive.read(&exact, self.limits.max_member_bytes)?;
+            let bytes = archive.read(&exact, self.limits.max_member_bytes)?;
             validate_tiled_coverage(&bytes, |samples| {
                 charge(
                     &mut self.budget.decoded_pixel_bytes,
@@ -400,15 +415,15 @@ impl RigidBake<'_> {
             .with_context(|| format!("validate required coverage {exact:?}"))?;
             self.opaque_coverage.insert(exact.clone());
         }
-        // Preserve the shared diffuse/vertex-alpha PBR profile. Validate
-        // local operands for coverage and normal maps without applying them.
+        // Preserve the shared diffuse/vertex-alpha PBR profile. Resolve
+        // auxiliary operands without applying them.
         if role != TextureRole::Diffuse {
             return Ok(None);
         }
         if let Some(&index) = self.textures.get(&exact) {
             return Ok(Some(index));
         }
-        let bytes = self.archive.read(&exact, self.limits.max_member_bytes)?;
+        let bytes = archive.read(&exact, self.limits.max_member_bytes)?;
         let texture = decode_static_texture_checked(
             &exact,
             &bytes,

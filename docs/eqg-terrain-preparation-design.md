@@ -420,6 +420,24 @@ materials. Texture slides and actor animation stay at rest for this
 preview. Other TOG FILE roles and unsupported meshes or shaders fail
 with source context.
 
+When a model texture is missing from the zone archive, select a local
+companion with `--model-texture-archive COMPANION.eqg`. Repeat
+`--model-texture-member MEMBER.dds` for each exact texture name the
+companion is allowed to supply. Name matching is ASCII-case-insensitive.
+A selected name already present in the zone archive is refused. This
+option handles texture operands of rigid model materials. Terrain
+resources, TOG definitions, and model geometry still come from the
+zone archive.
+
+Both input snapshots are verified before the GLB is written. The
+report and bake revision record the companion archive digest and
+the exact names of the companion texture members used. An unused
+selection does not change the revision. The option requires an
+explicit companion and member list because different archives may
+contain different textures under the same name. Selecting a provider
+for a normal map records its source and leaves normal sampling
+unapplied in this preview.
+
 For a compatible rectangle, add `--shared-tile-textures`. All tiles
 reference one base-color image and, when enabled, one normal image.
 The bake uses one texel row or column at each interior edge. The tiles
