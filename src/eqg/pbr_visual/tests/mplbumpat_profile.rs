@@ -401,3 +401,86 @@ fn bump_requires_exact_typed_schema_and_mesh_alpha_layout() {
         "{error}"
     );
 }
+
+fn coverage_chain() -> Vec<u8> {
+    let mut bytes = coverage_dds();
+    for (offset, value) in [(8, 0xa1007), (28, 4), (108, 0x401008)] {
+        put(&mut bytes, offset, value);
+    }
+    for (width, height) in [(4, 2), (2, 1), (1, 1)] {
+        let mut block = [0; 16];
+        let indices = (0..16).fold(0u64, |bits, i| {
+            // Use the literal opaque entry inside the image and literal
+            // transparent in the unused columns and rows of the BC3 block.
+            let selector = if i % 4 < width && i / 4 < height {
+                7
+            } else {
+                6
+            };
+            bits | (selector << (16 + i * 3))
+        });
+        block[..8].copy_from_slice(&(indices | 0x4f1a).to_le_bytes());
+        bytes.extend(block);
+    }
+    bytes
+}
+
+#[test]
+fn tiled_bump_coverage_validates_all_addressable_mips_and_checks_budget_first() {
+    let bytes = coverage_chain();
+    assert!(bump_coverage::single_level_shape(&bytes).is_err());
+    validate_tiled_coverage(&bytes, |samples| {
+        assert_eq!(samples, 43);
+        Ok(())
+    })
+    .unwrap();
+
+    let mut bad_alpha = bytes.clone();
+    let first_tail_texel = bad_alpha.len() - 16 + 2;
+    bad_alpha[first_tail_texel] &= !1;
+    let err = validate_tiled_coverage(&bad_alpha, |_| Ok(())).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(err.contains("mip level 3") && err.contains("opaque coverage alpha"));
+    let err = validate_tiled_coverage(&bad_alpha, |_| bail!("validation budget")).unwrap_err();
+    assert_eq!(err.to_string(), "validation budget");
+
+    let truncated = &bytes[..bytes.len() - 1];
+    assert!(validate_tiled_coverage(truncated, |_| panic!("preflight should reject")).is_err());
+    let mut partial = bytes[..bytes.len() - 16].to_vec();
+    put(&mut partial, 28, 3);
+    assert!(validate_tiled_coverage(&partial, |_| panic!("preflight should reject")).is_err());
+    let mut trailer = bytes;
+    trailer.push(0);
+    assert!(validate_tiled_coverage(&trailer, |_| panic!("preflight should reject")).is_err());
+}
+
+#[test]
+fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
+    let bytes = regular_object();
+    let model = libeq_eqg::mesh::parse(&bytes).unwrap();
+    let limits = EqgPbrLimits::default();
+    let coverage = coverage_chain();
+    let mut inspects_alpha = false;
+    let material =
+        resolve_tiled_rigid_material(&model, 0, &[0, 1, 2], &limits, true, |role, _, opaque| {
+            assert_eq!(opaque, role == TextureRole::Coverage);
+            if opaque {
+                validate_tiled_coverage(&coverage, |_| Ok(()))?;
+                inspects_alpha = true;
+            }
+            Ok((role == TextureRole::Diffuse).then_some(0))
+        })
+        .unwrap();
+    assert!(inspects_alpha && material.mesh_vertex_alpha);
+    assert_eq!(
+        material.material.alpha_mode,
+        StaticAlphaMode::Mask { cutoff: 48. / 255. }
+    );
+
+    let err = resolve_tiled_rigid_material(&model, 0, &[0, 1, 3], &limits, true, |_, _, _| {
+        panic!("invalid vertex alpha must refuse before binding textures")
+    })
+    .err()
+    .expect("low referenced vertex alpha must fail");
+    assert!(err.to_string().contains("vertex alpha at least 96"));
+}

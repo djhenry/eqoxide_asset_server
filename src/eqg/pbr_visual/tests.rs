@@ -1563,13 +1563,20 @@ fn tiled_groups_accept_exact_mpl_materials() {
         let bytes = source_bytes(shader, props);
         let source = libeq_eqg::mesh::parse(&bytes).unwrap();
         let mut roles = Vec::new();
-        let resolved =
-            resolve_tiled_rigid_material(&source, 0, &limits, true, |role, requested| {
+        let resolved = resolve_tiled_rigid_material(
+            &source,
+            0,
+            &[0, 1, 2],
+            &limits,
+            true,
+            |role, requested, coverage| {
+                assert!(!coverage);
                 assert_eq!(requested, "Asymmetric.PNG");
                 roles.push(role);
                 Ok((role == TextureRole::Diffuse).then_some(7))
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(resolved.material.alpha_mode, alpha);
         let vertex_alpha = alpha != StaticAlphaMode::Opaque;
         assert_eq!(resolved.mesh_vertex_alpha, vertex_alpha);
@@ -1594,7 +1601,7 @@ fn tiled_groups_accept_exact_mpl_materials() {
             }
         );
         assert!(
-            resolve_tiled_rigid_material(&source, 0, &limits, false, |_, _| {
+            resolve_tiled_rigid_material(&source, 0, &[0, 1, 2], &limits, false, |_, _, _| {
                 panic!("rejected profile must not load a texture")
             })
             .is_err()
@@ -1605,7 +1612,7 @@ fn tiled_groups_accept_exact_mpl_materials() {
         let bytes = source_bytes(shader, &wrong);
         let source = libeq_eqg::mesh::parse(&bytes).unwrap();
         assert!(
-            resolve_tiled_rigid_material(&source, 0, &limits, true, |_, _| {
+            resolve_tiled_rigid_material(&source, 0, &[0, 1, 2], &limits, true, |_, _, _| {
                 panic!("invalid properties must not load a texture")
             })
             .is_err()

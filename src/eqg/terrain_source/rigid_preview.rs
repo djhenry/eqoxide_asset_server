@@ -7,7 +7,9 @@ use super::{
 use crate::{
     eqg::{
         archive::{charge, Archive, ArchiveLimits},
-        pbr_visual::{resolve_tiled_rigid_material, EqgPbrLimits, TextureRole},
+        pbr_visual::{
+            resolve_tiled_rigid_material, validate_tiled_coverage, EqgPbrLimits, TextureRole,
+        },
         static_scene::exact_face_cross,
         surface::{self, RenderReference},
         terrain_initial_load::Q16PreparedTile,
@@ -79,6 +81,7 @@ pub(super) fn append_models(
         budget: Budget::default(),
         stats: DirectModelBakeStats::default(),
         textures: BTreeMap::new(),
+        opaque_coverage: BTreeSet::new(),
         models: BTreeMap::new(),
         material_policy: StaticMaterialPolicy::default(),
         group_preview: options.include_object_groups,
@@ -113,6 +116,7 @@ struct RigidBake<'a> {
     budget: Budget,
     stats: DirectModelBakeStats,
     textures: BTreeMap<String, usize>,
+    opaque_coverage: BTreeSet<String>,
     models: BTreeMap<String, (usize, usize)>,
     material_policy: StaticMaterialPolicy,
     group_preview: bool,
@@ -315,9 +319,12 @@ impl RigidBake<'_> {
             let resolved = resolve_tiled_rigid_material(
                 &model,
                 ordinal,
+                &indices,
                 self.limits,
                 self.group_preview,
-                |role, name| self.resolve_texture(role, name),
+                |role, name, require_opaque_coverage| {
+                    self.resolve_texture(role, name, require_opaque_coverage)
+                },
             )
             .with_context(|| format!("model material ordinal {ordinal}"))?;
             let colors = if resolved.mesh_vertex_alpha {
@@ -373,8 +380,26 @@ impl RigidBake<'_> {
         )
     }
 
-    fn resolve_texture(&mut self, role: TextureRole, name: &str) -> Result<Option<usize>> {
+    fn resolve_texture(
+        &mut self,
+        role: TextureRole,
+        name: &str,
+        require_opaque_coverage: bool,
+    ) -> Result<Option<usize>> {
         let (exact, _) = self.archive.exact(name, self.limits.max_name_bytes)?;
+        if require_opaque_coverage && !self.opaque_coverage.contains(&exact) {
+            let bytes = self.archive.read(&exact, self.limits.max_member_bytes)?;
+            validate_tiled_coverage(&bytes, |samples| {
+                charge(
+                    &mut self.budget.decoded_pixel_bytes,
+                    samples,
+                    self.limits.max_decoded_pixel_bytes,
+                    "rigid model coverage alpha samples",
+                )
+            })
+            .with_context(|| format!("validate required coverage {exact:?}"))?;
+            self.opaque_coverage.insert(exact.clone());
+        }
         // Preserve the shared diffuse/vertex-alpha PBR profile. Validate
         // local operands for coverage and normal maps without applying them.
         if role != TextureRole::Diffuse {

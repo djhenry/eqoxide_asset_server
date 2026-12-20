@@ -120,10 +120,22 @@ pub(super) fn tiled_schema(
     Ok(match shader {
         MPL_BUMP_2UV if group_preview && property_count == 2 => &[D, N],
         "Opaque_MPLBump.fx" | MPL_BUMP_2UV | CHROMA_MPL_BASIC_AT => schema(shader, property_count)?,
-        "Opaque_MPLSB.fx" | WATERFALL | ALPHA_MPL_BASIC_A if group_preview => {
+        OPAQUE_MPL_BASIC | "Opaque_MPLSB.fx" | WATERFALL | ALPHA_MPL_BASIC_A
+        | CHROMA_MPL_BUMP_AT
+            if group_preview =>
+        {
             schema(shader, property_count)?
         }
         "Opaque_MPLGB.fx" if group_preview => &[C, D, N, CS],
+        "Opaque_MPLRB.fx" if group_preview => &[
+            C,
+            D,
+            ("e_TextureEnvironment0", 2),
+            N,
+            CS,
+            ("e_fEnvMapStrength0", 0),
+            S,
+        ],
         CHROMA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT if group_preview => &[D],
         _ => bail!("unsupported tiled rigid model shader {shader:?}"),
     })
