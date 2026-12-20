@@ -131,19 +131,9 @@ pub(super) fn direct_placement(
         local.iter().chain(&angles_degrees).all(|v| v.is_finite()),
         "non-finite direct placement position or angle"
     );
-    let shifted = anchor_tile.map(|coordinate| coordinate.checked_sub(TILE_COORDINATE_BIAS as i32));
-    let [Some(tile_x), Some(tile_y)] = shifted else {
-        anyhow::bail!("direct placement anchor offset exceeds signed 32-bit range");
-    };
-    let world = |tile, offset| (f64::from(tile) * f64::from(tile_width) + f64::from(offset)) as f32;
-    let position = [world(tile_x, local[0]), world(tile_y, local[1]), local[2]];
-    let [roll, pitch, yaw] =
-        angles_degrees.map(|degrees| (f64::from(degrees) % 360.).to_radians() as f32);
-    let matrix = Mat4::from_translation(Vec3::from_array(position))
-        * Mat4::from_rotation_z(yaw)
-        * Mat4::from_rotation_y(-pitch)
-        * Mat4::from_rotation_x(roll)
-        * Mat4::from_scale(Vec3::splat(scale));
+    let position = world_position(anchor_tile, local, tile_width)
+        .context("direct placement anchor offset exceeds signed 32-bit range")?;
+    let matrix = actor_matrix(position, angles_degrees, scale);
     ensure!(matrix.is_finite(), "direct placement transform overflow");
 
     Ok(DirectPlacement {
@@ -159,4 +149,26 @@ pub(super) fn direct_placement(
         scale,
         actor_to_source_world: matrix.to_cols_array_2d(),
     })
+}
+
+pub(super) fn world_position(
+    anchor: [i32; 2],
+    local: [f32; 3],
+    tile_width: f32,
+) -> Option<[f32; 3]> {
+    let axis = |i: usize| {
+        let tile = anchor[i].checked_sub(TILE_COORDINATE_BIAS as i32)?;
+        Some((f64::from(tile) * f64::from(tile_width) + f64::from(local[i])) as f32)
+    };
+    Some([axis(0)?, axis(1)?, local[2]])
+}
+
+pub(super) fn actor_matrix(position: [f32; 3], angles_degrees: [f32; 3], scale: f32) -> Mat4 {
+    let [roll, pitch, yaw] =
+        angles_degrees.map(|degrees| (f64::from(degrees) % 360.).to_radians() as f32);
+    Mat4::from_translation(Vec3::from_array(position))
+        * Mat4::from_rotation_z(yaw)
+        * Mat4::from_rotation_y(-pitch)
+        * Mat4::from_rotation_x(roll)
+        * Mat4::from_scale(Vec3::splat(scale))
 }

@@ -125,6 +125,28 @@ an error with tile and DAT offset. Applying the actor matrix to
 stored model vertices, composing TOG children, and exporting placed
 models are separate steps.
 
+Add `--group-placements` to inspect section D and the local TOG objects
+in either packed DAT profile. The report preserves DAT and TOG order,
+deduplicates TOG definitions, and lists the original file operands.
+A group without a local definition retains its DAT transform and has
+no child transforms. File matches are archive-local candidates. Native
+actor lookup can also depend on the TOG object name and additional
+providers.
+
+The group anchor and local XYZ give the source-world origin. To
+place a child, the native initial transform rotates the child offset
+using the parent's 512-step table angles, scales that offset, and adds
+the group origin. The final DAT word is an additional Z displacement
+in group-scale units. Child orientation uses the componentwise sum of
+the parent and child Euler angles. The report uses the same continuous
+actor rotation approximation as `--direct-placements` for this
+orientation and reports the product of the parent and child scales.
+
+The inspection profile requires finite numbers and positive uniform
+group scale. It describes candidate child rest poses from the local
+files. It does not determine which native actors are instantiated or
+apply TOG objects, dynamic state, or collision to the preview GLB.
+
 ### Material source inspection
 
 Add `--materials` to the `--profile q16-v21` invocation to bind the
