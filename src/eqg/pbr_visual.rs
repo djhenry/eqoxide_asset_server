@@ -5,8 +5,10 @@
 //! Inputs must be trusted, stable local regular files. The existing PFS inflater
 //! remains a dependency ceiling; these guards do not establish peak process RAM.
 use super::archive::{self, charge};
+mod bump_coverage;
 mod inventory;
 mod lod_lighting;
+pub(super) use bump_coverage::validate_tiled_coverage;
 mod materials;
 mod report;
 use super::{
@@ -189,9 +191,10 @@ pub(super) struct TiledRigidMaterial {
 pub(super) fn resolve_tiled_rigid_material(
     mesh: &libeq_eqg::mesh::Mesh<'_>,
     ordinal: usize,
+    indices: &[u32],
     limits: &EqgPbrLimits,
     group_preview: bool,
-    mut bind_texture: impl FnMut(TextureRole, &str) -> Result<Option<usize>>,
+    mut bind_texture: impl FnMut(TextureRole, &str, bool) -> Result<Option<usize>>,
 ) -> Result<TiledRigidMaterial> {
     let row = &mesh.materials[ordinal];
     let get = |offset| text_ref(mesh.string_table, offset, limits);
@@ -217,13 +220,27 @@ pub(super) fn resolve_tiled_rigid_material(
         })
         .collect::<Result<Vec<_>>>()?;
     materials::validate_properties(shader, &properties, schema)?;
+    let bump_cutout = shader == materials::CHROMA_MPL_BUMP_AT;
+    if bump_cutout {
+        let scale = properties
+            .iter()
+            .find(|property| property.name == "e_fCoverageScale0")
+            .context("missing MPLBumpAT coverage scale")?;
+        let scale = f32::from_bits(scale.value_word);
+        ensure!(scale.is_finite(), "nonfinite MPLBumpAT coverage scale");
+        validate_bump_vertices(&mesh.vertices, indices, scale)?;
+    }
     let mut diffuse = None;
     for property in &properties {
         if property.kind == 2 {
             let role = materials::role(shader, &property.name)?;
             let requested = get(property.value_word)?;
             if role != TextureRole::Normal || requested != "None" {
-                let index = bind_texture(role, requested)?;
+                let index = bind_texture(
+                    role,
+                    requested,
+                    bump_cutout && role == TextureRole::Coverage,
+                )?;
                 if role == TextureRole::Diffuse {
                     diffuse = index;
                 }
@@ -236,15 +253,15 @@ pub(super) fn resolve_tiled_rigid_material(
             );
         }
     }
+    if !schema.is_empty() {
+        ensure!(diffuse.is_some(), "missing diffuse binding");
+    }
     Ok(TiledRigidMaterial {
-        material: materials::material(
-            name.to_owned(),
-            shader,
-            Some(diffuse.context("missing diffuse binding")?),
-        ),
+        material: materials::material(name.to_owned(), shader, diffuse),
         mesh_vertex_alpha: matches!(
             shader,
-            materials::CHROMA_MPL_BASIC_A
+            materials::CHROMA_MPL_BUMP_AT
+                | materials::CHROMA_MPL_BASIC_A
                 | materials::CHROMA_MPL_BASIC_AT
                 | materials::ALPHA_MPL_BASIC_A
                 | materials::ALPHA_MPL_BASIC_AT
@@ -443,7 +460,10 @@ fn used_materials(
                             }
                         }
                         if let Some(&scale) = bump_scales.get(&ordinal) {
-                            validate_bump_triangle(m, mi, ordinal, t.vertex_indices, scale)?;
+                            validate_bump_vertices(&m.vertices, &t.vertex_indices, scale)
+                                .with_context(|| {
+                                    format!("mesh {mi} material table ordinal {ordinal}")
+                                })?;
                         }
                     }
                 }
@@ -486,72 +506,23 @@ fn selected_bump_scale(
     Ok(None)
 }
 
-fn validate_bump_triangle(
-    mesh: &super::zon::ZoneMesh,
-    mesh_index: usize,
-    ordinal: usize,
-    indices: [u32; 3],
+fn validate_bump_vertices(
+    vertices: &[libeq_eqg::mesh::Vertex],
+    indices: &[u32],
     scale: f32,
 ) -> Result<()> {
-    for index in indices {
-        let vertex = mesh
-            .vertices
+    for &index in indices {
+        let vertex = vertices
             .get(index as usize)
             .context("MPLBumpAT triangle vertex index out of range")?;
         let alpha = vertex.color.context("missing MPLBumpAT vertex alpha")? >> 24;
-        ensure!(
-            alpha >= 96,
-            "mesh {mesh_index} material table ordinal {ordinal} requires vertex alpha at least 96"
-        );
+        ensure!(alpha >= 96, "MPLBumpAT requires vertex alpha at least 96");
         ensure!(
             vertex.uv0.iter().all(|uv| (uv * scale).is_finite()),
             "MPLBumpAT coverage scale yields nonfinite UV0"
         );
     }
     Ok(())
-}
-
-// Exact legacy, single-level layout used by the scoped MPLBumpAT reduction.
-fn bump_coverage_shape(data: &[u8]) -> Result<(u32, u32)> {
-    ensure!(
-        data.len() >= 128 && data.starts_with(b"DDS "),
-        "MPLBumpAT coverage requires a complete BC3 DDS header"
-    );
-    let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
-    ensure!(
-        word(4) == 124
-            && word(76) == 32
-            && word(80) == 4
-            && data[84..88] == *b"DXT5"
-            && (88..=104).step_by(4).all(|at| word(at) == 0),
-        "MPLBumpAT coverage requires legacy BC3 DDS pixel metadata"
-    );
-    ensure!(
-        word(8) == 0x81007
-            && word(24) == 0
-            && word(28) == 0
-            && word(108) == 0x1000
-            && [word(112), word(116), word(120)] == [0; 3],
-        "MPLBumpAT coverage requires one 2D BC3 level"
-    );
-    let (width, height) = (word(16), word(12));
-    let max = crate::static_scene::MAX_TEXTURE_DIMENSION;
-    ensure!(
-        width != 0
-            && height != 0
-            && width <= max
-            && height <= max
-            && width.is_multiple_of(4)
-            && height.is_multiple_of(4),
-        "MPLBumpAT coverage dimensions must be bounded nonzero multiples of four"
-    );
-    // Aligned BC3 blocks contain sixteen bytes for sixteen texels.
-    let bytes = pixel_work(width, height, 1)?;
-    ensure!(
-        bytes == word(20) as usize && bytes == data.len() - 128,
-        "MPLBumpAT coverage payload length does not match the sole BC3 level"
-    );
-    Ok((width, height))
 }
 
 fn pixel_work(width: u32, height: u32, bytes_per_pixel: usize) -> Result<usize> {
@@ -810,7 +781,7 @@ pub fn load_eqg_pbr_preview(
     let mut additive_textures = BTreeMap::new();
     for (ri, r) in resources.iter().enumerate() {
         let bump_coverage = if bump_coverage_resources.contains(&ri) {
-            let (width, height) = bump_coverage_shape(&r.bytes)
+            let (width, height) = bump_coverage::single_level_shape(&r.bytes)
                 .with_context(|| format!("validate MPLBumpAT coverage {:?}", r.exact_name))?;
             // Ordinary decode/normalization work plus the one alpha byte inspected per texel.
             charge(
@@ -1259,6 +1230,7 @@ fn implementation_revision() -> String {
         include_bytes!("archive.rs"),
         include_bytes!("pbr_visual/lod_lighting.rs"),
         include_bytes!("pbr_visual/materials.rs"),
+        include_bytes!("pbr_visual/bump_coverage.rs"),
         include_bytes!("pbr_visual/report.rs"),
         include_bytes!("zon.rs"),
         include_bytes!("static_scene.rs"),
