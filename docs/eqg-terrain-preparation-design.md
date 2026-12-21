@@ -129,6 +129,10 @@ that collapses in the writer's world-frame precision checks refuse
 the requested bake. This option has a distinct bake revision that
 includes the archive identity.
 
+The [local triangle proposal](static-collision-local-triangles.md) reports
+the affected Blacksail and Buried Sea placements and specifies a shared
+validation profile for preserving their model-local geometry.
+
 The artifact supports standalone inspection. TOG children, terrain
 rectangle semantics, water, volumes and dynamic actors remain outside
 this extraction. The conditional height snapshot, local model selection,
