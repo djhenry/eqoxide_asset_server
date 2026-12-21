@@ -5,7 +5,7 @@ use super::{
 use crate::eqg::archive::{Archive, ArchiveLimits};
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Vec3};
-use libeq_eqg::terrain_dat;
+use libeq_eqg::{mesh, terrain_dat};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
 
@@ -149,6 +149,18 @@ pub(super) fn direct_placement(
         scale,
         actor_to_source_world: matrix.to_cols_array_2d(),
     })
+}
+
+pub(super) fn parse_rigid_model(bytes: &[u8]) -> Result<mesh::Mesh<'_>> {
+    let model = mesh::parse(bytes).context("parse EQGM geometry")?;
+    ensure!(
+        model.kind == mesh::MeshKind::Model
+            && model.version == 3
+            && model.bone_count == Some(0)
+            && model.trailing_data.is_empty(),
+        "expected rigid EQGM v3 with no trailing records"
+    );
+    Ok(model)
 }
 
 pub(super) fn world_position(

@@ -18,6 +18,7 @@ use std::path::Path;
 
 mod collision;
 mod coverage;
+mod direct_collision;
 mod direct_placements;
 mod materials;
 mod model_texture_provider;
@@ -27,12 +28,16 @@ mod q16;
 mod rigid_preview;
 mod tog_placements;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
-pub use collision::{bake_q16_archive_terrain_collision_53rz, Q16TerrainCollisionReport};
+pub use collision::{
+    bake_q16_archive_collision_53rz, bake_q16_archive_terrain_collision_53rz,
+    Q16CollisionSelection, Q16TerrainCollisionReport,
+};
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
     DiffuseBoundaryCoverage, FilteredDetailCoverage, OverlayBoundaryCoverage, PreviewBakeStats,
     Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage,
 };
+pub use direct_collision::{Q16DirectCollisionModel, Q16DirectCollisionReport};
 pub use direct_placements::{
     inspect_archive_direct_placements_53rz, inspect_q16_archive_direct_placements_53rz,
     DirectPlacement, TerrainDirectPlacementReport,

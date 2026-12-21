@@ -279,13 +279,13 @@ pub fn write_static_collision_with_query_units(
             "duplicate collision owner identity"
         );
     }
-    for mesh in meshes {
+    for (mesh_index, mesh) in meshes.iter().enumerate() {
         ensure!(
             mesh.positions.iter().flatten().all(|p| p.is_finite()),
             "nonfinite collision position"
         );
-        for primitive in &mesh.primitives {
-            for t in primitive.indices.chunks_exact(3) {
+        for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
+            for (triangle_index, t) in primitive.indices.chunks_exact(3).enumerate() {
                 let mut p = [[0.; 3]; 3];
                 for (i, &index) in t.iter().enumerate() {
                     p[i] = *mesh
@@ -293,7 +293,9 @@ pub fn write_static_collision_with_query_units(
                         .get(index as usize)
                         .context("collision index out of bounds")?;
                 }
-                triangle(p)?;
+                triangle(p).with_context(|| {
+                    format!("collision mesh {mesh_index} primitive {primitive_index} local triangle {triangle_index}")
+                })?;
             }
         }
     }
@@ -302,19 +304,30 @@ pub fn write_static_collision_with_query_units(
         let source = Mat4::from_cols_array_2d(&instance.matrix);
         let asset = Mat4::from_cols_array_2d(&convert_matrix(instance.matrix));
         ensure!(asset.is_finite(), "nonfinite converted collision matrix");
-        for primitive in &meshes[instance.mesh_index].primitives {
-            for t in primitive.indices.chunks_exact(3) {
+        let mesh = &meshes[instance.mesh_index];
+        for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
+            for (triangle_index, t) in primitive.indices.chunks_exact(3).enumerate() {
                 let mut source_points = [[0.; 3]; 3];
                 let mut asset_points = [[0.; 3]; 3];
                 for (i, &index) in t.iter().enumerate() {
-                    let p = meshes[instance.mesh_index].positions[index as usize];
+                    let p = mesh.positions[index as usize];
                     source_points[i] = source.transform_point3(Vec3::from_array(p)).to_array();
                     asset_points[i] = asset
                         .transform_point3(Vec3::from_array(map_axes(p)))
                         .to_array();
                 }
-                triangle(source_points)?;
-                triangle(asset_points)?;
+                triangle(source_points).with_context(|| {
+                    format!(
+                        "source-world collision triangle {triangle_index} in primitive {primitive_index} for owner {}",
+                        instance.owner_id
+                    )
+                })?;
+                triangle(asset_points).with_context(|| {
+                    format!(
+                        "asset-world collision triangle {triangle_index} in primitive {primitive_index} for owner {}",
+                        instance.owner_id
+                    )
+                })?;
             }
         }
     }

@@ -1,9 +1,10 @@
 //! Shared mesh baking for direct and TOG child placements in a q16 region.
 
 use super::{
-    direct_placements::direct_placement, model_texture_provider::ModelTextureProvider,
-    placement_sources::local_member, tog_placements, PlacementName, PreviewBakeStats,
-    Q16PreviewOptions, TerrainSource,
+    direct_placements::{direct_placement, parse_rigid_model},
+    model_texture_provider::ModelTextureProvider,
+    placement_sources::local_member,
+    tog_placements, PlacementName, PreviewBakeStats, Q16PreviewOptions, TerrainSource,
 };
 use crate::{
     eqg::{
@@ -22,7 +23,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use glam::DVec3;
-use libeq_eqg::{mesh, terrain_dat::PackedV21};
+use libeq_eqg::terrain_dat::PackedV21;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -268,14 +269,7 @@ impl RigidBake<'_> {
             "rigid model input byte",
         )?;
         let bytes = self.archive.read(member, self.limits.max_member_bytes)?;
-        let model = mesh::parse(&bytes).context("parse EQGM geometry")?;
-        ensure!(
-            model.kind == mesh::MeshKind::Model
-                && model.version == 3
-                && model.bone_count == Some(0)
-                && model.trailing_data.is_empty(),
-            "expected rigid EQGM v3 with no trailing records"
-        );
+        let model = parse_rigid_model(&bytes)?;
 
         self.charge_geometry(model.vertices.len(), 32)?;
         self.charge_geometry(model.triangles.len(), 12)?;

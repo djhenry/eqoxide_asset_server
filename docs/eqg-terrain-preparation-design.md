@@ -115,12 +115,25 @@ of all-hole tiles produces a valid known-empty artifact. A project
 with zero tile records is refused. The writer atomically replaces the
 output only after validation.
 
-This is a standalone terrain candidate. Models, TOG children, terrain
-rectangle semantics, water, volumes and dynamic actors are outside this
-extraction. The conditional height snapshot and the shared both-face
-policy still need native-runtime comparison. The tool writes no package
-descriptor and makes no movement, line-of-sight or server-alignment
-claim.
+Add `--include-direct-models` to include local rigid EQGM v3 candidates
+referenced by DAT section A. Each model uses its original local positions
+and shared indexed mesh. Each placement keeps its own rest-pose
+transform and scale. The selected geometry uses the same low-bit
+filter as the [binary EQG inspection profile](eqg-static-collision.md).
+Materials, textures and shading normals do not determine membership.
+The report counts faces excluded by the flag and faces with exactly
+zero area in source positions, per model. A model with no retained
+triangles has a report entry and no collision instance. Missing
+providers, unsupported models or transforms, and a retained face
+that collapses in the writer's world-frame precision checks refuse
+the requested bake. This option has a distinct bake revision that
+includes the archive identity.
+
+The artifact supports standalone inspection. TOG children, terrain
+rectangle semantics, water, volumes and dynamic actors remain outside
+this extraction. The conditional height snapshot, local model selection,
+rest poses and shared both-face policy still need native-runtime
+comparison. The command writes no package descriptor.
 
 ### Placement source inspection
 
