@@ -659,3 +659,8 @@ fn source_xy_bounds(
     }
     Ok(Some(SourceXyBounds { min, max }))
 }
+
+/// Source-world origin on the admitted q16 project's exact integer lattice.
+pub(super) fn tile_world_origin(coordinate: [i32; 2], width: f64) -> [f64; 2] {
+    coordinate.map(|value| (i64::from(value) - TILE_COORDINATE_BIAS) as f64 * width)
+}

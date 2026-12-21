@@ -16,6 +16,7 @@ use serde::Serialize;
 use sha2::Digest;
 use std::path::Path;
 
+mod collision;
 mod coverage;
 mod direct_placements;
 mod materials;
@@ -26,6 +27,7 @@ mod q16;
 mod rigid_preview;
 mod tog_placements;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
+pub use collision::{bake_q16_archive_terrain_collision_53rz, Q16TerrainCollisionReport};
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
     DiffuseBoundaryCoverage, FilteredDetailCoverage, OverlayBoundaryCoverage, PreviewBakeStats,
