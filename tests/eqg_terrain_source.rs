@@ -2312,6 +2312,108 @@ fn authored_preview_cutout() -> Vec<u8> {
 }
 
 #[test]
+fn q16_direct_collision_uses_source_flags_and_shares_unscaled_model_positions() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        bake_q16_archive_collision_53rz, bake_q16_archive_terrain_collision_53rz,
+        Q16CollisionSelection,
+    };
+    use glam::{Mat4, Vec3};
+
+    let dat = dat_v21_with_preview_placements(
+        [100_000, 100_000],
+        &["Ledger", "LEDGER", "Ghost"],
+        b"MissingGroup",
+    );
+    let mut model = authored_preview_cutout();
+    let first_flag = model.len() - 44;
+    model[first_flag..first_flag + 4].copy_from_slice(&1u32.to_le_bytes());
+    let mut ghost = model.clone();
+    let last_flag = ghost.len() - 4;
+    ghost[last_flag..].copy_from_slice(&1u32.to_le_bytes());
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ledger.MOD", &model),
+        ("Ghost.MOD", &ghost),
+    ]);
+    let output = tmp.path().join("inspect.glb");
+    let terrain = bake_q16_archive_terrain_collision_53rz(&path, "Project.zon", &output).unwrap();
+    assert!(serde_json::to_value(&terrain)
+        .unwrap()
+        .get("direct_models")
+        .is_none());
+    let bake = |path| {
+        bake_q16_archive_collision_53rz(
+            path,
+            "Project.zon",
+            &output,
+            Q16CollisionSelection::TerrainAndDirectModels,
+        )
+    };
+    let report = bake(&path).unwrap();
+    assert_ne!(report.bake_revision, terrain.bake_revision);
+    assert_eq!(report.collision_triangles, terrain.collision_triangles);
+    let direct = report.direct_models.unwrap();
+    assert_eq!((direct.instances, direct.instanced_triangles), (2, 2));
+    let ledger = &direct.models["Ledger.MOD"];
+    assert_eq!(ledger.placements, 2);
+    assert_eq!(ledger.triangles, 1);
+    assert_eq!(ledger.excluded_by_flag, 1);
+    assert_eq!(ledger.omitted_zero_area_triangles, 1);
+    let ghost_report = &direct.models["Ghost.MOD"];
+    assert_eq!(ghost_report.placements, 1);
+    assert_eq!(ghost_report.triangles, 0);
+    assert_eq!(ghost_report.excluded_by_flag, 2);
+
+    let (doc, buffers, _) = gltf::import(&output).unwrap();
+    assert_eq!(doc.meshes().len(), 2);
+    let primitive = doc.meshes().nth(1).unwrap().primitives().next().unwrap();
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+    assert_eq!(reader.read_positions().unwrap().next(), Some([1., 3., -2.]));
+    assert_eq!(
+        reader
+            .read_indices()
+            .unwrap()
+            .into_u32()
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    for (index, node) in doc.nodes().skip(1).enumerate() {
+        assert_eq!(node.mesh().unwrap().index(), 1);
+        let matrix = Mat4::from_cols_array_2d(&node.transform().matrix());
+        assert!(matrix
+            .transform_point3(Vec3::new(1., 3., -2.))
+            .abs_diff_eq(Vec3::new(70. + index as f32, 12., 65.), 1.0e-4));
+    }
+
+    let previous = std::fs::read(&output).unwrap();
+    let (_tmp, missing) = archive(&[("Project.zon", PROJECT_Q16), ("Custom.dat", &dat)]);
+    assert!(format!("{:#}", bake(&missing).unwrap_err()).contains("missing local model"));
+    assert_eq!(std::fs::read(&output).unwrap(), previous);
+
+    let mut collapsed_dat = dat.clone();
+    let first_record = b"Ledger\0\0";
+    let position = dat
+        .windows(first_record.len())
+        .position(|w| w == first_record)
+        .unwrap()
+        + first_record.len()
+        + 8;
+    collapsed_dat[position..position + 4].copy_from_slice(&1.0e9_f32.to_le_bytes());
+    collapsed_dat[position + 4..position + 8].copy_from_slice(&1.0e9_f32.to_le_bytes());
+    let (_tmp, collapsed) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &collapsed_dat),
+        ("Ledger.MOD", &model),
+        ("Ghost.MOD", &ghost),
+    ]);
+    let error = format!("{:#}", bake(&collapsed).unwrap_err());
+    assert!(error.contains("source-world collision triangle 0"));
+    assert!(error.contains("owner terrain-direct-"));
+    assert_eq!(std::fs::read(&output).unwrap(), previous);
+}
+
+#[test]
 fn q16_placement_preview_preserves_local_axes_and_shares_direct_and_group_meshes() {
     use eqoxide_asset_server::{
         eqg::terrain_source::{

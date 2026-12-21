@@ -1,6 +1,7 @@
 //! Geometry candidate for the prepared q16 terrain quad collision surface.
 
 use super::{
+    direct_collision::{append_direct_models, Q16DirectCollisionReport},
     q16::{inspect_q16, tile_world_origin},
     Q16TerrainArchiveReport,
 };
@@ -24,6 +25,12 @@ const NEGATIVE_DIAGONAL: u8 = 0x80;
 const POLICY: InspectionQueryPolicy = InspectionQueryPolicy::BothFaces;
 const QUERY_UNITS: QueryUnitFrames = QueryUnitFrames::DeclaredSourceQueryFramesPreserved;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Q16CollisionSelection {
+    Terrain,
+    TerrainAndDirectModels,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Q16TerrainCollisionReport {
     pub schema: &'static str,
@@ -35,6 +42,8 @@ pub struct Q16TerrainCollisionReport {
     pub collision_tiles: usize,
     pub collision_triangles: usize,
     pub negative_diagonal_quads: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_models: Option<Q16DirectCollisionReport>,
 }
 
 /// Bake the whole selected q16 project as a terrain-only inspection GLB.
@@ -47,15 +56,49 @@ pub fn bake_q16_archive_terrain_collision_53rz(
     descriptor_member: &str,
     output: &Path,
 ) -> Result<Q16TerrainCollisionReport> {
+    bake_q16_archive_collision_53rz(
+        path,
+        descriptor_member,
+        output,
+        Q16CollisionSelection::Terrain,
+    )
+}
+
+/// Bake terrain and, when selected, local direct rigid model candidates.
+/// Both selections use the common collision inspection writer.
+pub fn bake_q16_archive_collision_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    output: &Path,
+    selection: Q16CollisionSelection,
+) -> Result<Q16TerrainCollisionReport> {
     if output.try_exists()? {
         ensure!(
             output.canonicalize()? != path.canonicalize()?,
             "output aliases the source archive"
         );
     }
-    let (terrain, (scene, stats)) = inspect_q16(path, descriptor_member, |source, _, _| {
-        build_candidate(&source.prepared, source.metadata.units.value)
-    })?;
+    let writer_limits = CollisionWriteLimits::default();
+    let (terrain, (scene, stats, direct_models)) = inspect_q16(
+        path,
+        descriptor_member,
+        |source, archive, archive_limits| {
+            let (scene, stats) = build_candidate(&source.prepared, source.metadata.units.value)?;
+            match selection {
+                Q16CollisionSelection::Terrain => Ok((scene, stats, None)),
+                Q16CollisionSelection::TerrainAndDirectModels => {
+                    let (scene, report) = append_direct_models(
+                        scene,
+                        source,
+                        archive,
+                        archive_limits,
+                        &writer_limits,
+                    )?;
+                    Ok((scene, stats, Some(report)))
+                }
+            }
+        },
+    )?;
     let mut revision = blake3::Hasher::new();
     revision.update(b"eqoxide/q16-v21-terrain-quad-collision/53rz/v1\0");
     revision.update(terrain.common.source_id.as_bytes());
@@ -63,6 +106,10 @@ pub fn bake_q16_archive_terrain_collision_53rz(
     revision.update(POLICY.identifier().as_bytes());
     revision.update(b"\0");
     revision.update(QUERY_UNITS.identifier().as_bytes());
+    if direct_models.is_some() {
+        revision.update(b"\0direct-rigid-candidates-v1\0");
+        revision.update(terrain.common.archive_blake3.as_bytes());
+    }
     let bake_revision = revision.finalize().to_hex().to_string();
     let requirements = write_static_collision_with_query_units(
         &scene,
@@ -70,7 +117,7 @@ pub fn bake_q16_archive_terrain_collision_53rz(
         POLICY,
         QUERY_UNITS,
         output,
-        &CollisionWriteLimits::default(),
+        &writer_limits,
     )?;
     Ok(Q16TerrainCollisionReport {
         schema: "eqg-terrain-q16-v21-collision-inspection-v1",
@@ -82,6 +129,7 @@ pub fn bake_q16_archive_terrain_collision_53rz(
         collision_tiles: stats.tiles,
         collision_triangles: stats.triangles,
         negative_diagonal_quads: stats.negative_diagonals,
+        direct_models,
     })
 }
 
