@@ -88,6 +88,40 @@ and geometry digest domains. Counts of marked rectangles and authored holes
 describe the source input. Tile extension words and layer records remain
 available through the borrowed source reader.
 
+### Terrain collision inspection GLB
+
+```sh
+cargo run --locked --example eqg_terrain_collision -- \
+  --descriptor-member MEMBER.zon ARCHIVE.eqg terrain-collision.glb
+```
+
+The command selects one packed v21 project with the same geometry-only
+archive binding and conditional initial-load preparation as `q16-v21`.
+It walks every prepared tile in that project. Within each tile it uses the
+working height grid and current quad flags. Bit `0x01` skips a hole. For
+each other quad, bit `0x80` chooses the diagonal from (x+1, y) to
+(x, y+1). A clear bit selects (x, y) to (x+1, y+1). These are the inputs
+and choices observed in the native terrain segment leaf. Two triangles per
+retained quad can yield a larger mesh than the coarse visual emission.
+
+Each nonempty tile is an identity instance in source-world query units.
+The triangles face up in server geometry axes. The shared collision
+writer handles the glTF basis and emits the existing
+[`BothFaces` inspection policy and source-frame declaration](static-collision-contract.md).
+The JSON report lists source identities, authored hole and rectangle
+counts, the number of emitted collision tiles and triangles, and how
+many retained quads selected the negative diagonal. A nonempty project
+of all-hole tiles produces a valid known-empty artifact. A project
+with zero tile records is refused. The writer atomically replaces the
+output only after validation.
+
+This is a standalone terrain candidate. Models, TOG children, terrain
+rectangle semantics, water, volumes and dynamic actors are outside this
+extraction. The conditional height snapshot and the shared both-face
+policy still need native-runtime comparison. The tool writes no package
+descriptor and makes no movement, line-of-sight or server-alignment
+claim.
+
 ### Placement source inspection
 
 Add `--placement-sources` with either terrain profile for a read-only

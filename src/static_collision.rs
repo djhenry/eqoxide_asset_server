@@ -45,7 +45,7 @@ pub enum InspectionQueryPolicy {
     BothFaces,
 }
 impl InspectionQueryPolicy {
-    fn identifier(self) -> &'static str {
+    pub(crate) fn identifier(self) -> &'static str {
         match self {
             Self::FrontFaces => "inspection-segment-front-v1",
             Self::BothFaces => "inspection-segment-both-v1",

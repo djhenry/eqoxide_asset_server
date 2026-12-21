@@ -362,6 +362,8 @@ new manifests are emitted by this assessment slice.
 
 The [initial-load terrain preparation candidate](eqg-terrain-preparation-design.md), tracked in [issue #100](https://github.com/djhenry/eqoxide_asset_server/issues/100), separates raw DAT decoding from the working surface supplied to native collision. It defines the remaining bake-side proof gates without assuming a runtime client capability is necessary.
 
+The [q16 terrain collision inspector](eqg-terrain-preparation-design.md#terrain-collision-inspection-glb) exports the conditional working heights with the current per-quad holes and diagonals to the common collision GLB. Its output covers terrain inspection. Placed actors, regions, component pairing and native gameplay acceptance remain open.
+
 - [x] Implement the finite-input, value-only conditional 53-bit toward-zero arithmetic prerequisite in issue #106; native arithmetic-mode verification and bake-profile selection remain separate gates.
 - [ ] Parse project metadata including project name, bounds, units per vertex, quads per tile, coverage/layer sizes, and version.
 - [ ] Contribute reusable project/DAT parsing to `libeq_eqg`; keep project resource resolution and terrain rendering policy in this repository.

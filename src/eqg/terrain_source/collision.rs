@@ -1,0 +1,239 @@
+//! Geometry candidate for the prepared q16 terrain quad collision surface.
+
+use super::{
+    q16::{inspect_q16, tile_world_origin},
+    Q16TerrainArchiveReport,
+};
+use crate::{
+    compatibility::ReaderRequirements,
+    eqg::terrain_initial_load::Q16PreparedTile,
+    static_collision::{
+        write_static_collision_with_query_units, CollisionWriteLimits, InspectionQueryPolicy,
+        QueryUnitFrames, StaticCollisionInstance, StaticCollisionMesh, StaticCollisionPrimitive,
+        StaticCollisionScene,
+    },
+};
+use anyhow::{ensure, Result};
+use serde::Serialize;
+use std::path::Path;
+
+const QUADS: usize = 16;
+const SIDE: usize = QUADS + 1;
+const HOLE: u8 = 0x01;
+const NEGATIVE_DIAGONAL: u8 = 0x80;
+const POLICY: InspectionQueryPolicy = InspectionQueryPolicy::BothFaces;
+const QUERY_UNITS: QueryUnitFrames = QueryUnitFrames::DeclaredSourceQueryFramesPreserved;
+
+#[derive(Debug, Serialize)]
+pub struct Q16TerrainCollisionReport {
+    pub schema: &'static str,
+    pub terrain: Q16TerrainArchiveReport,
+    pub bake_revision: String,
+    pub requirements: ReaderRequirements,
+    pub inspection_query_policy: InspectionQueryPolicy,
+    pub query_unit_frames: &'static str,
+    pub collision_tiles: usize,
+    pub collision_triangles: usize,
+    pub negative_diagonal_quads: usize,
+}
+
+/// Bake the whole selected q16 project as a terrain-only inspection GLB.
+/// Uses the conditional initial-load working heights and current quad flags.
+/// The source profile bounds the mesh build to 4096 tiles with at most 289
+/// positions and 512 triangles per tile. Output validation uses the standard
+/// collision writer limits and atomic file replacement.
+pub fn bake_q16_archive_terrain_collision_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    output: &Path,
+) -> Result<Q16TerrainCollisionReport> {
+    if output.try_exists()? {
+        ensure!(
+            output.canonicalize()? != path.canonicalize()?,
+            "output aliases the source archive"
+        );
+    }
+    let (terrain, (scene, stats)) = inspect_q16(path, descriptor_member, |source, _, _| {
+        build_candidate(&source.prepared, source.metadata.units.value)
+    })?;
+    let mut revision = blake3::Hasher::new();
+    revision.update(b"eqoxide/q16-v21-terrain-quad-collision/53rz/v1\0");
+    revision.update(terrain.common.source_id.as_bytes());
+    revision.update(terrain.common.prepared_geometry_sha256.as_bytes());
+    revision.update(POLICY.identifier().as_bytes());
+    revision.update(b"\0");
+    revision.update(QUERY_UNITS.identifier().as_bytes());
+    let bake_revision = revision.finalize().to_hex().to_string();
+    let requirements = write_static_collision_with_query_units(
+        &scene,
+        &bake_revision,
+        POLICY,
+        QUERY_UNITS,
+        output,
+        &CollisionWriteLimits::default(),
+    )?;
+    Ok(Q16TerrainCollisionReport {
+        schema: "eqg-terrain-q16-v21-collision-inspection-v1",
+        terrain,
+        bake_revision,
+        requirements,
+        inspection_query_policy: POLICY,
+        query_unit_frames: QUERY_UNITS.identifier(),
+        collision_tiles: stats.tiles,
+        collision_triangles: stats.triangles,
+        negative_diagonal_quads: stats.negative_diagonals,
+    })
+}
+
+#[derive(Default)]
+struct CandidateStats {
+    tiles: usize,
+    triangles: usize,
+    negative_diagonals: usize,
+}
+
+fn build_candidate(
+    tiles: &[Q16PreparedTile],
+    units: f32,
+) -> Result<(StaticCollisionScene, CandidateStats)> {
+    ensure!(
+        !tiles.is_empty(),
+        "terrain collision project contains no DAT tiles"
+    );
+    let mut stats = CandidateStats::default();
+    let mut meshes = Vec::new();
+    let mut instances = Vec::new();
+    meshes.try_reserve_exact(tiles.len())?;
+    instances.try_reserve_exact(tiles.len())?;
+    for tile in tiles {
+        let indices = quad_indices(tile.flags(), &mut stats)?;
+        if indices.is_empty() {
+            continue;
+        }
+        let units = f64::from(units);
+        let [x, y] = tile.coordinate();
+        let origin = tile_world_origin([x, y], units * QUADS as f64);
+        let mut positions = Vec::new();
+        positions.try_reserve_exact(SIDE * SIDE)?;
+        for (row, heights) in tile.heights().iter().enumerate() {
+            let world_y = (origin[1] + row as f64 * units) as f32;
+            for (col, &height) in heights.iter().enumerate() {
+                let world_x = (origin[0] + col as f64 * units) as f32;
+                positions.push([world_x, world_y, height]);
+            }
+        }
+        instances.push(StaticCollisionInstance {
+            owner_id: format!("terrain-tile-{x}_{y}"),
+            mesh_index: meshes.len(),
+            matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+        });
+        meshes.push(StaticCollisionMesh {
+            positions,
+            primitives: vec![StaticCollisionPrimitive { indices }],
+        });
+    }
+    stats.tiles = meshes.len();
+    let scene = if meshes.is_empty() {
+        StaticCollisionScene::AvailableEmpty
+    } else {
+        StaticCollisionScene::Available { meshes, instances }
+    };
+    Ok((scene, stats))
+}
+
+fn quad_indices(flags: &[[u8; QUADS]; QUADS], stats: &mut CandidateStats) -> Result<Vec<u32>> {
+    let present = flags
+        .iter()
+        .flatten()
+        .filter(|&&flag| flag & HOLE == 0)
+        .count();
+    let mut indices = Vec::new();
+    indices.try_reserve_exact(present * 6)?;
+    for (row, flags) in flags.iter().enumerate() {
+        for (col, &flag) in flags.iter().enumerate() {
+            if flag & HOLE != 0 {
+                continue;
+            }
+            let a = (row * SIDE + col) as u32;
+            let b = a + 1;
+            let c = a + SIDE as u32;
+            let d = c + 1;
+            // A and B are the first row, C and D the next. The native
+            // diagonal choices become upward CCW winding in server axes.
+            let corners = if flag & NEGATIVE_DIAGONAL == 0 {
+                [d, c, a, a, b, d]
+            } else {
+                stats.negative_diagonals += 1;
+                [c, a, b, d, c, b]
+            };
+            indices.extend(corners);
+        }
+    }
+    stats.triangles += present * 2;
+    Ok(indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16TileInput};
+
+    #[test]
+    fn current_flags_select_both_diagonals_and_holes_win() {
+        let mut flags = [[0xff; QUADS]; QUADS];
+        flags[2][1] = 0x04;
+        flags[3][2] = 0xfe;
+        let mut stats = CandidateStats::default();
+        assert_eq!(
+            quad_indices(&flags, &mut stats).unwrap(),
+            [53, 52, 35, 35, 36, 53, 70, 53, 54, 71, 70, 54]
+        );
+        assert_eq!(stats.triangles, 4);
+        assert_eq!(stats.negative_diagonals, 1);
+    }
+
+    #[test]
+    fn candidate_uses_working_heights_in_world_units_even_at_tile_seams() {
+        let west = Q16TileInput {
+            coordinate: [99999, 100002],
+            heights: [[10.0; SIDE]; SIDE],
+            flags: [[0x80; QUADS]; QUADS],
+        };
+        let east = Q16TileInput {
+            coordinate: [100000, 100002],
+            heights: [[30.0; SIDE]; SIDE],
+            flags: [[0; QUADS]; QUADS],
+        };
+        let tiles = prepare_q16_initial_load_53rz(&[east, west], &Default::default()).unwrap();
+        assert_ne!(tiles[0].flags(), &[[0x80; QUADS]; QUADS]);
+        assert!(tiles[0].triangles().len() < QUADS * QUADS * 2);
+        let (StaticCollisionScene::Available { meshes, instances }, stats) =
+            build_candidate(&tiles, 4.0).unwrap()
+        else {
+            panic!("terrain is present");
+        };
+        assert_eq!(instances[0].owner_id, "terrain-tile-99999_100002");
+        assert_eq!(instances[0].matrix, glam::Mat4::IDENTITY.to_cols_array_2d());
+        assert_eq!(stats.triangles, 1024);
+        assert_eq!(meshes[0].positions[0], [-64.0, 128.0, 10.0]);
+        assert_eq!(meshes[0].positions[16], [0.0, 128.0, 30.0]);
+        assert_eq!(meshes[0].positions[16], meshes[1].positions[0]);
+    }
+
+    #[test]
+    fn all_hole_project_is_known_empty_but_no_records_is_refused() {
+        let holes = Q16TileInput {
+            coordinate: [100000, 100000],
+            heights: [[10.0; SIDE]; SIDE],
+            flags: [[HOLE | NEGATIVE_DIAGONAL; QUADS]; QUADS],
+        };
+        let tiles = prepare_q16_initial_load_53rz(&[holes], &Default::default()).unwrap();
+        let (scene, stats) = build_candidate(&tiles, 2.0).unwrap();
+        assert!(matches!(scene, StaticCollisionScene::AvailableEmpty));
+        assert_eq!(
+            (stats.tiles, stats.triangles, stats.negative_diagonals),
+            (0, 0, 0)
+        );
+        assert!(build_candidate(&[], 2.0).is_err());
+    }
+}

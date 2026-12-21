@@ -12,7 +12,8 @@ use crate::{
         terrain_initial_load::Q16PreparedTile,
         terrain_source::{
             materials::{bind_materials_for, CoverMapBindings, Q16CoverMapAlias},
-            Q16NormalMapY, Q16PreviewOptions, TerrainSource, TILE_COORDINATE_BIAS,
+            q16::tile_world_origin,
+            Q16NormalMapY, Q16PreviewOptions, TerrainSource,
         },
     },
     source_material::encode_static_texture,
@@ -471,9 +472,7 @@ fn tile_mesh(
     name: String,
 ) -> StaticMesh {
     let PreparedGeometry { points, normals } = geometry;
-    let origin = tile.coordinate().map(|coordinate| {
-        (i64::from(coordinate) - TILE_COORDINATE_BIAS) as f64 * f64::from(units) * QUADS as f64
-    });
+    let origin = tile_world_origin(tile.coordinate(), f64::from(units) * QUADS as f64);
     let positions = points
         .iter()
         .map(|point| {
