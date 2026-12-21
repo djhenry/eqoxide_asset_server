@@ -2641,3 +2641,71 @@ fn tiled_model_textures_use_only_explicit_supplemental_members() {
     let error = bake(&local, Some(&config(&first, &["PAINT.DDS"]))).unwrap_err();
     assert!(format!("{error:#}").contains("would override local member"));
 }
+
+#[test]
+fn whole_q16_preview_uses_dat_bounds_and_preserves_region_budgets() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_for_selection_53rz,
+        build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
+        Q16PreviewSelection,
+    };
+
+    let project = std::str::from_utf8(PROJECT_Q16)
+        .unwrap()
+        .replace("*MAX_EXTENTS 128 128", "*MAX_EXTENTS 4096 4096");
+    let eco = ecosystem(&[("Ground", "cover.dds")]);
+    let cover = solid_bc1(0xffff);
+    // A sparse set deliberately leaves gaps inside the DAT bounds.
+    let mut tiles: Vec<_> = (0..128)
+        .map(|i| ([100_000 + 2 * (i / 16), 100_000 + 2 * (i % 16)], None))
+        .collect();
+    tiles.reverse();
+    let fixture = |tiles: &[([i32; 2], Option<[u32; 4]>)]| {
+        let dat = dat_v21_with_layers(tiles, &["Ground"]);
+        archive(&[
+            ("Project.zon", project.as_bytes()),
+            ("Custom.dat", &dat),
+            ("Ground.eco", eco.as_bytes()),
+            ("cover.dds", &cover),
+            ("dust.dds", &cover),
+            ("wind.dds", b"bound terrain normal"),
+        ])
+    };
+    let (_one, path) = fixture(&tiles);
+    let whole = |path: &std::path::Path, side| {
+        build_q16_archive_visual_preview_for_selection_53rz(
+            path,
+            "Project.zon",
+            Q16PreviewSelection::WholeProject,
+            side,
+            Q16PreviewOptions::default(),
+        )
+    };
+    let bounds = Q16PreviewRegion {
+        min: [100_000, 100_000],
+        max: [100_014, 100_030],
+    };
+    let all = whole(&path, 17).unwrap();
+    let region = build_q16_archive_visual_preview_with_options_53rz(
+        &path,
+        "Project.zon",
+        bounds,
+        17,
+        Q16PreviewOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(all.stats.emitted_tiles, 128);
+    assert_eq!(all.scene.meshes.len(), 128);
+    assert_eq!(all.bake_revision, region.bake_revision);
+    assert_eq!(
+        serde_json::to_value(&all.stats).unwrap(),
+        serde_json::to_value(&region.stats).unwrap()
+    );
+
+    let err = whole(&path, 65).unwrap_err();
+    assert!(format!("{err:#}").contains("terrain preview texel budget exceeded"));
+    tiles.push(([100_016, 100_000], None));
+    let (_two, path) = fixture(&tiles);
+    let err = whole(&path, 17).unwrap_err();
+    assert!(format!("{err:#}").contains("terrain preview tile budget exceeded"));
+}

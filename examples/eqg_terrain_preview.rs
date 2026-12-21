@@ -2,8 +2,9 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_with_options_53rz, Q16CoverMapAlias,
+        build_q16_archive_visual_preview_for_selection_53rz, Q16CoverMapAlias,
         Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16PreviewRegion,
+        Q16PreviewSelection,
     },
     static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
@@ -21,11 +22,14 @@ struct Arguments {
     #[arg(long)]
     descriptor_member: String,
     /// Inclusive lower DAT tile coordinate, as X,Y.
-    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true)]
-    min_tile: [i32; 2],
+    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present = "whole_project")]
+    min_tile: Option<[i32; 2]>,
     /// Inclusive upper DAT tile coordinate, as X,Y.
-    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true)]
-    max_tile: [i32; 2],
+    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present = "whole_project")]
+    max_tile: Option<[i32; 2]>,
+    /// Use the DAT's tile bounds and keep the same preview work limits.
+    #[arg(long, conflicts_with_all = ["min_tile", "max_tile"])]
+    whole_project: bool,
     /// Texture side in texels, within the region's texel budget.
     #[arg(long, default_value_t = 64)]
     texture_side: u32,
@@ -96,13 +100,18 @@ fn main() -> Result<()> {
             );
         }
     }
-    let preview = build_q16_archive_visual_preview_with_options_53rz(
+    let selection = if args.whole_project {
+        Q16PreviewSelection::WholeProject
+    } else {
+        Q16PreviewSelection::Region(Q16PreviewRegion {
+            min: args.min_tile.context("missing minimum tile coordinate")?,
+            max: args.max_tile.context("missing maximum tile coordinate")?,
+        })
+    };
+    let preview = build_q16_archive_visual_preview_for_selection_53rz(
         &args.archive,
         &args.descriptor_member,
-        Q16PreviewRegion {
-            min: args.min_tile,
-            max: args.max_tile,
-        },
+        selection,
         args.texture_side,
         Q16PreviewOptions {
             cover_map_aliases: &args.cover_map_alias,

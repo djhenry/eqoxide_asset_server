@@ -29,7 +29,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod texture_groups;
 
-const MAX_PREVIEW_TILES: usize = 64;
+// Bound generated geometry and texture resources even at small grid sizes.
+// At the default 64x64 grid the texel budget admits the same 128 tiles.
+const MAX_PREVIEW_TILES: usize = 128;
 const MAX_PREVIEW_TEXELS: usize = 512 * 1024;
 
 /// Inclusive bounds in the terrain report's raw DAT tile coordinate lattice.

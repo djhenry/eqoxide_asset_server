@@ -125,6 +125,13 @@ pub enum Q16NormalMapY {
     IncreasingV,
 }
 
+/// Select explicit bounds or all tiles in the prepared DAT.
+#[derive(Debug, Clone, Copy)]
+pub enum Q16PreviewSelection {
+    Region(Q16PreviewRegion),
+    WholeProject,
+}
+
 /// Explicit resource choices for an offline terrain bake.
 #[derive(Default)]
 pub struct Q16PreviewOptions<'a> {
@@ -186,6 +193,23 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
     side: u32,
     options: Q16PreviewOptions<'_>,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
+    build_q16_archive_visual_preview_for_selection_53rz(
+        path,
+        descriptor_member,
+        Q16PreviewSelection::Region(region),
+        side,
+        options,
+    )
+}
+
+/// Build a single bounded visual preview of the chosen DAT tiles.
+pub fn build_q16_archive_visual_preview_for_selection_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    selection: Q16PreviewSelection,
+    side: u32,
+    options: Q16PreviewOptions<'_>,
+) -> anyhow::Result<Q16TerrainVisualPreview> {
     anyhow::ensure!(
         options.model_texture_provider.is_none()
             || options.include_direct_models
@@ -193,6 +217,18 @@ pub fn build_q16_archive_visual_preview_with_options_53rz(
         "model texture provider requires at least one model placement option"
     );
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
+        let region = match selection {
+            Q16PreviewSelection::Region(region) => region,
+            Q16PreviewSelection::WholeProject => {
+                let bounds = tile_bounds(&source.prepared).ok_or_else(|| {
+                    anyhow::anyhow!("terrain preview project contains no DAT tiles")
+                })?;
+                Q16PreviewRegion {
+                    min: bounds.min,
+                    max: bounds.max,
+                }
+            }
+        };
         let (mut scene, mut stats, normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
         let material_policy = if options.include_direct_models || options.include_object_groups {

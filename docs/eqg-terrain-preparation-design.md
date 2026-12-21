@@ -333,8 +333,10 @@ cargo run --locked --example eqg_terrain_preview -- \
   ARCHIVE.eqg TERRAIN.glb
 ```
 
-Choose the inclusive region in the raw tile coordinates from the
-q16-v21 archive report. The preview uses prepared terrain triangles
+Choose inclusive raw tile coordinates from the q16-v21 archive report,
+or replace both tile arguments with `--whole-project` to use the DAT's
+tile bounds. Both selections use the same bake and produce the same
+artifact for equivalent bounds. The preview uses prepared terrain triangles
 and keeps their holes open. A one-tile halo supplies neighboring height
 and normal samples for the texture bake. Material resolution covers
 the selected visible tiles. Each visible tile gets an
@@ -351,9 +353,10 @@ layouts still need visual checks.
 
 The command exports standard glTF metallic-roughness materials. It
 defaults to 64 texels per side and accepts sides from 17 to 512, up to
-64 visible tiles and 524,288 texels across the selected region. At
+128 visible tiles and 524,288 texels across the selected region. At
 256 texels per side, this budget admits eight tiles. At 512 it admits
-two tiles. Material and raster work still use their existing limits. The
+two tiles. A larger project can be inspected in bounded regions.
+Material and raster work use their existing limits. The
 report records the bake revision, emitted geometry, padding and shared
 surface counts. Live acceptance still includes shading across tile
 borders, zone objects, collision and water.

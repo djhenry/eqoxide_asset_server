@@ -47,7 +47,7 @@ pub use placement_sources::{
     TogFileSource,
 };
 pub use q16::{
-    build_q16_archive_visual_preview_53rz,
+    build_q16_archive_visual_preview_53rz, build_q16_archive_visual_preview_for_selection_53rz,
     build_q16_archive_visual_preview_with_cover_aliases_53rz,
     build_q16_archive_visual_preview_with_options_53rz, inspect_q16_archive_base_coverage_53rz,
     inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
@@ -56,7 +56,7 @@ pub use q16::{
     inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
     prepare_explicit_q16_project_53rz, ProjectExtents, Q16NormalMapY, Q16PreviewOptions,
-    Q16SourceDiagnostic, Q16TerrainArchiveReport, Q16TerrainCoverageReport,
+    Q16PreviewSelection, Q16SourceDiagnostic, Q16TerrainArchiveReport, Q16TerrainCoverageReport,
     Q16TerrainDiffuseBoundaryReport, Q16TerrainMaterialReport, Q16TerrainNormalSourceReport,
     Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport, Q16TerrainVisualPreview,
     SourceXyBounds,
