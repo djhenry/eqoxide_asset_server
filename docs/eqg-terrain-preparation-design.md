@@ -129,9 +129,13 @@ that collapses in the writer's world-frame precision checks refuse
 the requested bake. This option has a distinct bake revision that
 includes the archive identity.
 
-The [local triangle proposal](static-collision-local-triangles.md) reports
-the affected Blacksail and Buried Sea placements and specifies a shared
-validation profile for preserving their model-local geometry.
+Add `--preserve-local-triangles` to select the shared
+[local-triangle profile](static-collision-contract.md#inputs-and-coordinates).
+It keeps faces whose local area is valid and whose translated vertices would
+collapse in binary32. It still refuses invalid geometry or coordinates outside
+finite world bounds. This profile changes bake identity and requires an updated
+decoder. It can be combined with `--include-direct-models` for the affected
+Blacksail and Buried Sea placements.
 
 The artifact supports standalone inspection. TOG children, terrain
 rectangle semantics, water, volumes and dynamic actors remain outside

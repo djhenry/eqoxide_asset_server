@@ -9,9 +9,9 @@ use crate::{
     compatibility::ReaderRequirements,
     eqg::terrain_initial_load::Q16PreparedTile,
     static_collision::{
-        write_static_collision_with_query_units, CollisionWriteLimits, InspectionQueryPolicy,
-        QueryUnitFrames, StaticCollisionInstance, StaticCollisionMesh, StaticCollisionPrimitive,
-        StaticCollisionScene,
+        write_static_collision_with_profile, CollisionGeometryProfile, CollisionWriteLimits,
+        InspectionQueryPolicy, QueryUnitFrames, StaticCollisionInstance, StaticCollisionMesh,
+        StaticCollisionPrimitive, StaticCollisionScene, LOCAL_TRIANGLES_CAPABILITY,
     },
 };
 use anyhow::{ensure, Result};
@@ -72,6 +72,23 @@ pub fn bake_q16_archive_collision_53rz(
     output: &Path,
     selection: Q16CollisionSelection,
 ) -> Result<Q16TerrainCollisionReport> {
+    bake_q16_archive_collision_with_profile_53rz(
+        path,
+        descriptor_member,
+        output,
+        selection,
+        CollisionGeometryProfile::WorldF32,
+    )
+}
+
+/// Bake the selected candidates with an explicit shared geometry validation profile.
+pub fn bake_q16_archive_collision_with_profile_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    output: &Path,
+    selection: Q16CollisionSelection,
+    profile: CollisionGeometryProfile,
+) -> Result<Q16TerrainCollisionReport> {
     if output.try_exists()? {
         ensure!(
             output.canonicalize()? != path.canonicalize()?,
@@ -110,12 +127,17 @@ pub fn bake_q16_archive_collision_53rz(
         revision.update(b"\0direct-rigid-candidates-v1\0");
         revision.update(terrain.common.archive_blake3.as_bytes());
     }
+    if profile == CollisionGeometryProfile::LocalTriangles {
+        revision.update(b"\0");
+        revision.update(LOCAL_TRIANGLES_CAPABILITY.as_bytes());
+    }
     let bake_revision = revision.finalize().to_hex().to_string();
-    let requirements = write_static_collision_with_query_units(
+    let requirements = write_static_collision_with_profile(
         &scene,
         &bake_revision,
         POLICY,
         QUERY_UNITS,
+        profile,
         output,
         &writer_limits,
     )?;

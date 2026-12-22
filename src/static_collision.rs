@@ -13,6 +13,8 @@ use std::{
     path::Path,
 };
 
+mod local_triangles;
+
 #[derive(Debug, Clone)]
 pub enum StaticCollisionScene {
     Available {
@@ -55,6 +57,13 @@ impl InspectionQueryPolicy {
 /// Eqoxide bake assertion that the supplied source collision query frames are preserved.
 pub const SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY: &str =
     "eqoxide-source-query-frames-preserved-v1";
+pub const LOCAL_TRIANGLES_CAPABILITY: &str = "static-collision-local-triangles-v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionGeometryProfile {
+    WorldF32,
+    LocalTriangles,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryUnitFrames {
     Unspecified,
@@ -161,11 +170,37 @@ pub fn write_static_collision_with_query_units(
     output: &Path,
     limits: &CollisionWriteLimits,
 ) -> Result<ReaderRequirements> {
+    write_static_collision_with_profile(
+        scene,
+        bake_revision,
+        policy,
+        query_unit_frames,
+        CollisionGeometryProfile::WorldF32,
+        output,
+        limits,
+    )
+}
+
+/// Select the geometry validation independently of the source query-unit declaration.
+/// Include any selected profile in the caller's bake identity.
+pub fn write_static_collision_with_profile(
+    scene: &StaticCollisionScene,
+    bake_revision: &str,
+    policy: InspectionQueryPolicy,
+    query_unit_frames: QueryUnitFrames,
+    profile: CollisionGeometryProfile,
+    output: &Path,
+    limits: &CollisionWriteLimits,
+) -> Result<ReaderRequirements> {
     ensure!(
         valid_hash(bake_revision),
         "bake revision must be 64 lowercase hexadecimal digits"
     );
-    let capabilities = query_unit_frames.required_capabilities();
+    let mut capabilities = query_unit_frames.required_capabilities().to_vec();
+    if profile == CollisionGeometryProfile::LocalTriangles {
+        capabilities.push(LOCAL_TRIANGLES_CAPABILITY);
+        capabilities.sort_unstable();
+    }
     ensure!(
         capabilities.len() <= limits.max_resources,
         "collision capability resource limit exceeded"
@@ -293,7 +328,11 @@ pub fn write_static_collision_with_query_units(
                         .get(index as usize)
                         .context("collision index out of bounds")?;
                 }
-                triangle(p).with_context(|| {
+                let valid = match profile {
+                    CollisionGeometryProfile::WorldF32 => triangle(p),
+                    CollisionGeometryProfile::LocalTriangles => local_triangles::validate_area(p),
+                };
+                valid.with_context(|| {
                     format!("collision mesh {mesh_index} primitive {primitive_index} local triangle {triangle_index}")
                 })?;
             }
@@ -301,10 +340,17 @@ pub fn write_static_collision_with_query_units(
     }
     for instance in instances {
         validate_matrix(instance.matrix).context("unsupported collision transform")?;
-        let source = Mat4::from_cols_array_2d(&instance.matrix);
-        let asset = Mat4::from_cols_array_2d(&convert_matrix(instance.matrix));
-        ensure!(asset.is_finite(), "nonfinite converted collision matrix");
+        let asset_matrix = convert_matrix(instance.matrix);
         let mesh = &meshes[instance.mesh_index];
+        if profile == CollisionGeometryProfile::LocalTriangles {
+            validate_matrix(asset_matrix).context("unsupported converted collision transform")?;
+            local_triangles::validate_world_range(mesh, asset_matrix)
+                .with_context(|| format!("collision bounds for owner {}", instance.owner_id))?;
+            continue;
+        }
+        let source = Mat4::from_cols_array_2d(&instance.matrix);
+        let asset = Mat4::from_cols_array_2d(&asset_matrix);
+        ensure!(asset.is_finite(), "nonfinite converted collision matrix");
         for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
             for (triangle_index, t) in primitive.indices.chunks_exact(3).enumerate() {
                 let mut source_points = [[0.; 3]; 3];
