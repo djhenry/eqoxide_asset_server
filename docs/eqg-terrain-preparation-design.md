@@ -107,9 +107,23 @@ bounds. Coordinates use the same tile lattice as terrain. The diagnostic
 requires finite heights and strictly ordered bounds before and after
 binary32 world conversion. It retains bounds that extend beyond their
 containing tile. If the archive has a `Water.dat` member, the report
-records its spelling, byte length and SHA-256. The catalog identity is an
-archive-local candidate. Material ID resolution, global resource lookup,
-visual export and swimming volumes remain separate work.
+records its spelling, byte length and SHA-256.
+
+Add `--bind-water-catalog` to read the archived catalog and inspect material
+bindings in a separate report schema. The packed loader looks up `Water.dat`
+in the selected zone archive. Each tile material ID selects the first
+catalog definition with that ID. The report preserves all definitions and
+their catalog byte offsets, and counts tiles per ID. A null binding offset
+indicates a missing definition. The native client can create a default
+material in that case, so inspection preserves the miss for the bake to
+handle explicitly.
+
+The report retains the named sheets in catalog order with their authored
+bounds and inline surface parameters. It requires ordered bounds, finite
+decimal values, and each observed surface property exactly once per entry.
+Texture paths are reported as written. Shared texture resolution, named
+sheet coordinate conversion, GLB export and swimming volumes remain separate
+work.
 
 ### Terrain collision inspection GLB
 

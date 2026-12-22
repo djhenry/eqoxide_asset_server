@@ -9,7 +9,7 @@ use eqoxide_asset_server::eqg::terrain_source::{
     inspect_q16_archive_normal_sources_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_placement_sources_53rz, inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
-    inspect_q16_archive_water_sheets_53rz,
+    inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
 };
 use std::{io::Write, path::PathBuf};
 
@@ -35,6 +35,9 @@ struct Arguments {
     /// Inspect marked water sheets in a q16-v21 archive.
     #[arg(long, conflicts_with_all = ["materials", "placement_sources", "direct_placements", "group_placements"])]
     water_sheets: bool,
+    /// Decode the local Water.dat and bind its indexed materials to marked tiles.
+    #[arg(long, requires = "water_sheets")]
+    bind_water_catalog: bool,
     /// Inspect decoded channels of the normal DDS files referenced by the bound ecosystems.
     #[arg(
         long,
@@ -79,8 +82,15 @@ fn main() -> Result<()> {
             matches!(args.profile, Profile::Q16V21),
             "--water-sheets requires --profile q16-v21"
         );
-        let report = inspect_q16_archive_water_sheets_53rz(&args.archive, &args.descriptor_member)?;
-        serde_json::to_writer(&mut stdout, &report)?;
+        if args.bind_water_catalog {
+            let report =
+                inspect_q16_archive_water_catalog_53rz(&args.archive, &args.descriptor_member)?;
+            serde_json::to_writer(&mut stdout, &report)?;
+        } else {
+            let report =
+                inspect_q16_archive_water_sheets_53rz(&args.archive, &args.descriptor_member)?;
+            serde_json::to_writer(&mut stdout, &report)?;
+        }
         writeln!(stdout)?;
         return Ok(());
     }

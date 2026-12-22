@@ -60,7 +60,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sodiumoxide = "0.2"
 libeq_pfs = { git = "https://github.com/cjab/libeq", package = "libeq_pfs" }
 libeq_wld = { git = "https://github.com/cjab/libeq", package = "libeq_wld" }
-libeq_eqg = { git = "https://github.com/djhenry/libeq", rev = "68b76b09ad6c1caba79402fa3986f457da253fee" }
+libeq_eqg = { git = "https://github.com/djhenry/libeq", rev = "8ba1564c7b6da44efe4f2257663d4e11b8f63e20" }
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "dds"] }
 crc32fast = "1"
 flate2 = "1.1.9"
