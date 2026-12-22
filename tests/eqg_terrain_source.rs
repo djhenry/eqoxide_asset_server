@@ -2436,6 +2436,87 @@ fn q16_direct_collision_uses_source_flags_and_shares_unscaled_model_positions() 
 }
 
 #[test]
+fn q16_group_collision_reuses_direct_model_meshes_and_refuses_missing_groups() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        bake_q16_archive_collision_53rz, Q16CollisionSelection,
+    };
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_preview_placements(tile, &["LEDGER"], b"Scene");
+    let mut model = authored_preview_cutout();
+    let first_flag = model.len() - 44;
+    model[first_flag..first_flag + 4].copy_from_slice(&1u32.to_le_bytes());
+    let group = b"*BEGIN_OBJECTGROUP
+*BEGIN_OBJECT *NAME ledger *POSITION 2 3 4 *ROTATION 0 0 0 *SCALE 2
+*FILE LIT missing-light.lit *END_OBJECT *END_OBJECTGROUP";
+    let base: [(&str, &[u8]); 3] = [
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ledger.MOD", &model),
+    ];
+    let (tmp, path) = archive(&[base[0], base[1], base[2], ("Scene.TOG", group)]);
+    let output = tmp.path().join("collision.glb");
+    let bake = |input: &std::path::Path, selection| {
+        bake_q16_archive_collision_53rz(input, "Project.zon", &output, selection)
+    };
+    let direct = bake(&path, Q16CollisionSelection::TerrainAndDirectModels).unwrap();
+    assert!(direct.object_groups.is_none());
+    let groups = bake(&path, Q16CollisionSelection::TerrainAndObjectGroups).unwrap();
+    assert!(groups.direct_models.is_none());
+    let combined = bake(
+        &path,
+        Q16CollisionSelection::TerrainWithDirectModelsAndGroups,
+    )
+    .unwrap();
+    assert_ne!(direct.bake_revision, groups.bake_revision);
+    assert_ne!(combined.bake_revision, direct.bake_revision);
+    assert_ne!(combined.bake_revision, groups.bake_revision);
+    let group_report = combined.object_groups.unwrap();
+    assert_eq!(group_report.groups, 1);
+    assert_eq!(group_report.children.instances, 1);
+    assert_eq!(group_report.children.instanced_triangles, 1);
+    let ledger = &group_report.children.models["Ledger.MOD"];
+    assert_eq!(ledger.placements, 1);
+    assert_eq!(ledger.excluded_by_flag, 1);
+    assert_eq!(ledger.omitted_zero_area_triangles, 1);
+    assert_eq!(combined.direct_models.unwrap().instanced_triangles, 1);
+
+    let (doc, _, _) = gltf::import(&output).unwrap();
+    assert_eq!(doc.meshes().len(), 2);
+    let actors: Vec<_> = doc.nodes().skip(1).collect();
+    assert_eq!(actors.len(), 2);
+    assert!(actors.iter().all(|n| n.mesh().unwrap().index() == 1));
+    assert_eq!(
+        actors[1].transform().matrix(),
+        [
+            [2., 0., 0., 0.],
+            [0., 2., 0., 0.],
+            [0., 0., 2., 0.],
+            [6., 6., -11., 1.]
+        ]
+    );
+
+    let previous = std::fs::read(&output).unwrap();
+    let (_tmp, missing) = archive(&base);
+    let error = bake(&missing, Q16CollisionSelection::TerrainAndObjectGroups).unwrap_err();
+    assert!(format!("{error:#}").contains("missing local TOG definition"));
+    assert_eq!(std::fs::read(&output).unwrap(), previous);
+
+    let invalid_role = std::str::from_utf8(group)
+        .unwrap()
+        .replace("*FILE LIT", "*FILE OTHER");
+    let (_tmp, invalid) = archive(&[
+        base[0],
+        base[1],
+        base[2],
+        ("Scene.TOG", invalid_role.as_bytes()),
+    ]);
+    let error = bake(&invalid, Q16CollisionSelection::TerrainAndObjectGroups).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported TOG FILE role"));
+    assert_eq!(std::fs::read(&output).unwrap(), previous);
+}
+
+#[test]
 fn q16_placement_preview_preserves_local_axes_and_shares_direct_and_group_meshes() {
     use eqoxide_asset_server::{
         eqg::terrain_source::{

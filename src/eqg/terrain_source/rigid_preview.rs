@@ -177,32 +177,35 @@ impl RigidBake<'_> {
         let mut meshes = BTreeSet::new();
         for placement in &groups.placements {
             (|| {
-                let index = placement.definition
-                    .with_context(|| format!("missing local TOG definition {:?}", placement.name))?;
+                let index = placement.definition.with_context(|| {
+                    format!("missing local TOG definition {:?}", placement.name)
+                })?;
                 let definition = &groups.definitions[index];
                 for (object, transform) in definition.objects.iter().zip(&placement.children) {
                     (|| {
                         for file in &object.files {
-                            ensure!(
-                                matches!(&file.operands[0], PlacementName::Text(role) if role == "LIT"),
-                                "unsupported TOG FILE role {:?}", file.operands[0]
-                            );
+                            file.require_lighting_role()?;
                             if file.local_member.is_some() {
                                 stats.unapplied_lighting_files += 1;
                             } else {
                                 stats.missing_lighting_files += 1;
                             }
                         }
-                        let name = match &object.name {
-                            PlacementName::Text(name) => name.as_bytes(),
-                            PlacementName::Bytes(name) => name.as_slice(),
-                        };
-                        let member = local_member(self.archive, limits, name, ".mod")
-                            .with_context(|| format!("missing local model for TOG object {:?}", object.name))?;
-                        meshes.insert(self.append_instance(member, transform.actor_to_source_world)?);
+                        let member =
+                            local_member(self.archive, limits, object.name.as_bytes(), ".mod")
+                                .with_context(|| {
+                                    format!("missing local model for TOG object {:?}", object.name)
+                                })?;
+                        meshes
+                            .insert(self.append_instance(member, transform.actor_to_source_world)?);
                         Ok::<_, anyhow::Error>(())
                     })()
-                    .with_context(|| format!("TOG {:?} object at byte {}", definition.member, object.source_offset))?;
+                    .with_context(|| {
+                        format!(
+                            "TOG {:?} object at byte {}",
+                            definition.member, object.source_offset
+                        )
+                    })?;
                 }
                 stats.placements += 1;
                 Ok::<_, anyhow::Error>(())

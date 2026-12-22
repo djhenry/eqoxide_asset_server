@@ -18,13 +18,13 @@ use std::path::Path;
 
 mod collision;
 mod coverage;
-mod direct_collision;
 mod direct_placements;
 mod materials;
 mod model_texture_provider;
 mod normal_sources;
 mod placement_sources;
 mod q16;
+mod rigid_collision;
 mod rigid_preview;
 mod tog_placements;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
@@ -37,7 +37,6 @@ pub use coverage::{
     DiffuseBoundaryCoverage, FilteredDetailCoverage, OverlayBoundaryCoverage, PreviewBakeStats,
     Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage,
 };
-pub use direct_collision::{Q16DirectCollisionModel, Q16DirectCollisionReport};
 pub use direct_placements::{
     inspect_archive_direct_placements_53rz, inspect_q16_archive_direct_placements_53rz,
     DirectPlacement, TerrainDirectPlacementReport,
@@ -67,6 +66,11 @@ pub use q16::{
     Q16TerrainDiffuseBoundaryReport, Q16TerrainMaterialReport, Q16TerrainNormalSourceReport,
     Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport, Q16TerrainVisualPreview,
     SourceXyBounds,
+};
+pub use rigid_collision::{
+    Q16GroupCollisionReport, Q16RigidCollisionModel,
+    Q16RigidCollisionModel as Q16DirectCollisionModel, Q16RigidCollisionReport,
+    Q16RigidCollisionReport as Q16DirectCollisionReport,
 };
 pub use rigid_preview::{DirectModelBakeStats, GroupModelBakeStats};
 pub use tog_placements::{
