@@ -53,6 +53,17 @@ pub struct TogObjectFile {
     pub local_member: Option<String>,
 }
 
+impl TogObjectFile {
+    pub(super) fn require_lighting_role(&self) -> Result<()> {
+        ensure!(
+            matches!(&self.operands[0], PlacementName::Text(role) if role == "LIT"),
+            "unsupported TOG FILE role {:?}",
+            self.operands[0]
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct GroupPlacement {
     pub source_offset: usize,

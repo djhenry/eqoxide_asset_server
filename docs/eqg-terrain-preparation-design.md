@@ -135,13 +135,24 @@ It keeps faces whose local area is valid and whose translated vertices would
 collapse in binary32. It still refuses invalid geometry or coordinates outside
 finite world bounds. This profile changes bake identity and requires an updated
 decoder. It can be combined with `--include-direct-models` for the affected
-Blacksail and Buried Sea placements.
+Blacksail and Buried Sea placements. The flag also accepts a terrain-only
+bake and declares the same reader requirement in that case.
 
-The artifact supports standalone inspection. TOG children, terrain
-rectangle semantics, water, volumes and dynamic actors remain outside
-this extraction. The conditional height snapshot, local model selection,
-rest poses and shared both-face policy still need native-runtime
-comparison. The command writes no package descriptor.
+Add `--include-object-groups` to select rigid children of local TOG
+definitions referenced by DAT section D. This works independently of
+`--include-direct-models`. The bake uses each TOG object's name to bind a
+local EQGM model and applies its composed rest-pose transform. Direct and
+group placements share one mesh per distinct model. The `object_groups`
+report counts groups and accounts for each child's model, including
+children with no retained triangles. The supported TOG file role is
+`LIT`, whose optional file supplies lighting. Missing definitions,
+missing child models and unsupported file roles fail the group bake.
+
+The artifact supports standalone inspection. Terrain rectangle semantics,
+water, volumes and dynamic actors remain outside this extraction. The
+conditional height snapshot, local model selection, rest poses and shared
+both-face policy still need native-runtime comparison. The command writes
+no package descriptor.
 
 ### Placement source inspection
 

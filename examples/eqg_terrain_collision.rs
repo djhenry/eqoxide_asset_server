@@ -14,6 +14,9 @@ struct Arguments {
     /// Include candidates from local rigid EQGM models placed by DAT section A.
     #[arg(long)]
     include_direct_models: bool,
+    /// Include candidates from local rigid EQGM children of DAT section D object groups.
+    #[arg(long)]
+    include_object_groups: bool,
     /// Preserve model-local triangle area with conservative world bounds. Requires an updated decoder.
     #[arg(long)]
     preserve_local_triangles: bool,
@@ -23,10 +26,11 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    let selection = if args.include_direct_models {
-        Q16CollisionSelection::TerrainAndDirectModels
-    } else {
-        Q16CollisionSelection::Terrain
+    let selection = match (args.include_direct_models, args.include_object_groups) {
+        (false, false) => Q16CollisionSelection::Terrain,
+        (true, false) => Q16CollisionSelection::TerrainAndDirectModels,
+        (false, true) => Q16CollisionSelection::TerrainAndObjectGroups,
+        (true, true) => Q16CollisionSelection::TerrainWithDirectModelsAndGroups,
     };
     let profile = if args.preserve_local_triangles {
         CollisionGeometryProfile::LocalTriangles

@@ -1,8 +1,8 @@
 //! Geometry candidate for the prepared q16 terrain quad collision surface.
 
 use super::{
-    direct_collision::{append_direct_models, Q16DirectCollisionReport},
     q16::{inspect_q16, tile_world_origin},
+    rigid_collision::{append_rigid_models, Q16GroupCollisionReport, Q16RigidCollisionReport},
     Q16TerrainArchiveReport,
 };
 use crate::{
@@ -29,6 +29,24 @@ const QUERY_UNITS: QueryUnitFrames = QueryUnitFrames::DeclaredSourceQueryFramesP
 pub enum Q16CollisionSelection {
     Terrain,
     TerrainAndDirectModels,
+    TerrainAndObjectGroups,
+    TerrainWithDirectModelsAndGroups,
+}
+
+impl Q16CollisionSelection {
+    pub(super) fn includes_direct(self) -> bool {
+        matches!(
+            self,
+            Self::TerrainAndDirectModels | Self::TerrainWithDirectModelsAndGroups
+        )
+    }
+
+    pub(super) fn includes_groups(self) -> bool {
+        matches!(
+            self,
+            Self::TerrainAndObjectGroups | Self::TerrainWithDirectModelsAndGroups
+        )
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -43,7 +61,9 @@ pub struct Q16TerrainCollisionReport {
     pub collision_triangles: usize,
     pub negative_diagonal_quads: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub direct_models: Option<Q16DirectCollisionReport>,
+    pub direct_models: Option<Q16RigidCollisionReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_groups: Option<Q16GroupCollisionReport>,
 }
 
 /// Bake the whole selected q16 project as a terrain-only inspection GLB.
@@ -64,8 +84,7 @@ pub fn bake_q16_archive_terrain_collision_53rz(
     )
 }
 
-/// Bake terrain and, when selected, local direct rigid model candidates.
-/// Both selections use the common collision inspection writer.
+/// Bake terrain and selected local rigid model candidates using the common writer.
 pub fn bake_q16_archive_collision_53rz(
     path: &Path,
     descriptor_member: &str,
@@ -96,24 +115,23 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
         );
     }
     let writer_limits = CollisionWriteLimits::default();
-    let (terrain, (scene, stats, direct_models)) = inspect_q16(
+    let (terrain, (scene, stats, rigid)) = inspect_q16(
         path,
         descriptor_member,
         |source, archive, archive_limits| {
             let (scene, stats) = build_candidate(&source.prepared, source.metadata.units.value)?;
-            match selection {
-                Q16CollisionSelection::Terrain => Ok((scene, stats, None)),
-                Q16CollisionSelection::TerrainAndDirectModels => {
-                    let (scene, report) = append_direct_models(
-                        scene,
-                        source,
-                        archive,
-                        archive_limits,
-                        &writer_limits,
-                    )?;
-                    Ok((scene, stats, Some(report)))
-                }
+            if selection == Q16CollisionSelection::Terrain {
+                return Ok((scene, stats, Default::default()));
             }
+            let (scene, report) = append_rigid_models(
+                scene,
+                source,
+                archive,
+                archive_limits,
+                &writer_limits,
+                selection,
+            )?;
+            Ok((scene, stats, report))
         },
     )?;
     let mut revision = blake3::Hasher::new();
@@ -123,8 +141,12 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
     revision.update(POLICY.identifier().as_bytes());
     revision.update(b"\0");
     revision.update(QUERY_UNITS.identifier().as_bytes());
-    if direct_models.is_some() {
+    if rigid.direct.is_some() {
         revision.update(b"\0direct-rigid-candidates-v1\0");
+        revision.update(terrain.common.archive_blake3.as_bytes());
+    }
+    if rigid.groups.is_some() {
+        revision.update(b"\0tog-rigid-candidates-v1\0");
         revision.update(terrain.common.archive_blake3.as_bytes());
     }
     if profile == CollisionGeometryProfile::LocalTriangles {
@@ -151,7 +173,8 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
         collision_tiles: stats.tiles,
         collision_triangles: stats.triangles,
         negative_diagonal_quads: stats.negative_diagonals,
-        direct_models,
+        direct_models: rigid.direct,
+        object_groups: rigid.groups,
     })
 }
 

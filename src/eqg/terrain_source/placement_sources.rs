@@ -38,6 +38,15 @@ pub enum PlacementName {
     Bytes(Vec<u8>),
 }
 
+impl PlacementName {
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(name) => name.as_bytes(),
+            Self::Bytes(name) => name,
+        }
+    }
+}
+
 impl From<&[u8]> for PlacementName {
     fn from(bytes: &[u8]) -> Self {
         match std::str::from_utf8(bytes) {
