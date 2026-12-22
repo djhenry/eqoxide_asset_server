@@ -27,6 +27,7 @@ mod q16;
 mod rigid_collision;
 mod rigid_preview;
 mod tog_placements;
+mod water_sheets;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
 pub use collision::{
     bake_q16_archive_collision_53rz, bake_q16_archive_collision_with_profile_53rz,
@@ -77,6 +78,9 @@ pub use tog_placements::{
     inspect_archive_group_placements_53rz, inspect_q16_archive_group_placements_53rz,
     GroupChildPlacement, GroupPlacement, TerrainGroupPlacementReport, TogObject, TogObjectFile,
     TogPlacementDefinition,
+};
+pub use water_sheets::{
+    inspect_q16_archive_water_sheets_53rz, Q16WaterSheet, Q16WaterSheetReport, WaterCatalogSource,
 };
 
 /// One explicitly named borrowed byte resource; no IO or provider precedence.
