@@ -10,9 +10,21 @@ Positions and column-major instance matrices use server geometry axes. Countercl
 
 Instances allow finite affine translation, proper rotation and positive uniform scale. The structural affine row is exactly `(0,0,0,1)`; normalized axis orthogonality and relative scale use the existing visual writer's tolerance of `1e-5`. Both source and serialized asset transforms must produce finite f32 world positions for each indexed triangle reference. Unreferenced vertices are validated locally but are not evaluated per instance. Cross products widened to f64 must have nonzero squared length for every indexed triangle in local space and both transformed frames; rounding that collapses a triangle is a refusal. Near-degenerate but nonzero triangles remain representable; this does not promise robust gameplay contacts.
 
-The [local triangle proposal](static-collision-local-triangles.md) documents
-the measured precision limit of this validation and a compatible GLB profile
-that would preserve local triangles and certify conservative world bounds.
+The default `CollisionGeometryProfile::WorldF32` uses that validation.
+The `write_static_collision_with_profile` entry point can instead select
+`CollisionGeometryProfile::LocalTriangles`. It emits the required capability
+`static-collision-local-triangles-v1` in addition to the existing geometry
+capability and any explicit source-frame declaration. The selected profile
+must be included in bake identity. The [local triangle design](static-collision-local-triangles.md)
+records the precision failures that motivated the profile.
+
+The local-triangle profile tests exact local area and requires valid affine
+transforms in both bases. It certifies that every indexed transformed coordinate
+has a finite outward f32 bound. The writer checks exact coordinate range near the
+finite endpoints, where a rounded result might still appear finite. The
+positions and node matrices use the same GLB layout, and the writer preserves
+the valid local faces when a binary32 world projection would collapse them.
+This profile requires a compatible decoder.
 
 Each instance has a unique `owner_id`, a stable opaque importer/authored identity independent of node order. It uses the existing capability-token grammar: 1–128 ASCII lowercase letters, digits, `.`, `_` or `-`, beginning with a lowercase letter or digit. The writer neither invents identities nor infers ownership from names. Distinct owner identities can share a mesh. Local node/mesh/primitive/triangle indices are references within a component, not stable enhancement identities.
 

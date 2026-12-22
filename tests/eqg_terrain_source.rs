@@ -2313,9 +2313,12 @@ fn authored_preview_cutout() -> Vec<u8> {
 
 #[test]
 fn q16_direct_collision_uses_source_flags_and_shares_unscaled_model_positions() {
-    use eqoxide_asset_server::eqg::terrain_source::{
-        bake_q16_archive_collision_53rz, bake_q16_archive_terrain_collision_53rz,
-        Q16CollisionSelection,
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            bake_q16_archive_collision_53rz, bake_q16_archive_collision_with_profile_53rz,
+            bake_q16_archive_terrain_collision_53rz, Q16CollisionSelection,
+        },
+        static_collision::{CollisionGeometryProfile, LOCAL_TRIANGLES_CAPABILITY},
     };
     use glam::{Mat4, Vec3};
 
@@ -2411,6 +2414,25 @@ fn q16_direct_collision_uses_source_flags_and_shares_unscaled_model_positions() 
     assert!(error.contains("source-world collision triangle 0"));
     assert!(error.contains("owner terrain-direct-"));
     assert_eq!(std::fs::read(&output).unwrap(), previous);
+
+    let preserve = |input| {
+        bake_q16_archive_collision_with_profile_53rz(
+            input,
+            "Project.zon",
+            &output,
+            Q16CollisionSelection::TerrainAndDirectModels,
+            CollisionGeometryProfile::LocalTriangles,
+        )
+        .unwrap()
+    };
+    assert_ne!(preserve(&path).bake_revision, report.bake_revision);
+    let retained = preserve(&collapsed);
+    assert!(retained
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == LOCAL_TRIANGLES_CAPABILITY));
+    assert_eq!(retained.direct_models.unwrap().instanced_triangles, 2);
 }
 
 #[test]

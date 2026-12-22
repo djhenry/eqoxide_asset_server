@@ -251,6 +251,73 @@ fn bad_transforms_and_rounded_world_collapse_are_refused() {
     edit(&mut s).1[0].matrix = Mat4::from_scale(Vec3::splat(1e-20)).to_cols_array_2d();
     write(&s, &CollisionWriteLimits::default());
 }
+
+#[test]
+fn local_triangle_profile_preserves_area_and_refuses_unbounded_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("local.glb");
+    let mut scene = fixture();
+    let revision = "a".repeat(64);
+    let limits = CollisionWriteLimits::default();
+    let preserve = |scene: &StaticCollisionScene| {
+        write_static_collision_with_profile(
+            scene,
+            &revision,
+            InspectionQueryPolicy::BothFaces,
+            QueryUnitFrames::DeclaredSourceQueryFramesPreserved,
+            CollisionGeometryProfile::LocalTriangles,
+            &output,
+            &limits,
+        )
+    };
+    for origin in [4096., 2.0_f32.powi(100)] {
+        let (meshes, instances) = edit(&mut scene);
+        meshes[0].positions = vec![[0., 0., 0.], [2.0_f32.powi(-20), 0., 0.], [0., 1., 0.]];
+        instances[0].matrix = Mat4::from_translation(Vec3::new(origin, 0., 0.)).to_cols_array_2d();
+        assert!(write_static_collision(
+            &scene,
+            &revision,
+            InspectionQueryPolicy::BothFaces,
+            &output,
+            &limits
+        )
+        .is_err());
+        let req = preserve(&scene).unwrap();
+        assert_eq!(
+            req.capabilities,
+            [
+                SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY,
+                LOCAL_TRIANGLES_CAPABILITY,
+                "static-collision-triangles-v1"
+            ]
+        );
+        let glb = std::fs::read(&output).unwrap();
+        let (doc, buffers, _) = gltf::import_slice(&glb).unwrap();
+        let primitive = doc.meshes().next().unwrap().primitives().next().unwrap();
+        let reader = primitive.reader(|b| Some(&buffers[b.index()]));
+        assert_eq!(
+            reader.read_positions().unwrap().collect::<Vec<_>>(),
+            [[0., 0., 0.], [2.0_f32.powi(-20), 0., 0.], [0., 0., -1.]]
+        );
+        assert_eq!(
+            doc.nodes().next().unwrap().transform().matrix()[3][0],
+            origin
+        );
+    }
+    let previous = std::fs::read(&output).unwrap();
+    edit(&mut scene).1[0].matrix =
+        Mat4::from_translation(Vec3::new(f32::MAX, 0., 0.)).to_cols_array_2d();
+    let error = format!("{:#}", preserve(&scene).unwrap_err());
+    assert!(error.contains("finite world bounds range"), "{error}");
+    assert_eq!(std::fs::read(&output).unwrap(), previous);
+
+    let (meshes, instances) = edit(&mut scene);
+    meshes[0].positions[2] = meshes[0].positions[1];
+    instances[0].matrix = Mat4::IDENTITY.to_cols_array_2d();
+    let error = format!("{:#}", preserve(&scene).unwrap_err());
+    assert!(error.contains("degenerate local triangle"), "{error}");
+    assert_eq!(std::fs::read(&output).unwrap(), previous);
+}
 #[test]
 fn reused_geometry_has_distinct_transformed_instances() {
     let mut s = fixture();
