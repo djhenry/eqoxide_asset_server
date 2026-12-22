@@ -88,6 +88,29 @@ and geometry digest domains. Counts of marked rectangles and authored holes
 describe the source input. Tile extension words and layer records remain
 available through the borrowed source reader.
 
+### Water-sheet source inspection
+
+```sh
+cargo run --locked --example eqg_terrain_inspect -- \
+  --profile q16-v21 --water-sheets --descriptor-member MEMBER.zon ARCHIVE.eqg
+```
+
+The packed v21 loader creates a rendered water sheet for each nonzero
+extension marker. The four payload words are binary32 values in the
+order X minimum, X maximum, Y minimum and Y maximum. They offset the
+tile's world XY origin. The preceding common word is the surface Z in
+source-world units. The extension word selects a water material ID.
+
+The report lists the sheets in DAT order and includes each tile, its
+source byte offset, the exact marker, material ID and local and world
+bounds. Coordinates use the same tile lattice as terrain. The diagnostic
+requires finite heights and strictly ordered bounds before and after
+binary32 world conversion. It retains bounds that extend beyond their
+containing tile. If the archive has a `Water.dat` member, the report
+records its spelling, byte length and SHA-256. The catalog identity is an
+archive-local candidate. Material ID resolution, global resource lookup,
+visual export and swimming volumes remain separate work.
+
 ### Terrain collision inspection GLB
 
 ```sh
@@ -142,7 +165,9 @@ Add `--include-object-groups` to select rigid children of local TOG
 definitions referenced by DAT section D. This works independently of
 `--include-direct-models`. The bake uses each TOG object's name to bind a
 local EQGM model and applies its composed rest-pose transform. Direct and
-group placements share one mesh per distinct model. The `object_groups`
+group placements share one mesh per distinct model. The group option
+uses the legacy world profile by default and also accepts
+`--preserve-local-triangles`. The `object_groups`
 report counts groups and accounts for each child's model, including
 children with no retained triangles. The supported TOG file role is
 `LIT`, whose optional file supplies lighting. Missing definitions,

@@ -868,6 +868,94 @@ fn tiled_placement_inventory_uses_exact_local_members_and_preserves_missing_name
 }
 
 #[test]
+fn q16_water_sheets_preserve_dat_order_and_decode_world_extents() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_water_sheets_53rz;
+    use sha2::{Digest, Sha256};
+
+    let bytes = dat_v21(&[
+        (
+            [100_001, 99_999],
+            Some([-2.5_f32, 22.0, 8.5, 70.0].map(f32::to_bits)),
+        ),
+        ([100_000, 100_000], None),
+        (
+            [99_999, 100_001],
+            Some([1.0_f32, 32.0, 0.0, 18.0].map(f32::to_bits)),
+        ),
+    ]);
+    let catalog = b"*BEGIN_WATERSHEETDATA\r\n*END_WATERSHEETDATA\r\n";
+    let (_tmp, path) = archive(&[
+        ("Entry.zon", PROJECT_Q16),
+        ("Custom.dat", &bytes),
+        ("Water.DAT", catalog),
+    ]);
+    let report = inspect_q16_archive_water_sheets_53rz(&path, "entry.ZON").unwrap();
+    assert_eq!(report.terrain.tiles_with_rectangles, 2);
+    let local = report.water_dat.unwrap();
+    assert_eq!(local.member, "Water.DAT");
+    assert_eq!(local.bytes, catalog.len());
+    assert_eq!(local.sha256, format!("{:x}", Sha256::digest(catalog)));
+
+    let [first, second] = report.water_sheets.as_slice() else {
+        panic!("expected two marked sheets");
+    };
+    assert_eq!(first.tile, [100_001, 99_999]);
+    assert_eq!(first.marker, 128);
+    assert_eq!(first.material_id, 91);
+    assert_eq!(first.local_min_xy, [-2.5, 8.5]);
+    assert_eq!(first.local_max_xy, [22.0, 70.0]);
+    assert_eq!(first.world_min_xy, [61.5, -55.5]);
+    assert_eq!(first.world_max_xy, [86.0, 6.0]);
+    assert_eq!(first.surface_z, 2.0);
+    assert_eq!(
+        &bytes[first.source_offset..first.source_offset + 5],
+        &[91, 0, 0, 0, 128]
+    );
+    assert!(second.source_offset > first.source_offset);
+    assert_eq!(second.tile, [99_999, 100_001]);
+    assert_eq!(second.world_min_xy, [-63.0, 64.0]);
+
+    let (_tmp, no_catalog) = archive(&[("Entry.zon", PROJECT_Q16), ("Custom.dat", &bytes)]);
+    let report = inspect_q16_archive_water_sheets_53rz(&no_catalog, "Entry.zon").unwrap();
+    assert!(report.water_dat.is_none());
+    assert_eq!(report.water_sheets.len(), 2);
+
+    let dry = dat_v21(&[([100_000, 100_000], None)]);
+    let (_tmp, path) = archive(&[("Entry.zon", PROJECT_Q16), ("Custom.dat", &dry)]);
+    let report = inspect_q16_archive_water_sheets_53rz(&path, "Entry.zon").unwrap();
+    assert!(report.water_dat.is_none() && report.water_sheets.is_empty());
+}
+
+#[test]
+fn q16_water_sheets_refuse_invalid_bounds_and_height() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_water_sheets_53rz;
+
+    let cases = [
+        ([1.0, 0.0, 0.0, 1.0], "strictly ordered"),
+        ([0.0, 1.0, 0.0, f32::NAN], "non-finite"),
+        ([0.0, f32::from_bits(1), 0.0, 1.0], "collapse"),
+    ];
+    for (bounds, expected) in cases {
+        let bytes = dat_v21(&[([100_001, 100_000], Some(bounds.map(f32::to_bits)))]);
+        let (_tmp, path) = archive(&[("Entry.zon", PROJECT_Q16), ("Custom.dat", &bytes)]);
+        let error = inspect_q16_archive_water_sheets_53rz(&path, "Entry.zon").unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+    let mut bytes = dat_v21(&[(
+        [100_001, 100_000],
+        Some([0.0_f32, 1.0, 0.0, 1.0].map(f32::to_bits)),
+    )]);
+    let height = 12 + b"v21-header\0".len() + 4 + 12 + 3 * 289 * 4 + 256;
+    bytes[height..height + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    let (_tmp, path) = archive(&[("Entry.zon", PROJECT_Q16), ("Custom.dat", &bytes)]);
+    let error = inspect_q16_archive_water_sheets_53rz(&path, "Entry.zon").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("non-finite water"),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,
