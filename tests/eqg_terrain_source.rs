@@ -955,6 +955,119 @@ fn q16_water_sheets_refuse_invalid_bounds_and_height() {
     );
 }
 
+const WATER_SURFACE: &str = r"*FRESNELBIAS .1 *FRESNELPOWER 7 *REFLECTIONAMOUNT .2 *UVSCALE 1.5
+*REFLECTIONCOLOR 1 .8 .7 1 *WATERCOLOR1 .1 .2 .3 .4 *WATERCOLOR2 .4 .3 .2 .1
+*NORMALMAP Textures\Ripples.dds *ENVIRONMENTMAP Sky\Clouds.dds";
+
+#[test]
+fn q16_water_catalog_uses_first_matching_index_and_retains_named_sheets() {
+    use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_water_catalog_53rz;
+
+    let bounds = [0.0_f32, 12.0, 2.0, 19.0].map(f32::to_bits);
+    let bytes = dat_v21(&[
+        ([100_001, 100_000], Some(bounds)),
+        ([100_000, 100_000], Some(bounds)),
+    ]);
+    let later_surface = WATER_SURFACE.replace("*UVSCALE 1.5", "*UVSCALE 0.5");
+    let catalog = format!(
+        "*BEGIN_WATERSHEETS *WATERSHEET Lake *MINX -5 *MAXX 9 *MINY 2 *MAXY 16 *ZHEIGHT 3
+        {WATER_SURFACE} *END_SHEET *END_WATERSHEETS
+        *BEGIN_WATERSHEETDATA
+        *WATERSHEETDATA *INDEX 91 {WATER_SURFACE} *ENDWATERSHEETDATA
+        *WATERSHEETDATA *INDEX 91 {later_surface} *ENDWATERSHEETDATA
+        *END_WATERSHEETDATA"
+    );
+    let (_tmp, path) = archive(&[
+        ("Entry.zon", PROJECT_Q16),
+        ("Custom.dat", &bytes),
+        ("Water.DAT", catalog.as_bytes()),
+    ]);
+    let report = inspect_q16_archive_water_catalog_53rz(&path, "entry.ZON").unwrap();
+    assert_eq!(report.source.water_dat.unwrap().member, "Water.DAT");
+    let catalog = report.catalog.unwrap();
+    let [named] = catalog.named_sheets.as_slice() else {
+        panic!("expected one named sheet");
+    };
+    assert_eq!(named.name, "Lake");
+    assert_eq!(named.authored_min_xy, [-5.0, 2.0]);
+    assert_eq!(named.authored_max_xy, [9.0, 16.0]);
+    assert_eq!(named.surface_z, 3.0);
+    assert_eq!(named.surface.water_color2, [0.4, 0.3, 0.2, 0.1]);
+    assert_eq!(named.surface.normal_map, r"Textures\Ripples.dds");
+
+    let [first, later] = catalog.indexed_materials.as_slice() else {
+        panic!("expected both records for index 91");
+    };
+    assert_eq!(first.material_id, 91);
+    assert_eq!(later.material_id, 91);
+    assert_eq!(first.surface.uv_scale, 1.5);
+    assert_eq!(later.surface.uv_scale, 0.5);
+    assert!(first.source_offset < later.source_offset);
+    let [binding] = report.tile_materials.as_slice() else {
+        panic!("expected one material binding");
+    };
+    assert_eq!(binding.material_id, 91);
+    assert_eq!(binding.tile_count, 2);
+    assert_eq!(binding.catalog_offset, Some(first.source_offset));
+}
+
+#[test]
+fn q16_water_catalog_keeps_missing_bindings_and_reports_malformed_catalogs() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
+    };
+
+    let bytes = dat_v21(&[(
+        [100_000, 100_000],
+        Some([0.0_f32, 1.0, 0.0, 1.0].map(f32::to_bits)),
+    )]);
+    let (_tmp, no_catalog) = archive(&[("Entry.zon", PROJECT_Q16), ("Custom.dat", &bytes)]);
+    let report = inspect_q16_archive_water_catalog_53rz(&no_catalog, "Entry.zon").unwrap();
+    assert!(report.catalog.is_none());
+    assert_eq!(report.tile_materials[0].tile_count, 1);
+    assert_eq!(report.tile_materials[0].catalog_offset, None);
+
+    let empty = b"*BEGIN_WATERSHEETDATA *END_WATERSHEETDATA";
+    let (_tmp, path) = archive(&[
+        ("Entry.zon", PROJECT_Q16),
+        ("Custom.dat", &bytes),
+        ("water.dat", empty),
+    ]);
+    let report = inspect_q16_archive_water_catalog_53rz(&path, "Entry.zon").unwrap();
+    assert!(report.catalog.unwrap().indexed_materials.is_empty());
+    assert_eq!(report.tile_materials[0].catalog_offset, None);
+
+    for (fields, expected) in [
+        (
+            "*INDEX 91".to_owned(),
+            "missing Water.dat property *FRESNELBIAS",
+        ),
+        (
+            format!("*INDEX 91 *INDEX 92 {WATER_SURFACE}"),
+            "repeated Water.dat property *INDEX",
+        ),
+        (
+            format!(
+                "*INDEX 91 {}",
+                WATER_SURFACE.replace("*UVSCALE 1.5", "*UVSCALE NaN")
+            ),
+            "expected a finite decimal at Water.dat byte",
+        ),
+    ] {
+        let catalog = format!(
+            "*BEGIN_WATERSHEETDATA *WATERSHEETDATA {fields} *ENDWATERSHEETDATA *END_WATERSHEETDATA"
+        );
+        let (_tmp, path) = archive(&[
+            ("Entry.zon", PROJECT_Q16),
+            ("Custom.dat", &bytes),
+            ("water.dat", catalog.as_bytes()),
+        ]);
+        let error = inspect_q16_archive_water_catalog_53rz(&path, "Entry.zon").unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert!(inspect_q16_archive_water_sheets_53rz(&path, "Entry.zon").is_ok());
+    }
+}
+
 #[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
