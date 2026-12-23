@@ -12,8 +12,8 @@ use crate::{
         terrain_initial_load::Q16PreparedTile,
         terrain_source::{
             materials::{bind_materials_for, CoverMapBindings, Q16CoverMapAlias},
-            q16::tile_world_origin,
-            Q16NormalMapY, Q16PreviewOptions, TerrainSource,
+            q16::{tile_world_origin, Q16PreviewInput},
+            Q16NormalMapY, Q16PreviewOptions,
         },
     },
     source_material::encode_static_texture,
@@ -24,7 +24,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, Rgb, RgbImage};
-use libeq_eqg::terrain_dat::PackedV21;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -170,7 +169,7 @@ impl SharedTextures {
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
-    source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
+    source: &Q16PreviewInput<'_>,
     limits: &ArchiveLimits,
     region: Q16PreviewRegion,
     side: u32,
@@ -181,7 +180,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     PreviewBakeStats,
     BTreeMap<usize, StaticNormalTexture>,
 )> {
-    let prepared = &source.prepared;
+    let prepared = source.prepared;
     let units = source.metadata.units.value;
     ensure!(
         (0..2).all(|axis| region.min[axis] <= region.max[axis]),
@@ -223,16 +222,20 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         .transpose()?;
 
     let mut covers = CoverMapBindings::new(options.cover_map_aliases, archive, limits)?;
-    let materials = bind_materials_for(&source.dat, archive, limits, &mut covers, |tile| {
-        selected_coordinates.contains(&tile)
-    })?;
+    let materials = bind_materials_for(
+        source.tiles.common(),
+        archive,
+        limits,
+        &mut covers,
+        |tile| selected_coordinates.contains(&tile),
+    )?;
     let mut probe = DiffuseProbe::new_with_normals(
         &materials,
         archive,
         DiffuseSampling::Filtered,
         options.normal_map_y,
     )?;
-    let masks = bind_masks(&source.dat, &materials)?;
+    let masks = bind_masks(source.tiles.common(), &materials)?;
     let neighbors = prepared
         .iter()
         .filter(|tile| region.contains(tile.coordinate(), 1));

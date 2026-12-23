@@ -4,7 +4,8 @@ use super::{
     direct_placements::{direct_placement, parse_rigid_model},
     model_texture_provider::ModelTextureProvider,
     placement_sources::local_member,
-    tog_placements, PlacementName, PreviewBakeStats, Q16PreviewOptions, TerrainSource,
+    q16::Q16PreviewInput,
+    tog_placements, PlacementName, PreviewBakeStats, Q16PreviewOptions,
 };
 use crate::{
     eqg::{
@@ -14,7 +15,6 @@ use crate::{
         },
         static_scene::exact_face_cross,
         surface::{self, RenderReference},
-        terrain_initial_load::Q16PreparedTile,
     },
     source_material::{decode_static_texture_checked, TextureDecodePolicy},
     static_scene::{
@@ -23,7 +23,6 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use glam::DVec3;
-use libeq_eqg::terrain_dat::PackedV21;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,7 +62,7 @@ pub struct GroupModelBakeStats {
 }
 
 pub(super) fn append_models(
-    source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
+    source: &Q16PreviewInput<'_>,
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
     options: &Q16PreviewOptions<'_>,
@@ -94,16 +93,11 @@ pub(super) fn append_models(
         group_preview: options.include_object_groups,
         world_vertices,
     };
-    let tiles = source
-        .dat
-        .tiles()
-        .iter()
-        .map(|tile| &tile.common)
-        .filter(|tile| {
-            preview_stats
-                .region
-                .contains(tile.coordinates.map(|v| v as i32), 0)
-        });
+    let tiles = source.tiles.common().filter(|tile| {
+        preview_stats
+            .region
+            .contains(tile.coordinates.map(|v| v as i32), 0)
+    });
     let tile_width = source.metadata.tile_width;
     if options.include_direct_models {
         bake.append_direct(tiles.clone(), tile_width, archive_limits)?;

@@ -1433,6 +1433,91 @@ fn q16_named_water_preview_clips_inline_sheets_to_the_selected_tile_envelope() {
 }
 
 #[test]
+fn q16_packed_v20_uses_shared_preview_geometry_and_named_water() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q16_archive_visual_preview_with_options_53rz, inspect_q16_archive_terrain_53rz,
+        inspect_q16_v20_archive_terrain_53rz, Q16DatVersion, Q16PreviewOptions, Q16PreviewRegion,
+    };
+
+    let tile = [100_000, 100_000];
+    let v21 = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
+    let mut v20 = v21.clone();
+    v20[..4].copy_from_slice(&20_u32.to_le_bytes());
+    let extension_start = 12 + b"v21-header\0".len() + 4 + 12 + 3 * 289 * 4 + 256 + 4;
+    v20.drain(extension_start..extension_start + 5);
+    let ground = ecosystem(&[("Ground", "cover.dds")]);
+    let catalog = format!(
+        "*BEGIN_WATERSHEETS *WATERSHEET Pond *MINX -4 *MAXX 38
+         *MINY 10 *MAXY 45 *ZHEIGHT 2 {WATER_SURFACE} *END_SHEET *END_WATERSHEETS"
+    );
+    let fixture = |dat: &[u8]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", dat),
+            ("Ground.eco", ground.as_bytes()),
+            ("cover.dds", &solid_bc1(0xffff)),
+            ("dust.dds", &solid_bc1(0xffff)),
+            ("wind.dds", &solid_bc1(0xffff)),
+            ("water.dat", catalog.as_bytes()),
+        ])
+    };
+    let (_tmp, path20) = fixture(&v20);
+    let (_tmp, path21) = fixture(&v21);
+    let report20 = inspect_q16_v20_archive_terrain_53rz(&path20, "Project.zon").unwrap();
+    let report21 = inspect_q16_archive_terrain_53rz(&path21, "Project.zon").unwrap();
+    assert_eq!(report20.dat_version, 20);
+    assert_eq!(report20.tiles_with_rectangles, 0);
+    assert_eq!(report20.hole_quads, report21.hole_quads);
+    assert_eq!(report20.source_xy_bounds, report21.source_xy_bounds);
+    assert_eq!(
+        report20.common.emitted_triangles,
+        report21.common.emitted_triangles
+    );
+    assert_ne!(report20.common.source_id, report21.common.source_id);
+    assert!(inspect_q16_archive_terrain_53rz(&path20, "Project.zon").is_err());
+    assert!(inspect_q16_v20_archive_terrain_53rz(&path21, "Project.zon").is_err());
+
+    let bake = |path: &std::path::Path, dat_version, include_water_sheets| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tile,
+                max: tile,
+            },
+            17,
+            Q16PreviewOptions {
+                dat_version,
+                include_water_sheets,
+                include_named_water_sheets: true,
+                ..Default::default()
+            },
+        )
+    };
+    let baked20 = bake(&path20, Q16DatVersion::V20, false).unwrap();
+    let baked21 = bake(&path21, Q16DatVersion::V21, false).unwrap();
+    assert_ne!(baked20.bake_revision, baked21.bake_revision);
+    assert_eq!(baked20.scene.meshes.len(), 2);
+    let water = baked20.stats.water_sheets.unwrap();
+    let [sheet] = water.named_sheets.as_deref().unwrap() else {
+        panic!("expected one named water sheet");
+    };
+    assert_eq!(sheet.world_min_xy, [0., 10.]);
+    for (left, right) in baked20.scene.meshes.iter().zip(&baked21.scene.meshes) {
+        assert_eq!(left.positions, right.positions);
+        assert_eq!(left.normals, right.normals);
+        assert_eq!(left.uvs, right.uvs);
+        assert_eq!(left.primitives[0].indices, right.primitives[0].indices);
+    }
+    assert_eq!(
+        baked20.scene.textures[0].png_bytes,
+        baked21.scene.textures[0].png_bytes
+    );
+    let error = bake(&path20, Q16DatVersion::V20, true).unwrap_err();
+    assert!(format!("{error:#}").contains("tiled water sheets require packed DAT v21"));
+}
+
+#[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,

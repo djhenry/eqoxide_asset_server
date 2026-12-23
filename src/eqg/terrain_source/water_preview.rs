@@ -2,21 +2,20 @@
 
 use super::{
     coverage::{Q16PreviewRegion, MAX_PREVIEW_TILES},
-    q16::tile_world_origin,
+    q16::{tile_world_origin, Q16PreviewInput},
     water_catalog::WaterSurfaceParameters,
     water_normals::{WaterNormalBakeStats, WaterNormals},
     water_sheets::{archive_catalog, tile_sheet, WaterCatalogSource},
-    Q16PreviewOptions, TerrainSource,
+    Q16PreviewOptions,
 };
 use crate::{
-    eqg::{archive::Archive, terrain_initial_load::Q16PreparedTile},
+    eqg::archive::Archive,
     static_scene::{
         StaticAlphaMode, StaticInstance, StaticMaterial, StaticMaterialPolicy, StaticMesh,
         StaticNormalTexture, StaticPrimitive, StaticScene, StaticSurfaceModel,
     },
 };
 use anyhow::{ensure, Context, Result};
-use libeq_eqg::terrain_dat::PackedV21;
 use serde::Serialize;
 use std::collections::{btree_map::Entry, BTreeMap};
 
@@ -46,7 +45,7 @@ pub struct NamedWaterSheetBake {
 }
 
 pub(super) fn append(
-    source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
+    source: &Q16PreviewInput<'_>,
     archive: &mut Archive,
     region: Q16PreviewRegion,
     scene: &mut StaticScene,
@@ -57,8 +56,8 @@ pub(super) fn append(
     let normals = options.water_normals.map(WaterNormals::new).transpose()?;
     let width = f64::from(source.metadata.tile_width);
     let tiled = source
-        .dat
-        .tiles()
+        .tiles
+        .v21()
         .iter()
         .filter(|tile| {
             options.include_water_sheets

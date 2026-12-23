@@ -7,8 +7,8 @@ use super::materials::{bind_materials, Q16CoverMapAlias, TerrainMaterialSources}
 use super::normal_sources::{inspect_normal_sources, NormalTextureSource};
 use super::{
     bind_explicit, dat_limits, decode_tiles, finish_source, inspect_archive, invalid, summarize,
-    tile_bounds, validate_dat_end, BoundProject, NamedSource, Profile, SourceError, SourceLimits,
-    TerrainArchiveReport, TerrainSource, TILE_COORDINATE_BIAS,
+    tile_bounds, validate_dat_end, BoundProject, Metadata, NamedSource, Profile, SourceError,
+    SourceLimits, TerrainArchiveReport, TerrainSource, TILE_COORDINATE_BIAS,
 };
 use crate::eqg::archive::{Archive, ArchiveLimits};
 use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16PreparedTile};
@@ -33,7 +33,7 @@ pub struct SourceXyBounds {
     pub max: [i64; 2],
 }
 
-/// Borrowed packed v21 input, preserved tile extension and layer records, and
+/// Borrowed packed v21 input, preserved source records, and
 /// conditional q16 initial-load output. Source XY bounds cover the tile
 /// envelopes, including holes and gaps between tiles.
 #[derive(Debug)]
@@ -43,7 +43,7 @@ pub struct Q16SourceDiagnostic<'a> {
     pub source_xy_bounds: Option<SourceXyBounds>,
 }
 
-/// Read-only summary of one archived q16, project v4, DAT v21 project.
+/// Read-only summary of one archived q16, project v4 project.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Q16TerrainArchiveReport {
     #[serde(flatten)]
@@ -132,9 +132,62 @@ pub enum Q16PreviewSelection {
     WholeProject,
 }
 
+/// Select the packed terrain version independently of the q16 project descriptor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Q16DatVersion {
+    V20,
+    #[default]
+    V21,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Q16Tiles<'a> {
+    V20(&'a [terrain_dat::Tile<'a>]),
+    V21(&'a [terrain_dat::TileV21<'a>]),
+}
+
+impl<'a> Q16Tiles<'a> {
+    pub(super) fn common(self) -> impl ExactSizeIterator<Item = &'a terrain_dat::Tile<'a>> + Clone {
+        let len = match self {
+            Self::V20(tiles) => tiles.len(),
+            Self::V21(tiles) => tiles.len(),
+        };
+        (0..len).map(move |index| match self {
+            Self::V20(tiles) => &tiles[index],
+            Self::V21(tiles) => &tiles[index].common,
+        })
+    }
+
+    pub(super) fn v21(self) -> &'a [terrain_dat::TileV21<'a>] {
+        match self {
+            Self::V20(_) => &[],
+            Self::V21(tiles) => tiles,
+        }
+    }
+}
+
+pub(super) struct Q16PreviewInput<'a> {
+    pub tiles: Q16Tiles<'a>,
+    pub prepared: &'a [Q16PreparedTile],
+    pub metadata: &'a Metadata<'a>,
+    pub source_id: &'a [u8; 32],
+}
+
+impl<'a> Q16PreviewInput<'a> {
+    fn new<Dat>(source: &'a TerrainSource<'a, Dat, Q16PreparedTile>, tiles: Q16Tiles<'a>) -> Self {
+        Self {
+            tiles,
+            prepared: &source.prepared,
+            metadata: &source.metadata,
+            source_id: &source.source_id,
+        }
+    }
+}
+
 /// Explicit resource choices for an offline terrain bake.
 #[derive(Default)]
 pub struct Q16PreviewOptions<'a> {
+    pub dat_version: Q16DatVersion,
     pub cover_map_aliases: &'a [Q16CoverMapAlias],
     pub normal_map_y: Option<Q16NormalMapY>,
     /// Share textures across a rectangle with matching baked edge samples.
@@ -228,11 +281,15 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
             || options.include_named_water_sheets,
         "water normals require the water sheet option"
     );
-    let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
+    anyhow::ensure!(
+        options.dat_version != Q16DatVersion::V20 || !options.include_water_sheets,
+        "tiled water sheets require packed DAT v21"
+    );
+    let bake = |source: Q16PreviewInput<'_>, archive: &mut Archive, limits: &ArchiveLimits| {
         let region = match selection {
             Q16PreviewSelection::Region(region) => region,
             Q16PreviewSelection::WholeProject => {
-                let bounds = tile_bounds(&source.prepared).ok_or_else(|| {
+                let bounds = tile_bounds(source.prepared).ok_or_else(|| {
                     anyhow::anyhow!("terrain preview project contains no DAT tiles")
                 })?;
                 Q16PreviewRegion {
@@ -242,18 +299,18 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
             }
         };
         let (mut scene, mut stats, mut normal_textures) =
-            build_preview_scene(source, limits, region, side, archive, &options)?;
+            build_preview_scene(&source, limits, region, side, archive, &options)?;
         let mut material_policy = if options.include_direct_models || options.include_object_groups
         {
             super::rigid_preview::append_models(
-                source, archive, limits, &options, &mut scene, &mut stats,
+                &source, archive, limits, &options, &mut scene, &mut stats,
             )?
         } else {
             StaticMaterialPolicy::default()
         };
         if options.include_water_sheets || options.include_named_water_sheets {
             stats.water_sheets = Some(super::water_preview::append(
-                source,
+                &source,
                 archive,
                 region,
                 &mut scene,
@@ -272,9 +329,12 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
             StaticMaterialProfile::ScalarPbrV1
         };
         let mut revision = blake3::Hasher::new();
-        revision.update(b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0");
+        revision.update(match options.dat_version {
+            Q16DatVersion::V20 => b"eqoxide/q16-v20-terrain-diffuse-preview/v1\0",
+            Q16DatVersion::V21 => b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0",
+        });
         revision.update(archive.snapshot.hash.as_bytes());
-        revision.update(&source.source_id);
+        revision.update(source.source_id);
         revision.update(&side.to_le_bytes());
         for coordinate in region.min.into_iter().chain(region.max) {
             revision.update(&coordinate.to_le_bytes());
@@ -343,7 +403,25 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
             stats,
             normal_textures,
         })
-    })?;
+    };
+    let (_, preview) = match options.dat_version {
+        Q16DatVersion::V20 => {
+            inspect_q16_v20(path, descriptor_member, |source, archive, limits| {
+                bake(
+                    Q16PreviewInput::new(source, Q16Tiles::V20(source.dat.tiles())),
+                    archive,
+                    limits,
+                )
+            })
+        }
+        Q16DatVersion::V21 => inspect_q16(path, descriptor_member, |source, archive, limits| {
+            bake(
+                Q16PreviewInput::new(source, Q16Tiles::V21(source.dat.tiles())),
+                archive,
+                limits,
+            )
+        }),
+    }?;
     Ok(preview)
 }
 
@@ -368,6 +446,15 @@ pub fn inspect_q16_archive_terrain_53rz(
     descriptor_member: &str,
 ) -> anyhow::Result<Q16TerrainArchiveReport> {
     let (report, ()) = inspect_q16(path, descriptor_member, |_, _, _| Ok(()))?;
+    Ok(report)
+}
+
+/// Inspect a local q16 archive with the explicit packed DAT v20 profile.
+pub fn inspect_q16_v20_archive_terrain_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<Q16TerrainArchiveReport> {
+    let (report, ()) = inspect_q16_v20(path, descriptor_member, |_, _, _| Ok(()))?;
     Ok(report)
 }
 
@@ -580,16 +667,7 @@ pub(super) fn inspect_q16<T>(
                 .iter()
                 .filter(|tile| tile.extension.rectangle_words.is_some())
                 .count();
-            let hole_quads = tiles
-                .iter()
-                .map(|tile| {
-                    tile.common
-                        .quad_bytes
-                        .iter()
-                        .filter(|&&flag| flag & 1 != 0)
-                        .count()
-                })
-                .sum();
+            let hole_quads = count_holes(tiles.iter().map(|tile| &tile.common));
             Ok((
                 summary,
                 (
@@ -616,6 +694,75 @@ pub(super) fn inspect_q16<T>(
     ))
 }
 
+fn inspect_q16_v20<T>(
+    path: &Path,
+    descriptor_member: &str,
+    inspect: impl FnOnce(
+        &TerrainSource<'_, terrain_dat::PackedV20<'_>, Q16PreparedTile>,
+        &mut Archive,
+        &ArchiveLimits,
+    ) -> anyhow::Result<T>,
+) -> anyhow::Result<(Q16TerrainArchiveReport, T)> {
+    let (common, (authored_extents, source_xy_bounds, hole_quads, extra)) = inspect_archive(
+        path,
+        descriptor_member,
+        Profile::Q16V20,
+        |bound, limits, archive, archive_limits| {
+            let dat = terrain_dat::parse_packed_v20_with_limits(
+                bound.selected.bytes,
+                bound.project.metadata.quads.value,
+                &dat_limits(limits),
+            )?;
+            let (prepared, authored_extents, source_xy_bounds) =
+                prepare_common(&bound, dat.tiles().iter(), dat.trailing_data(), limits)?;
+            let source = finish_source(
+                bound,
+                dat,
+                prepared,
+                b"eqoxide/terrain-q16-v20-initial-load/53rz/v1\0",
+            )?;
+            let tiles = source.dat.tiles();
+            let summary = summarize(
+                &source,
+                tiles.len(),
+                b"eqoxide/q16-v20-prepared-geometry/53rz/v1\0",
+            );
+            let extra = inspect(&source, archive, archive_limits)?;
+            Ok((
+                summary,
+                (
+                    authored_extents,
+                    source_xy_bounds,
+                    count_holes(tiles.iter()),
+                    extra,
+                ),
+            ))
+        },
+    )?;
+    Ok((
+        Q16TerrainArchiveReport {
+            common,
+            dat_version: 20,
+            authored_extents,
+            source_xy_bounds,
+            tiles_with_rectangles: 0,
+            hole_quads,
+        },
+        extra,
+    ))
+}
+
+fn count_holes<'a>(tiles: impl Iterator<Item = &'a terrain_dat::Tile<'a>>) -> usize {
+    tiles
+        .map(|tile| {
+            tile.quad_bytes
+                .iter()
+                .filter(|&&flag| flag & 1 != 0)
+                .count()
+        })
+        .sum()
+}
+
 fn prepare_bound<'a>(
     bound: BoundProject<'a>,
     limits: &SourceLimits,
@@ -625,17 +772,11 @@ fn prepare_bound<'a>(
         bound.project.metadata.quads.value,
         &dat_limits(limits),
     )?;
-    validate_dat_end(dat.trailing_data())?;
-    let input = decode_tiles(dat.tiles().iter().map(|tile| &tile.common))?;
-    let prepared = prepare_q16_initial_load_53rz(&input, &limits.preparation)?;
-    let authored_extents = bound
-        .project
-        .extents
-        .expect("validated q16 project extent fields");
-    let source_xy_bounds = source_xy_bounds(
-        &prepared,
-        bound.project.metadata.tile_width,
-        authored_extents,
+    let (prepared, authored_extents, source_xy_bounds) = prepare_common(
+        &bound,
+        dat.tiles().iter().map(|tile| &tile.common),
+        dat.trailing_data(),
+        limits,
     )?;
     let source = finish_source(
         bound,
@@ -648,6 +789,27 @@ fn prepare_bound<'a>(
         authored_extents,
         source_xy_bounds,
     })
+}
+
+fn prepare_common<'a>(
+    bound: &BoundProject<'_>,
+    tiles: impl ExactSizeIterator<Item = &'a terrain_dat::Tile<'a>>,
+    trailing: &[u8],
+    limits: &SourceLimits,
+) -> Result<(Vec<Q16PreparedTile>, ProjectExtents, Option<SourceXyBounds>), SourceError> {
+    validate_dat_end(trailing)?;
+    let input = decode_tiles(tiles)?;
+    let prepared = prepare_q16_initial_load_53rz(&input, &limits.preparation)?;
+    let authored_extents = bound
+        .project
+        .extents
+        .expect("validated q16 project extent fields");
+    let bounds = source_xy_bounds(
+        &prepared,
+        bound.project.metadata.tile_width,
+        authored_extents,
+    )?;
+    Ok((prepared, authored_extents, bounds))
 }
 
 pub(super) fn extents(

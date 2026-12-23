@@ -2,7 +2,7 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_for_selection_53rz, Q16CoverMapAlias,
+        build_q16_archive_visual_preview_for_selection_53rz, Q16CoverMapAlias, Q16DatVersion,
         Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16PreviewRegion,
         Q16PreviewSelection, Q16WaterNormalOptions, Q16WaterNormalSource,
     },
@@ -16,6 +16,14 @@ enum NormalMapY {
     IncreasingV,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Profile {
+    #[value(name = "q16-v20")]
+    Q16V20,
+    #[value(name = "q16-v21")]
+    Q16V21,
+}
+
 impl From<NormalMapY> for Q16NormalMapY {
     fn from(value: NormalMapY) -> Self {
         match value {
@@ -25,12 +33,14 @@ impl From<NormalMapY> for Q16NormalMapY {
     }
 }
 
-/// Bake an explicitly selected q16-v21 terrain region as an offline PBR GLB.
+/// Bake a selected packed q16 terrain region as an offline PBR GLB.
 #[derive(Debug, Parser)]
 #[command(group(clap::ArgGroup::new("water_surfaces").args(["include_water_sheets", "include_named_water_sheets"]).multiple(true)))]
 struct Arguments {
     #[arg(long)]
     descriptor_member: String,
+    #[arg(long, value_enum, default_value = "q16-v21")]
+    profile: Profile,
     /// Inclusive lower DAT tile coordinate, as X,Y.
     #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present = "whole_project")]
     min_tile: Option<[i32; 2]>,
@@ -153,6 +163,10 @@ fn main() -> Result<()> {
         selection,
         args.texture_side,
         Q16PreviewOptions {
+            dat_version: match args.profile {
+                Profile::Q16V20 => Q16DatVersion::V20,
+                Profile::Q16V21 => Q16DatVersion::V21,
+            },
             cover_map_aliases: &args.cover_map_alias,
             shared_tile_textures: args.shared_tile_textures,
             group_tile_textures: args.group_tile_textures,
@@ -186,7 +200,10 @@ fn main() -> Result<()> {
     serde_json::to_writer(
         &mut stdout,
         &serde_json::json!({
-            "schema": "eqg-terrain-q16-v21-visual-preview-v1",
+            "schema": match args.profile {
+                Profile::Q16V20 => "eqg-terrain-q16-v20-visual-preview-v1",
+                Profile::Q16V21 => "eqg-terrain-q16-v21-visual-preview-v1",
+            },
             "bake_revision": preview.bake_revision,
             "bake": preview.stats,
             "requirements": report.requirements,

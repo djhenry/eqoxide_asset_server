@@ -4,7 +4,7 @@ use crate::eqg::archive::{safe_name, Archive, ArchiveLimits};
 use anyhow::{anyhow, ensure, Context, Result};
 use libeq_eqg::{
     ecosystem::{self, Part, RecordKind},
-    terrain_dat::PackedV21,
+    terrain_dat::{PackedV21, Tile},
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -149,7 +149,7 @@ pub(super) fn bind_materials(
     limits: &ArchiveLimits,
 ) -> Result<TerrainMaterialSources> {
     bind_materials_for(
-        dat,
+        dat.tiles().iter().map(|tile| &tile.common),
         archive,
         limits,
         &mut CoverMapBindings::default(),
@@ -157,8 +157,8 @@ pub(super) fn bind_materials(
     )
 }
 
-pub(super) fn bind_materials_for(
-    dat: &PackedV21<'_>,
+pub(super) fn bind_materials_for<'a>(
+    raw_tiles: impl ExactSizeIterator<Item = &'a Tile<'a>>,
     archive: &mut Archive,
     limits: &ArchiveLimits,
     covers: &mut CoverMapBindings,
@@ -166,19 +166,19 @@ pub(super) fn bind_materials_for(
 ) -> Result<TerrainMaterialSources> {
     let mut ecosystems = Vec::new();
     let mut by_name = BTreeMap::new();
-    let mut tiles = Vec::with_capacity(dat.tiles().len());
-    for tile in dat.tiles() {
-        let coordinate = tile.common.coordinates.map(|word| word as i32);
+    let mut tiles = Vec::with_capacity(raw_tiles.len());
+    for tile in raw_tiles {
+        let coordinate = tile.coordinates.map(|word| word as i32);
         if !includes(coordinate) {
             continue;
         }
         ensure!(
-            !tile.common.layers.is_empty(),
+            !tile.layers.is_empty(),
             "tile {coordinate:?} has no base ecosystem"
         );
-        let mut layers = Vec::with_capacity(tile.common.layers.len());
+        let mut layers = Vec::with_capacity(tile.layers.len());
         let mut used = BTreeSet::new();
-        for layer in &tile.common.layers {
+        for layer in &tile.layers {
             let name =
                 std::str::from_utf8(layer.name.bytes).context("invalid DAT ecosystem name")?;
             ensure!(
