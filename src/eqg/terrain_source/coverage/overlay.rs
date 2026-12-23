@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use image::{ImageBuffer, Luma};
-use libeq_eqg::terrain_dat::PackedV21;
+use libeq_eqg::terrain_dat::{PackedV21, Tile};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -39,18 +39,11 @@ pub(super) struct TileMasks<'a> {
 }
 
 pub(super) fn bind_masks<'a>(
-    dat: &PackedV21<'a>,
+    tiles: impl Iterator<Item = &'a Tile<'a>>,
     materials: &TerrainMaterialSources,
 ) -> Result<BTreeMap<[i32; 2], TileMasks<'a>>> {
-    let raw_by_coordinate: BTreeMap<_, _> = dat
-        .tiles()
-        .iter()
-        .map(|tile| {
-            (
-                tile.common.coordinates.map(|word| word as i32),
-                &tile.common.layers,
-            )
-        })
+    let raw_by_coordinate: BTreeMap<_, _> = tiles
+        .map(|tile| (tile.coordinates.map(|word| word as i32), &tile.layers))
         .collect();
     let mut masks = BTreeMap::new();
     for bound in &materials.tiles {
@@ -91,7 +84,7 @@ pub(in crate::eqg::terrain_source) fn inspect_overlay_boundaries(
 ) -> Result<OverlayBoundaryCoverage> {
     let size = side as usize;
     check_grid_budget(prepared.len(), size)?;
-    let masks = bind_masks(dat, materials)?;
+    let masks = bind_masks(dat.tiles().iter().map(|tile| &tile.common), materials)?;
 
     let mut remaining_visits = MAX_TRIANGLE_VISITS;
     let mut sites = Vec::new();

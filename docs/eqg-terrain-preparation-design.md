@@ -76,9 +76,10 @@ profile. The report records readiness as unevaluated. World placement,
 rendering, collision and native-client equivalence require separate validation.
 
 The default profile, `q32-v20`, pairs a 32-quad project with a packed DAT
-version 20. Select `--profile q16-v21` for a 16-quad project with authored
-project version 4 and packed DAT version 21. The reader checks both version
-fields and reports a mismatched profile as an error.
+version 20. For 16-quad projects with authored project version 4, select
+`--profile q16-v20` or `--profile q16-v21` according to the packed DAT
+version. The reader checks both version fields. The q16-v20 inspection
+reports the prepared terrain geometry and source identity.
 
 The q16 profile requires finite, ordered authored extents. Its source-world
 XY report covers every tile envelope, including holes and gaps. Tile width,
@@ -87,6 +88,11 @@ reporting integer coordinates. The report has a distinct schema and source
 and geometry digest domains. Counts of marked rectangles and authored holes
 describe the source input. Tile extension words and layer records remain
 available through the borrowed source reader.
+
+`eqg_terrain_preview` accepts both q16 profiles and defaults to q16-v21.
+The q16-v20 bake supports named Water.dat sheets and uses the shared q16
+terrain preparation, material and placement paths. The
+`--include-water-sheets` option requires the v21 tile rectangle extension.
 
 ### Water-sheet source inspection
 

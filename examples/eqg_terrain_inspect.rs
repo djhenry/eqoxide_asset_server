@@ -10,6 +10,7 @@ use eqoxide_asset_server::eqg::terrain_source::{
     inspect_q16_archive_placement_sources_53rz, inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
     inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
+    inspect_q16_v20_archive_terrain_53rz,
 };
 use std::{io::Write, path::PathBuf};
 
@@ -70,6 +71,8 @@ struct Arguments {
 enum Profile {
     #[value(name = "q32-v20")]
     Q32V20,
+    #[value(name = "q16-v20")]
+    Q16V20,
     #[value(name = "q16-v21")]
     Q16V21,
 }
@@ -104,6 +107,7 @@ fn main() -> Result<()> {
                 &mut stdout,
                 &inspect_q16_archive_group_placements_53rz(&args.archive, &args.descriptor_member)?,
             )?,
+            Profile::Q16V20 => anyhow::bail!("--group-placements is unavailable for q16-v20"),
         }
         writeln!(stdout)?;
         return Ok(());
@@ -121,6 +125,7 @@ fn main() -> Result<()> {
                     &args.descriptor_member,
                 )?,
             )?,
+            Profile::Q16V20 => anyhow::bail!("--direct-placements is unavailable for q16-v20"),
         }
         writeln!(stdout)?;
         return Ok(());
@@ -133,6 +138,14 @@ fn main() -> Result<()> {
             &inspect_q16_archive_placement_sources_53rz(&args.archive, &args.descriptor_member)?,
         )?,
         (Profile::Q32V20, true, _) => anyhow::bail!("--materials requires --profile q16-v21"),
+        (Profile::Q16V20, true, _) => anyhow::bail!("--materials requires --profile q16-v21"),
+        (Profile::Q16V20, false, _) if args.placement_sources => {
+            anyhow::bail!("--placement-sources is unavailable for q16-v20")
+        }
+        (Profile::Q16V20, false, _) => serde_json::to_vec(&inspect_q16_v20_archive_terrain_53rz(
+            &args.archive,
+            &args.descriptor_member,
+        )?)?,
         (Profile::Q32V20, false, _) => serde_json::to_vec(&inspect_archive_terrain_53rz(
             &args.archive,
             &args.descriptor_member,

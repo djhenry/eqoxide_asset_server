@@ -65,11 +65,11 @@ pub use q16::{
     inspect_q16_archive_overlay_boundary_coverage_53rz,
     inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
-    prepare_explicit_q16_project_53rz, ProjectExtents, Q16NormalMapY, Q16PreviewOptions,
-    Q16PreviewSelection, Q16SourceDiagnostic, Q16TerrainArchiveReport, Q16TerrainCoverageReport,
-    Q16TerrainDiffuseBoundaryReport, Q16TerrainMaterialReport, Q16TerrainNormalSourceReport,
-    Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport, Q16TerrainVisualPreview,
-    SourceXyBounds,
+    inspect_q16_v20_archive_terrain_53rz, prepare_explicit_q16_project_53rz, ProjectExtents,
+    Q16DatVersion, Q16NormalMapY, Q16PreviewOptions, Q16PreviewSelection, Q16SourceDiagnostic,
+    Q16TerrainArchiveReport, Q16TerrainCoverageReport, Q16TerrainDiffuseBoundaryReport,
+    Q16TerrainMaterialReport, Q16TerrainNormalSourceReport, Q16TerrainOverlayBoundaryReport,
+    Q16TerrainSharedBoundaryReport, Q16TerrainVisualPreview, SourceXyBounds,
 };
 pub use rigid_collision::{
     Q16GroupCollisionReport, Q16RigidCollisionModel,
@@ -305,6 +305,7 @@ fn bind_explicit<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Q32V20,
+    Q16V20,
     Q16V21,
 }
 
@@ -520,6 +521,7 @@ fn inspect_archive<T>(
         TerrainArchiveReport {
             schema: match profile {
                 Profile::Q32V20 => "eqg-terrain-archive-inspection-v1",
+                Profile::Q16V20 => "eqg-terrain-q16-v20-archive-inspection-v1",
                 Profile::Q16V21 => "eqg-terrain-q16-v21-archive-inspection-v1",
             },
             readiness: "not-evaluated",
@@ -814,10 +816,10 @@ fn metadata<'a>(
             "*QUADSPERTILE" => quads = Some(field(first, integer(first, key)?)),
             "*UNITSPERVERT" => unit = Some(field(first, units(first)?)),
             "*VERSION" => version = field(first, integer(first, key)?),
-            "*MIN_EXTENTS" if profile == Profile::Q16V21 => {
+            "*MIN_EXTENTS" if profile != Profile::Q32V20 => {
                 min_extents = Some(q16::extents(values, key)?)
             }
-            "*MAX_EXTENTS" if profile == Profile::Q16V21 => {
+            "*MAX_EXTENTS" if profile != Profile::Q32V20 => {
                 max_extents = Some(q16::extents(values, key)?)
             }
             _ => unmodeled_values += count,
@@ -833,7 +835,7 @@ fn metadata<'a>(
             "only q32 is admitted",
             "only effective project version 1 is admitted",
         ),
-        Profile::Q16V21 => (
+        Profile::Q16V20 | Profile::Q16V21 => (
             16,
             4,
             "only q16 is admitted",
@@ -860,7 +862,7 @@ fn metadata<'a>(
             reason: version_error,
         });
     }
-    let extents = if profile == Profile::Q16V21 {
+    let extents = if profile != Profile::Q32V20 {
         let min = min_extents.ok_or(SourceError::MissingField("*MIN_EXTENTS"))?;
         let max = max_extents.ok_or(SourceError::MissingField("*MAX_EXTENTS"))?;
         if min.into_iter().zip(max).any(|(a, b)| a > b) {
