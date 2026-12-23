@@ -1193,6 +1193,129 @@ fn q16_water_preview_bakes_selected_rectangles_with_shared_editable_material() {
 }
 
 #[test]
+fn q16_water_normal_preview_uses_explicit_dds_and_world_continuous_uvs() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16NormalMapY, Q16PreviewOptions,
+            Q16PreviewRegion, Q16WaterNormalOptions, Q16WaterNormalSource,
+        },
+        static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
+    };
+
+    let tiles = [[99_999, 100_001], [100_000, 100_001]];
+    let bounds = [0.0_f32, 64.0, 0.0, 64.0].map(f32::to_bits);
+    let dat = dat_v21_with_layers(&tiles.map(|tile| (tile, Some(bounds))), &["Ground"]);
+    let ground = ecosystem(&[("Ground", "cover.dds")]);
+    let catalog = format!(
+        "*BEGIN_WATERSHEETDATA *WATERSHEETDATA *INDEX 91 {WATER_SURFACE}
+         *ENDWATERSHEETDATA *END_WATERSHEETDATA"
+    );
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ground.eco", ground.as_bytes()),
+        ("cover.dds", &solid_bc1(0xffff)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", &solid_bc1(0xffff)),
+        ("water.dat", catalog.as_bytes()),
+    ]);
+    let file = tmp.path().join("external.dds");
+    std::fs::write(&file, rgba32_dds(1, 1, &[[131, 160, 240, 9]])).unwrap();
+    let source = Q16WaterNormalSource {
+        reference: "textures/ripples.DDS".into(),
+        file: file.clone(),
+    };
+    let bake = |sources, normal_map_y| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            &path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tiles[0],
+                max: tiles[1],
+            },
+            17,
+            Q16PreviewOptions {
+                include_water_sheets: true,
+                water_normals: Some(Q16WaterNormalOptions {
+                    sources,
+                    normal_map_y,
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let sources = [source];
+    let original = bake(&sources, Q16NormalMapY::DecreasingV).unwrap();
+    let flipped = bake(&sources, Q16NormalMapY::IncreasingV).unwrap();
+    assert_ne!(original.bake_revision, flipped.bake_revision);
+    assert_eq!(flipped.normal_textures.len(), 1);
+    let stats = flipped
+        .stats
+        .water_sheets
+        .as_ref()
+        .unwrap()
+        .normals
+        .as_ref()
+        .unwrap();
+    assert_eq!(stats.textures.len(), 1);
+    assert_eq!(stats.textures[0].dimensions, [1, 1]);
+    assert_eq!(stats.textures[0].reference, r"Textures\Ripples.dds");
+
+    let glb = tmp.path().join("water-normal.glb");
+    let report = write_static_visual_with_pbr_bindings(
+        &flipped.scene,
+        &flipped.material_policy,
+        flipped.material_profile,
+        StaticPbrBindings {
+            emission: &Default::default(),
+            normal_textures: &flipped.normal_textures,
+        },
+        &flipped.bake_revision,
+        &glb,
+    )
+    .unwrap();
+    assert!(report
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == "pbr-normal-texture-v1"));
+    let (doc, buffers, images) = gltf::import(glb).unwrap();
+    let mut meshes = doc.meshes().filter(|mesh| {
+        mesh.name()
+            .is_some_and(|name| name.starts_with("Water sheet "))
+    });
+    for (lo, hi) in [(0.5, 2.0), (0.0, 1.5)] {
+        let primitive = meshes.next().unwrap().primitives().next().unwrap();
+        let binding = primitive.material().normal_texture().unwrap();
+        assert_eq!(binding.tex_coord(), 0);
+        assert_eq!(
+            &images[binding.texture().source().index()].pixels,
+            &[131, 95, 240]
+        );
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+        assert_eq!(
+            reader
+                .read_tex_coords(0)
+                .unwrap()
+                .into_f32()
+                .collect::<Vec<_>>(),
+            [[lo, 0.5], [hi, 0.5], [hi, 2.0], [lo, 2.0]]
+        );
+    }
+    assert!(meshes.next().is_none());
+
+    std::fs::write(file, rgba32_dds(1, 1, &[[128, 128, 255, 255]])).unwrap();
+    let changed = bake(&sources, Q16NormalMapY::DecreasingV).unwrap();
+    assert_ne!(changed.bake_revision, original.bake_revision);
+    let wrong = [Q16WaterNormalSource {
+        reference: "other.dds".into(),
+        ..sources[0].clone()
+    }];
+    let error = bake(&wrong, Q16NormalMapY::DecreasingV).unwrap_err();
+    assert!(format!("{error:#}").contains("no DDS binding for Water.dat normal reference"));
+}
+
+#[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,

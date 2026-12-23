@@ -4,7 +4,7 @@ use eqoxide_asset_server::{
     eqg::terrain_source::{
         build_q16_archive_visual_preview_for_selection_53rz, Q16CoverMapAlias,
         Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16PreviewRegion,
-        Q16PreviewSelection,
+        Q16PreviewSelection, Q16WaterNormalOptions, Q16WaterNormalSource,
     },
     static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
@@ -14,6 +14,15 @@ use std::{collections::BTreeMap, io::Write, path::PathBuf};
 enum NormalMapY {
     DecreasingV,
     IncreasingV,
+}
+
+impl From<NormalMapY> for Q16NormalMapY {
+    fn from(value: NormalMapY) -> Self {
+        match value {
+            NormalMapY::DecreasingV => Self::DecreasingV,
+            NormalMapY::IncreasingV => Self::IncreasingV,
+        }
+    }
 }
 
 /// Bake an explicitly selected q16-v21 terrain region as an offline PBR GLB.
@@ -54,6 +63,12 @@ struct Arguments {
     /// Bake marked packed-DAT water sheets using editable blended PBR materials.
     #[arg(long)]
     include_water_sheets: bool,
+    /// Supply a DDS for a Water.dat reference as REFERENCE=FILE. Repeatable.
+    #[arg(long, requires = "include_water_sheets", value_parser = water_normal_map)]
+    water_normal_map: Vec<Q16WaterNormalSource>,
+    /// Declare source normal green orientation. Defaults to decreasing V when enabled.
+    #[arg(long, value_enum, requires = "water_normal_map")]
+    water_normal_map_y: Option<NormalMapY>,
     /// Supplemental PFS archive containing explicitly selected missing model textures.
     #[arg(long, requires = "model_texture_member")]
     model_texture_archive: Option<PathBuf>,
@@ -82,6 +97,18 @@ fn cover_map_alias(value: &str) -> Result<Q16CoverMapAlias> {
     })
 }
 
+fn water_normal_map(value: &str) -> Result<Q16WaterNormalSource> {
+    let (reference, file) = value.split_once('=').context("expected REFERENCE=FILE")?;
+    ensure!(
+        !reference.is_empty() && !file.is_empty(),
+        "expected REFERENCE=FILE"
+    );
+    Ok(Q16WaterNormalSource {
+        reference: reference.to_owned(),
+        file: PathBuf::from(file),
+    })
+}
+
 fn main() -> Result<()> {
     let args = Arguments::parse();
     let texture_provider = args
@@ -101,6 +128,11 @@ fn main() -> Result<()> {
                 output != provider.archive.canonicalize()?,
                 "output aliases the model texture provider archive"
             );
+        }
+        for source in &args.water_normal_map {
+            if let Ok(texture) = source.file.canonicalize() {
+                ensure!(output != texture, "output aliases a water normal texture");
+            }
         }
     }
     let selection = if args.whole_project {
@@ -123,11 +155,15 @@ fn main() -> Result<()> {
             include_direct_models: args.include_direct_models,
             include_object_groups: args.include_object_groups,
             include_water_sheets: args.include_water_sheets,
-            model_texture_provider: texture_provider.as_ref(),
-            normal_map_y: args.normal_map_y.map(|orientation| match orientation {
-                NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
-                NormalMapY::IncreasingV => Q16NormalMapY::IncreasingV,
+            water_normals: (!args.water_normal_map.is_empty()).then_some(Q16WaterNormalOptions {
+                sources: &args.water_normal_map,
+                normal_map_y: args
+                    .water_normal_map_y
+                    .unwrap_or(NormalMapY::DecreasingV)
+                    .into(),
             }),
+            model_texture_provider: texture_provider.as_ref(),
+            normal_map_y: args.normal_map_y.map(Into::into),
         },
     )?;
     let report = write_static_visual_with_pbr_bindings(
