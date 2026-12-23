@@ -88,7 +88,7 @@ pub use water_catalog::{
 pub use water_normals::{
     Q16WaterNormalOptions, Q16WaterNormalSource, WaterNormalBakeStats, WaterNormalTextureSource,
 };
-pub use water_preview::WaterSheetBakeStats;
+pub use water_preview::{NamedWaterSheetBake, WaterSheetBakeStats};
 pub use water_sheets::{
     inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
     Q16WaterCatalogReport, Q16WaterSheet, Q16WaterSheetReport, TileWaterMaterial,
