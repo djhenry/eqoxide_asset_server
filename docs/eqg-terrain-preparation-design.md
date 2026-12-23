@@ -134,9 +134,25 @@ water color factors, multiplies the averaged alpha by 0.55, and uses metallic
 The renderer uses the shared HDR transparency profile.
 
 A wet selection requires an archive-local catalog and a matching index for
-each emitted sheet. This preview reports the catalog identity, sheet and triangle
-counts, and material IDs. Named sheets, normal maps, animated ripples and
-swimming volumes remain separate work.
+each emitted sheet. This preview reports the catalog identity, sheet and
+triangle counts, and material IDs.
+
+The preview can also embed editable glTF RGB normal textures. Supply each
+used Water.dat reference with a repeatable
+`--water-normal-map REFERENCE=FILE.dds`. Reference matching uses the full
+catalog string with ASCII case and slash normalization. The file comes from
+the explicit binding. If any used normal reference lacks a binding, the
+textured bake fails with the reference in the error.
+
+The static UV approximation uses `UVSCALE` repeats per source tile width,
+anchored in world XY. Neighboring sheets with the same scale share texture
+phase. DDS rows retain their order, alpha is discarded, and the shared glTF
+normal texture is sampled as linear RGB. Set `--water-normal-map-y` to
+`increasing-v` to flip green for source normals oriented that way. The
+default is `decreasing-v`. The report and bake revision record the orientation
+and digests of the used DDS inputs. The untextured preview keeps its original
+UVs and output format. Named sheets, animated ripples and swimming volumes
+remain separate work.
 
 ### Terrain collision inspection GLB
 

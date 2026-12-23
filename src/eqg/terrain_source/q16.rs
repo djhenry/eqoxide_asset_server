@@ -147,6 +147,8 @@ pub struct Q16PreviewOptions<'a> {
     pub include_object_groups: bool,
     /// Include marked DAT water surfaces in the selected tiles.
     pub include_water_sheets: bool,
+    /// Optional explicitly supplied DDS bindings for tiled water.
+    pub water_normals: Option<super::Q16WaterNormalOptions<'a>>,
     /// Explicit source for selected missing rigid-model texture members.
     pub model_texture_provider: Option<&'a super::Q16ModelTextureProvider>,
 }
@@ -218,6 +220,10 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
             || options.include_object_groups,
         "model texture provider requires at least one model placement option"
     );
+    anyhow::ensure!(
+        options.water_normals.is_none() || options.include_water_sheets,
+        "water normals require the water sheet option"
+    );
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
         let region = match selection {
             Q16PreviewSelection::Region(region) => region,
@@ -231,7 +237,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
                 }
             }
         };
-        let (mut scene, mut stats, normal_textures) =
+        let (mut scene, mut stats, mut normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
         let mut material_policy = if options.include_direct_models || options.include_object_groups
         {
@@ -248,6 +254,8 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
                 region,
                 &mut scene,
                 &mut material_policy,
+                &mut normal_textures,
+                options.water_normals,
             )?);
         }
         let material_profile = if scene
@@ -295,6 +303,22 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         }
         if options.include_water_sheets {
             revision.update(b"tiled-water-pbr-v1\0");
+        }
+        if let Some(normals) = stats
+            .water_sheets
+            .as_ref()
+            .and_then(|water| water.normals.as_ref())
+        {
+            revision.update(b"tiled-water-rgb-normals-v1\0");
+            revision.update(match normals.normal_map_y {
+                Q16NormalMapY::DecreasingV => b"decreasing-v",
+                Q16NormalMapY::IncreasingV => b"increasing-v",
+            });
+            for texture in &normals.textures {
+                revision.update(&(texture.reference.len() as u32).to_le_bytes());
+                revision.update(texture.reference.as_bytes());
+                revision.update(texture.blake3.as_bytes());
+            }
         }
         if let Some(provider) = &stats.model_texture_provider {
             revision.update(b"model-texture-provider-v1\0");
