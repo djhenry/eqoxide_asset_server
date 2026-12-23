@@ -16,6 +16,16 @@ pub struct WaterCatalog {
     pub indexed_materials: Vec<IndexedWaterMaterial>,
 }
 
+impl WaterCatalog {
+    pub(super) fn first_materials(&self) -> BTreeMap<u32, &IndexedWaterMaterial> {
+        let mut materials = BTreeMap::new();
+        for material in &self.indexed_materials {
+            materials.entry(material.material_id).or_insert(material);
+        }
+        materials
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct NamedWaterSheet {
     pub name: String,

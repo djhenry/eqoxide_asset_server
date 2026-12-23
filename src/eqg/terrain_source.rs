@@ -28,6 +28,7 @@ mod rigid_collision;
 mod rigid_preview;
 mod tog_placements;
 mod water_catalog;
+mod water_preview;
 mod water_sheets;
 const TILE_COORDINATE_BIAS: i64 = 100_000;
 pub use collision::{
@@ -83,6 +84,7 @@ pub use tog_placements::{
 pub use water_catalog::{
     IndexedWaterMaterial, NamedWaterSheet, WaterCatalog, WaterSurfaceParameters,
 };
+pub use water_preview::WaterSheetBakeStats;
 pub use water_sheets::{
     inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
     Q16WaterCatalogReport, Q16WaterSheet, Q16WaterSheetReport, TileWaterMaterial,

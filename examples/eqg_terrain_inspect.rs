@@ -36,7 +36,7 @@ struct Arguments {
     #[arg(long, conflicts_with_all = ["materials", "placement_sources", "direct_placements", "group_placements"])]
     water_sheets: bool,
     /// Decode the local Water.dat and bind its indexed materials to marked tiles.
-    #[arg(long, requires = "water_sheets")]
+    #[arg(long, requires = "water_sheets", conflicts_with_all = ["materials", "placement_sources", "direct_placements", "group_placements"])]
     bind_water_catalog: bool,
     /// Inspect decoded channels of the normal DDS files referenced by the bound ecosystems.
     #[arg(

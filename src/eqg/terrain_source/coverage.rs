@@ -17,7 +17,7 @@ pub use diffuse::{DiffuseBoundaryCoverage, FilteredDetailCoverage, SharedDiffuse
 pub(super) use diffuse::{DiffuseProbe, DiffuseSampling};
 pub(super) use overlay::inspect_overlay_boundaries;
 pub use overlay::OverlayBoundaryCoverage;
-pub(super) use preview::build_preview_scene;
+pub(super) use preview::{build_preview_scene, MAX_PREVIEW_TILES};
 pub use preview::{PreviewBakeStats, Q16PreviewRegion};
 
 const QUADS: usize = 16;

@@ -145,6 +145,8 @@ pub struct Q16PreviewOptions<'a> {
     pub include_direct_models: bool,
     /// Include local rigid TOG child models from Section D of the selected DAT tiles.
     pub include_object_groups: bool,
+    /// Include marked DAT water surfaces in the selected tiles.
+    pub include_water_sheets: bool,
     /// Explicit source for selected missing rigid-model texture members.
     pub model_texture_provider: Option<&'a super::Q16ModelTextureProvider>,
 }
@@ -231,13 +233,23 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         };
         let (mut scene, mut stats, normal_textures) =
             build_preview_scene(source, limits, region, side, archive, &options)?;
-        let material_policy = if options.include_direct_models || options.include_object_groups {
+        let mut material_policy = if options.include_direct_models || options.include_object_groups
+        {
             super::rigid_preview::append_models(
                 source, archive, limits, &options, &mut scene, &mut stats,
             )?
         } else {
             StaticMaterialPolicy::default()
         };
+        if options.include_water_sheets {
+            stats.water_sheets = Some(super::water_preview::append(
+                source,
+                archive,
+                region,
+                &mut scene,
+                &mut material_policy,
+            )?);
+        }
         let material_profile = if scene
             .materials
             .iter()
@@ -280,6 +292,9 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         }
         if options.include_object_groups {
             revision.update(b"tog-rigid-models-v1\0");
+        }
+        if options.include_water_sheets {
+            revision.update(b"tiled-water-pbr-v1\0");
         }
         if let Some(provider) = &stats.model_texture_provider {
             revision.update(b"model-texture-provider-v1\0");

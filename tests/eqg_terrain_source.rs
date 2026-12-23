@@ -1069,6 +1069,130 @@ fn q16_water_catalog_keeps_missing_bindings_and_reports_malformed_catalogs() {
 }
 
 #[test]
+fn q16_water_preview_bakes_selected_rectangles_with_shared_editable_material() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
+        },
+        static_scene::{
+            write_static_visual_with_pbr_bindings, StaticMaterialProfile, StaticPbrBindings,
+        },
+    };
+
+    let tiles = [[100_000, 100_000], [100_001, 100_000], [100_000, 100_001]];
+    let bounds = [3.0_f32, 10.0, 4.0, 16.0].map(f32::to_bits);
+    let dat = dat_v21_with_layers(&tiles.map(|tile| (tile, Some(bounds))), &["Ground"]);
+    let ground = ecosystem(&[("Ground", "cover.dds")]);
+    let catalog = format!(
+        "*BEGIN_WATERSHEETDATA *WATERSHEETDATA *INDEX 91 {WATER_SURFACE}
+         *ENDWATERSHEETDATA *END_WATERSHEETDATA"
+    );
+    let fixture = |catalog: &str| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("Ground.eco", ground.as_bytes()),
+            ("cover.dds", &solid_bc1(0xffff)),
+            ("dust.dds", &solid_bc1(0xffff)),
+            ("wind.dds", &solid_bc1(0xffff)),
+            ("water.dat", catalog.as_bytes()),
+        ])
+    };
+    let bake = |path: &std::path::Path, include_water_sheets| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tiles[0],
+                max: tiles[1],
+            },
+            17,
+            Q16PreviewOptions {
+                include_water_sheets,
+                ..Default::default()
+            },
+        )
+    };
+    let (tmp, path) = fixture(&catalog);
+    let plain = bake(&path, false).unwrap();
+    let water = bake(&path, true).unwrap();
+    assert!(plain.stats.water_sheets.is_none());
+    let stats = water.stats.water_sheets.as_ref().unwrap();
+    assert_eq!(stats.sheets, 2);
+    assert_eq!(stats.triangles, 4);
+    assert_eq!(stats.material_ids, [91]);
+    assert_ne!(plain.bake_revision, water.bake_revision);
+    assert_eq!(
+        water.material_profile,
+        StaticMaterialProfile::ScalarPbrHdrBlendV1
+    );
+
+    let glb = tmp.path().join("water.glb");
+    write_static_visual_with_pbr_bindings(
+        &water.scene,
+        &water.material_policy,
+        water.material_profile,
+        StaticPbrBindings {
+            emission: &Default::default(),
+            normal_textures: &water.normal_textures,
+        },
+        &water.bake_revision,
+        &glb,
+    )
+    .unwrap();
+    let (doc, buffers, _) = gltf::import(glb).unwrap();
+    let material = doc
+        .materials()
+        .find(|m| m.name() == Some("Water 91"))
+        .unwrap();
+    assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Blend);
+    assert!(material.double_sided());
+    let pbr = material.pbr_metallic_roughness();
+    assert_eq!(pbr.metallic_factor(), 0.0);
+    assert_eq!(pbr.roughness_factor(), 0.2);
+    assert_eq!(pbr.base_color_factor(), [0.25, 0.25, 0.25, 0.25 * 0.55]);
+    let sheets: Vec<_> = doc
+        .meshes()
+        .filter(|mesh| {
+            mesh.name()
+                .is_some_and(|name| name.starts_with("Water sheet "))
+        })
+        .collect();
+    assert_eq!(sheets.len(), 2);
+    for (index, mesh) in sheets.into_iter().enumerate() {
+        let primitive = mesh.primitives().next().unwrap();
+        assert_eq!(primitive.material().index(), material.index());
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+        let x = 64.0 * index as f32;
+        assert_eq!(
+            reader.read_positions().unwrap().collect::<Vec<_>>(),
+            [
+                [x + 3., 2., -4.],
+                [x + 10., 2., -4.],
+                [x + 10., 2., -16.],
+                [x + 3., 2., -16.]
+            ]
+        );
+        assert_eq!(
+            reader.read_normals().unwrap().collect::<Vec<_>>(),
+            [[0., 1., 0.]; 4]
+        );
+        assert_eq!(
+            reader
+                .read_indices()
+                .unwrap()
+                .into_u32()
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 0, 2, 3]
+        );
+    }
+    let (_tmp, missing) = fixture(&catalog.replace("*INDEX 91", "*INDEX 92"));
+    let error = bake(&missing, true).unwrap_err();
+    assert!(format!("{error:#}").contains("missing Water.dat index 91"));
+    assert!(bake(&missing, false).is_ok());
+}
+
+#[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,
