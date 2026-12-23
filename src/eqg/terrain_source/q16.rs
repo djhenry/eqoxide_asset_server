@@ -147,7 +147,9 @@ pub struct Q16PreviewOptions<'a> {
     pub include_object_groups: bool,
     /// Include marked DAT water surfaces in the selected tiles.
     pub include_water_sheets: bool,
-    /// Optional explicitly supplied DDS bindings for tiled water.
+    /// Include named Water.dat sheets intersecting the selected tile region.
+    pub include_named_water_sheets: bool,
+    /// Optional explicitly supplied DDS bindings for selected water surfaces.
     pub water_normals: Option<super::Q16WaterNormalOptions<'a>>,
     /// Explicit source for selected missing rigid-model texture members.
     pub model_texture_provider: Option<&'a super::Q16ModelTextureProvider>,
@@ -221,7 +223,9 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         "model texture provider requires at least one model placement option"
     );
     anyhow::ensure!(
-        options.water_normals.is_none() || options.include_water_sheets,
+        options.water_normals.is_none()
+            || options.include_water_sheets
+            || options.include_named_water_sheets,
         "water normals require the water sheet option"
     );
     let (_, preview) = inspect_q16(path, descriptor_member, |source, archive, limits| {
@@ -247,7 +251,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         } else {
             StaticMaterialPolicy::default()
         };
-        if options.include_water_sheets {
+        if options.include_water_sheets || options.include_named_water_sheets {
             stats.water_sheets = Some(super::water_preview::append(
                 source,
                 archive,
@@ -255,7 +259,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
                 &mut scene,
                 &mut material_policy,
                 &mut normal_textures,
-                options.water_normals,
+                &options,
             )?);
         }
         let material_profile = if scene
@@ -303,6 +307,9 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         }
         if options.include_water_sheets {
             revision.update(b"tiled-water-pbr-v1\0");
+        }
+        if options.include_named_water_sheets {
+            revision.update(b"named-water-pbr-v1\0");
         }
         if let Some(normals) = stats
             .water_sheets

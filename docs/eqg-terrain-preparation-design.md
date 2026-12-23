@@ -123,7 +123,7 @@ bounds and inline surface parameters. It requires ordered bounds, finite
 decimal values, and each observed surface property exactly once per entry.
 Texture paths are reported as written.
 
-### Tiled water visual preview
+### Water visual preview
 
 Add `--include-water-sheets` to `eqg_terrain_preview` to include marked tiles
 in the selected region. Each emits an independently sortable rectangle at its
@@ -132,6 +132,13 @@ glTF metallic-roughness material per resolved ID. It averages the two linear
 water color factors, multiplies the averaged alpha by 0.55, and uses metallic
 0 and roughness 0.2 with double-sided BLEND. These are static preview choices.
 The renderer uses the shared HDR transparency profile.
+
+Use `--include-named-water-sheets` to include the archive's named Water.dat
+rectangles. It works on its own or with `--include-water-sheets`. Named
+rectangles use the authored source-world XY and Z and their inline materials.
+Each rectangle is intersected with the selected tile envelope. The report
+lists the emitted named sheets in catalog order with their byte offsets and
+clipped bounds, and includes them in the total sheet and triangle counts.
 
 A wet selection requires an archive-local catalog and a matching index for
 each emitted sheet. This preview reports the catalog identity, sheet and
@@ -151,8 +158,8 @@ normal texture is sampled as linear RGB. Set `--water-normal-map-y` to
 `increasing-v` to flip green for source normals oriented that way. The
 default is `decreasing-v`. The report and bake revision record the orientation
 and digests of the used DDS inputs. The untextured preview keeps its original
-UVs and output format. Named sheets, animated ripples and swimming volumes
-remain separate work.
+UVs and output format. Animated ripples and swimming volumes remain separate
+work.
 
 ### Terrain collision inspection GLB
 

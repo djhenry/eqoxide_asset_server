@@ -1316,6 +1316,123 @@ fn q16_water_normal_preview_uses_explicit_dds_and_world_continuous_uvs() {
 }
 
 #[test]
+fn q16_named_water_preview_clips_inline_sheets_to_the_selected_tile_envelope() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
+        },
+        static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
+    };
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_layers(
+        &[(tile, Some([14.0_f32, 18.0, 9.0, 14.0].map(f32::to_bits)))],
+        &["Ground"],
+    );
+    let ground = ecosystem(&[("Ground", "cover.dds")]);
+    let catalog = format!(
+        "*BEGIN_WATERSHEETS
+         *WATERSHEET Shoal *MINX -8 *MAXX 70 *MINY 20 *MAXY 34 *ZHEIGHT -3
+         {WATER_SURFACE} *END_SHEET
+         *WATERSHEET Outside *MINX 64 *MAXX 80 *MINY 0 *MAXY 60 *ZHEIGHT 9
+         {WATER_SURFACE} *END_SHEET *END_WATERSHEETS
+         *BEGIN_WATERSHEETDATA *WATERSHEETDATA *INDEX 91 {WATER_SURFACE}
+         *ENDWATERSHEETDATA *END_WATERSHEETDATA"
+    );
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT_Q16),
+        ("Custom.dat", &dat),
+        ("Ground.eco", ground.as_bytes()),
+        ("cover.dds", &solid_bc1(0xffff)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", &solid_bc1(0xffff)),
+        ("water.dat", catalog.as_bytes()),
+    ]);
+    let bake = |include_water_sheets, include_named_water_sheets| {
+        build_q16_archive_visual_preview_with_options_53rz(
+            &path,
+            "Project.zon",
+            Q16PreviewRegion {
+                min: tile,
+                max: tile,
+            },
+            17,
+            Q16PreviewOptions {
+                include_water_sheets,
+                include_named_water_sheets,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let tiled = bake(true, false);
+    let named = bake(false, true);
+    let both = bake(true, true);
+    assert_ne!(named.bake_revision, tiled.bake_revision);
+    assert_ne!(both.bake_revision, named.bake_revision);
+    assert!(tiled.stats.water_sheets.unwrap().named_sheets.is_none());
+    let named_stats = named.stats.water_sheets.as_ref().unwrap();
+    assert_eq!(named_stats.sheets, 1);
+    assert!(named_stats.material_ids.is_empty());
+    let stats = both.stats.water_sheets.as_ref().unwrap();
+    assert_eq!((stats.sheets, stats.triangles), (2, 4));
+    assert_eq!(stats.material_ids, [91]);
+    let [sheet] = stats.named_sheets.as_deref().unwrap() else {
+        panic!("expected one named sheet intersecting the tile");
+    };
+    assert_eq!(sheet.name, "Shoal");
+    assert_eq!(
+        sheet.source_offset,
+        catalog.find("*WATERSHEET Shoal").unwrap()
+    );
+    assert_eq!(sheet.world_min_xy, [0.0, 20.0]);
+    assert_eq!(sheet.world_max_xy, [64.0, 34.0]);
+    assert_eq!(sheet.surface_z, -3.0);
+
+    let glb = tmp.path().join("named-water.glb");
+    write_static_visual_with_pbr_bindings(
+        &both.scene,
+        &both.material_policy,
+        both.material_profile,
+        StaticPbrBindings {
+            emission: &Default::default(),
+            normal_textures: &both.normal_textures,
+        },
+        &both.bake_revision,
+        &glb,
+    )
+    .unwrap();
+    let (doc, buffers, _) = gltf::import(glb).unwrap();
+    let mesh = doc
+        .meshes()
+        .find(|m| {
+            m.name()
+                .is_some_and(|name| name.starts_with("Named water sheet Shoal"))
+        })
+        .unwrap();
+    let primitive = mesh.primitives().next().unwrap();
+    assert_eq!(
+        primitive.material().alpha_mode(),
+        gltf::material::AlphaMode::Blend
+    );
+    assert!(primitive
+        .material()
+        .name()
+        .unwrap()
+        .starts_with("Named water Shoal"));
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+    assert_eq!(
+        reader.read_positions().unwrap().collect::<Vec<_>>(),
+        [
+            [0., -3., -20.],
+            [64., -3., -20.],
+            [64., -3., -34.],
+            [0., -3., -34.]
+        ]
+    );
+}
+
+#[test]
 fn q16_archive_reads_exact_v21_provider_and_preserves_rectangles_and_holes() {
     use eqoxide_asset_server::eqg::terrain_source::{
         inspect_q16_archive_terrain_53rz, prepare_explicit_q16_project_53rz,

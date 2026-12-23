@@ -27,6 +27,7 @@ impl From<NormalMapY> for Q16NormalMapY {
 
 /// Bake an explicitly selected q16-v21 terrain region as an offline PBR GLB.
 #[derive(Debug, Parser)]
+#[command(group(clap::ArgGroup::new("water_surfaces").args(["include_water_sheets", "include_named_water_sheets"]).multiple(true)))]
 struct Arguments {
     #[arg(long)]
     descriptor_member: String,
@@ -63,8 +64,11 @@ struct Arguments {
     /// Bake marked packed-DAT water sheets using editable blended PBR materials.
     #[arg(long)]
     include_water_sheets: bool,
+    /// Bake named archive-local Water.dat sheets clipped to the preview region.
+    #[arg(long)]
+    include_named_water_sheets: bool,
     /// Supply a DDS for a Water.dat reference as REFERENCE=FILE. Repeatable.
-    #[arg(long, requires = "include_water_sheets", value_parser = water_normal_map)]
+    #[arg(long, requires = "water_surfaces", value_parser = water_normal_map)]
     water_normal_map: Vec<Q16WaterNormalSource>,
     /// Declare source normal green orientation. Defaults to decreasing V when enabled.
     #[arg(long, value_enum, requires = "water_normal_map")]
@@ -155,6 +159,7 @@ fn main() -> Result<()> {
             include_direct_models: args.include_direct_models,
             include_object_groups: args.include_object_groups,
             include_water_sheets: args.include_water_sheets,
+            include_named_water_sheets: args.include_named_water_sheets,
             water_normals: (!args.water_normal_map.is_empty()).then_some(Q16WaterNormalOptions {
                 sources: &args.water_normal_map,
                 normal_map_y: args
