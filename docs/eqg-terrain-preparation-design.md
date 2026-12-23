@@ -121,9 +121,22 @@ handle explicitly.
 The report retains the named sheets in catalog order with their authored
 bounds and inline surface parameters. It requires ordered bounds, finite
 decimal values, and each observed surface property exactly once per entry.
-Texture paths are reported as written. Shared texture resolution, named
-sheet coordinate conversion, GLB export and swimming volumes remain separate
-work.
+Texture paths are reported as written.
+
+### Tiled water visual preview
+
+Add `--include-water-sheets` to `eqg_terrain_preview` to include marked tiles
+in the selected region. Each emits an independently sortable rectangle at its
+source-world height, using the usual GLB basis. The option shares one editable
+glTF metallic-roughness material per resolved ID. It averages the two linear
+water color factors, multiplies the averaged alpha by 0.55, and uses metallic
+0 and roughness 0.2 with double-sided BLEND. These are static preview choices.
+The renderer uses the shared HDR transparency profile.
+
+A wet selection requires an archive-local catalog and a matching index for
+each emitted sheet. This preview reports the catalog identity, sheet and triangle
+counts, and material IDs. Named sheets, normal maps, animated ripples and
+swimming volumes remain separate work.
 
 ### Terrain collision inspection GLB
 

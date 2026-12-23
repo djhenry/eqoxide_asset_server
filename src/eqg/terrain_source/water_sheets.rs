@@ -6,7 +6,9 @@ use super::{
     water_catalog::{self, WaterCatalog},
     Q16TerrainArchiveReport,
 };
+use crate::eqg::archive::Archive;
 use anyhow::{ensure, Context, Result};
+use libeq_eqg::terrain_dat::TileV21;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -79,14 +81,10 @@ pub fn inspect_q16_archive_water_catalog_53rz(
     descriptor: &str,
 ) -> Result<Q16WaterCatalogReport> {
     let (source, catalog) = inspect_water_sheets(path, descriptor, true)?;
-    let mut first_definition = BTreeMap::new();
-    if let Some(catalog) = &catalog {
-        for material in &catalog.indexed_materials {
-            first_definition
-                .entry(material.material_id)
-                .or_insert(material.source_offset);
-        }
-    }
+    let first_definition = catalog
+        .as_ref()
+        .map(WaterCatalog::first_materials)
+        .unwrap_or_default();
 
     let mut tile_counts = BTreeMap::new();
     for sheet in &source.water_sheets {
@@ -97,7 +95,7 @@ pub fn inspect_q16_archive_water_catalog_53rz(
         .map(|(material_id, tile_count)| TileWaterMaterial {
             material_id,
             tile_count,
-            catalog_offset: first_definition.get(&material_id).copied(),
+            catalog_offset: first_definition.get(&material_id).map(|m| m.source_offset),
         })
         .collect();
     Ok(Q16WaterCatalogReport {
@@ -120,43 +118,10 @@ fn inspect_water_sheets(
                 .dat
                 .tiles()
                 .iter()
-                .filter_map(|tile| {
-                    let extension = &tile.extension;
-                    let words = extension.rectangle_words?;
-                    let coordinate = tile.common.coordinates.map(|value| value as i32);
-                    Some(
-                        sheet(
-                            coordinate,
-                            extension,
-                            words,
-                            f32::from_bits(tile.common.prefix_words[0]),
-                            width,
-                        )
-                        .with_context(|| {
-                            format!(
-                                "water sheet at DAT byte {} in tile {coordinate:?}",
-                                extension.source_range.start
-                            )
-                        }),
-                    )
-                })
+                .filter_map(|tile| tile_sheet(tile, width))
                 .collect::<Result<Vec<_>>>()?;
-            let Some((member, _)) = archive.members.get("water.dat").cloned() else {
-                return Ok((None, water_sheets, None));
-            };
-            let bytes = archive.read(&member, MAX_WATER_CATALOG_BYTES)?;
-            let catalog = parse_catalog
-                .then(|| {
-                    water_catalog::read(&bytes)
-                        .with_context(|| format!("reading water catalog {member:?}"))
-                })
-                .transpose()?;
-            let water_dat = WaterCatalogSource {
-                member,
-                bytes: bytes.len(),
-                sha256: hex(Sha256::digest(bytes).into()),
-            };
-            Ok((Some(water_dat), water_sheets, catalog))
+            let (water_dat, catalog) = archive_catalog(archive, parse_catalog)?;
+            Ok((water_dat, water_sheets, catalog))
         })?;
     Ok((
         Q16WaterSheetReport {
@@ -167,6 +132,48 @@ fn inspect_water_sheets(
         },
         catalog,
     ))
+}
+
+pub(super) fn archive_catalog(
+    archive: &mut Archive,
+    parse: bool,
+) -> Result<(Option<WaterCatalogSource>, Option<WaterCatalog>)> {
+    let Some((member, _)) = archive.members.get("water.dat").cloned() else {
+        return Ok((None, None));
+    };
+    let bytes = archive.read(&member, MAX_WATER_CATALOG_BYTES)?;
+    let catalog = parse
+        .then(|| {
+            water_catalog::read(&bytes).with_context(|| format!("reading water catalog {member:?}"))
+        })
+        .transpose()?;
+    let source = WaterCatalogSource {
+        member,
+        bytes: bytes.len(),
+        sha256: hex(Sha256::digest(bytes).into()),
+    };
+    Ok((Some(source), catalog))
+}
+
+pub(super) fn tile_sheet(tile: &TileV21<'_>, width: f64) -> Option<Result<Q16WaterSheet>> {
+    let extension = &tile.extension;
+    let words = extension.rectangle_words?;
+    let coordinate = tile.common.coordinates.map(|value| value as i32);
+    Some(
+        sheet(
+            coordinate,
+            extension,
+            words,
+            f32::from_bits(tile.common.prefix_words[0]),
+            width,
+        )
+        .with_context(|| {
+            format!(
+                "water sheet at DAT byte {} in tile {coordinate:?}",
+                extension.source_range.start
+            )
+        }),
+    )
 }
 
 fn sheet(

@@ -51,6 +51,9 @@ struct Arguments {
     /// Bake local rigid child models from TOG placements in the selected DAT tiles.
     #[arg(long)]
     include_object_groups: bool,
+    /// Bake marked packed-DAT water sheets using editable blended PBR materials.
+    #[arg(long)]
+    include_water_sheets: bool,
     /// Supplemental PFS archive containing explicitly selected missing model textures.
     #[arg(long, requires = "model_texture_member")]
     model_texture_archive: Option<PathBuf>,
@@ -119,6 +122,7 @@ fn main() -> Result<()> {
             group_tile_textures: args.group_tile_textures,
             include_direct_models: args.include_direct_models,
             include_object_groups: args.include_object_groups,
+            include_water_sheets: args.include_water_sheets,
             model_texture_provider: texture_provider.as_ref(),
             normal_map_y: args.normal_map_y.map(|orientation| match orientation {
                 NormalMapY::DecreasingV => Q16NormalMapY::DecreasingV,
