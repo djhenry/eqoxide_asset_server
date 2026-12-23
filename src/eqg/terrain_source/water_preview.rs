@@ -2,7 +2,7 @@
 
 use super::{
     coverage::{Q16PreviewRegion, MAX_PREVIEW_TILES},
-    q16::{tile_world_origin, Q16PreviewInput},
+    q16::{tile_world_origin, Q16PreparedInput},
     water_catalog::WaterSurfaceParameters,
     water_normals::{WaterNormalBakeStats, WaterNormals},
     water_sheets::{archive_catalog, tile_sheet, WaterCatalogSource},
@@ -45,7 +45,7 @@ pub struct NamedWaterSheetBake {
 }
 
 pub(super) fn append(
-    source: &Q16PreviewInput<'_>,
+    source: &Q16PreparedInput<'_>,
     archive: &mut Archive,
     region: Q16PreviewRegion,
     scene: &mut StaticScene,

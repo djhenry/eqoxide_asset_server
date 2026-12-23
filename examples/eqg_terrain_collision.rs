@@ -1,16 +1,28 @@
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
-    eqg::terrain_source::{bake_q16_archive_collision_with_profile_53rz, Q16CollisionSelection},
+    eqg::terrain_source::{
+        bake_q16_archive_collision_with_dat_version_53rz, Q16CollisionSelection, Q16DatVersion,
+    },
     static_collision::CollisionGeometryProfile,
 };
 use std::{io::Write, path::PathBuf};
 
-/// Bake collision geometry for offline inspection of a q16 DAT v21 project.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Profile {
+    #[value(name = "q16-v20")]
+    Q16V20,
+    #[value(name = "q16-v21")]
+    Q16V21,
+}
+
+/// Bake collision geometry for offline inspection of a packed q16 project.
 #[derive(Debug, Parser)]
 struct Arguments {
     #[arg(long)]
     descriptor_member: String,
+    #[arg(long, value_enum, default_value = "q16-v21")]
+    profile: Profile,
     /// Include candidates from local rigid EQGM models placed by DAT section A.
     #[arg(long)]
     include_direct_models: bool,
@@ -37,12 +49,16 @@ fn main() -> Result<()> {
     } else {
         CollisionGeometryProfile::WorldF32
     };
-    let report = bake_q16_archive_collision_with_profile_53rz(
+    let report = bake_q16_archive_collision_with_dat_version_53rz(
         &args.archive,
         &args.descriptor_member,
         &args.output,
         selection,
         profile,
+        match args.profile {
+            Profile::Q16V20 => Q16DatVersion::V20,
+            Profile::Q16V21 => Q16DatVersion::V21,
+        },
     )?;
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, &report)?;

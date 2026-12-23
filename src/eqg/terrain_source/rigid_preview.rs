@@ -4,7 +4,7 @@ use super::{
     direct_placements::{direct_placement, parse_rigid_model},
     model_texture_provider::ModelTextureProvider,
     placement_sources::local_member,
-    q16::Q16PreviewInput,
+    q16::Q16PreparedInput,
     tog_placements, PlacementName, PreviewBakeStats, Q16PreviewOptions,
 };
 use crate::{
@@ -62,7 +62,7 @@ pub struct GroupModelBakeStats {
 }
 
 pub(super) fn append_models(
-    source: &Q16PreviewInput<'_>,
+    source: &Q16PreparedInput<'_>,
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
     options: &Q16PreviewOptions<'_>,

@@ -166,14 +166,14 @@ impl<'a> Q16Tiles<'a> {
     }
 }
 
-pub(super) struct Q16PreviewInput<'a> {
+pub(super) struct Q16PreparedInput<'a> {
     pub tiles: Q16Tiles<'a>,
     pub prepared: &'a [Q16PreparedTile],
     pub metadata: &'a Metadata<'a>,
     pub source_id: &'a [u8; 32],
 }
 
-impl<'a> Q16PreviewInput<'a> {
+impl<'a> Q16PreparedInput<'a> {
     fn new<Dat>(source: &'a TerrainSource<'a, Dat, Q16PreparedTile>, tiles: Q16Tiles<'a>) -> Self {
         Self {
             tiles,
@@ -285,7 +285,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         options.dat_version != Q16DatVersion::V20 || !options.include_water_sheets,
         "tiled water sheets require packed DAT v21"
     );
-    let bake = |source: Q16PreviewInput<'_>, archive: &mut Archive, limits: &ArchiveLimits| {
+    let bake = |source: Q16PreparedInput<'_>, archive: &mut Archive, limits: &ArchiveLimits| {
         let region = match selection {
             Q16PreviewSelection::Region(region) => region,
             Q16PreviewSelection::WholeProject => {
@@ -404,24 +404,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
             normal_textures,
         })
     };
-    let (_, preview) = match options.dat_version {
-        Q16DatVersion::V20 => {
-            inspect_q16_v20(path, descriptor_member, |source, archive, limits| {
-                bake(
-                    Q16PreviewInput::new(source, Q16Tiles::V20(source.dat.tiles())),
-                    archive,
-                    limits,
-                )
-            })
-        }
-        Q16DatVersion::V21 => inspect_q16(path, descriptor_member, |source, archive, limits| {
-            bake(
-                Q16PreviewInput::new(source, Q16Tiles::V21(source.dat.tiles())),
-                archive,
-                limits,
-            )
-        }),
-    }?;
+    let (_, preview) = inspect_q16_by_version(path, descriptor_member, options.dat_version, bake)?;
     Ok(preview)
 }
 
@@ -636,6 +619,32 @@ fn inspect_q16_archive_coverage(
         materials,
         coverage,
     })
+}
+
+pub(super) fn inspect_q16_by_version<T>(
+    path: &Path,
+    descriptor_member: &str,
+    version: Q16DatVersion,
+    inspect: impl FnOnce(Q16PreparedInput<'_>, &mut Archive, &ArchiveLimits) -> anyhow::Result<T>,
+) -> anyhow::Result<(Q16TerrainArchiveReport, T)> {
+    match version {
+        Q16DatVersion::V20 => {
+            inspect_q16_v20(path, descriptor_member, |source, archive, limits| {
+                inspect(
+                    Q16PreparedInput::new(source, Q16Tiles::V20(source.dat.tiles())),
+                    archive,
+                    limits,
+                )
+            })
+        }
+        Q16DatVersion::V21 => inspect_q16(path, descriptor_member, |source, archive, limits| {
+            inspect(
+                Q16PreparedInput::new(source, Q16Tiles::V21(source.dat.tiles())),
+                archive,
+                limits,
+            )
+        }),
+    }
 }
 
 pub(super) fn inspect_q16<T>(

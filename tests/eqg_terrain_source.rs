@@ -625,6 +625,14 @@ fn dat_v21_with_layers(tiles: &[([i32; 2], Option<[u32; 4]>)], names: &[&str]) -
     dat_v21_with_heights(tiles, names, |_, _, _| 5.0)
 }
 
+fn single_unmarked_q16_dat_v20(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes[..4].copy_from_slice(&20_u32.to_le_bytes());
+    let extension_start = 12 + b"v21-header\0".len() + 4 + 12 + 3 * 289 * 4 + 256 + 4;
+    assert_eq!(bytes[extension_start + 4], 0);
+    bytes.drain(extension_start..extension_start + 5);
+    bytes
+}
+
 fn dat_v21_with_heights(
     tiles: &[([i32; 2], Option<[u32; 4]>)],
     names: &[&str],
@@ -1441,10 +1449,7 @@ fn q16_packed_v20_uses_shared_preview_geometry_and_named_water() {
 
     let tile = [100_000, 100_000];
     let v21 = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
-    let mut v20 = v21.clone();
-    v20[..4].copy_from_slice(&20_u32.to_le_bytes());
-    let extension_start = 12 + b"v21-header\0".len() + 4 + 12 + 3 * 289 * 4 + 256 + 4;
-    v20.drain(extension_start..extension_start + 5);
+    let v20 = single_unmarked_q16_dat_v20(v21.clone());
     let ground = ecosystem(&[("Ground", "cover.dds")]);
     let catalog = format!(
         "*BEGIN_WATERSHEETS *WATERSHEET Pond *MINX -4 *MAXX 38
@@ -3083,6 +3088,87 @@ fn q16_direct_collision_uses_source_flags_and_shares_unscaled_model_positions() 
         .iter()
         .any(|cap| cap == LOCAL_TRIANGLES_CAPABILITY));
     assert_eq!(retained.direct_models.unwrap().instanced_triangles, 2);
+}
+
+#[test]
+fn q16_v20_collision_reuses_terrain_and_rigid_geometry() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            bake_q16_archive_collision_with_dat_version_53rz, Q16CollisionSelection, Q16DatVersion,
+        },
+        static_collision::{CollisionGeometryProfile, LOCAL_TRIANGLES_CAPABILITY},
+    };
+
+    let v21 = dat_v21_with_preview_placements([100_000, 100_000], &["Ledger"], b"Scene");
+    let v20 = single_unmarked_q16_dat_v20(v21.clone());
+    let model = authored_preview_cutout();
+    let group = b"*BEGIN_OBJECTGROUP
+*BEGIN_OBJECT *NAME ledger *POSITION 2 3 4 *ROTATION 0 0 0 *SCALE 2
+*FILE LIT missing-light.lit *END_OBJECT *END_OBJECTGROUP";
+    let fixture = |dat: &[u8]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", dat),
+            ("Ledger.MOD", &model),
+            ("Scene.TOG", group),
+        ])
+    };
+    let (temp, path20) = fixture(&v20);
+    let (_other, path21) = fixture(&v21);
+    let output20 = temp.path().join("version20.glb");
+    let output21 = temp.path().join("version21.glb");
+    let bake = |input, output, version| {
+        bake_q16_archive_collision_with_dat_version_53rz(
+            input,
+            "Project.zon",
+            output,
+            Q16CollisionSelection::TerrainWithDirectModelsAndGroups,
+            CollisionGeometryProfile::LocalTriangles,
+            version,
+        )
+    };
+    let report20 = bake(&path20, &output20, Q16DatVersion::V20).unwrap();
+    let report21 = bake(&path21, &output21, Q16DatVersion::V21).unwrap();
+    assert_eq!(report20.terrain.dat_version, 20);
+    assert_eq!(report20.collision_triangles, 510);
+    assert_eq!(report20.collision_triangles, report21.collision_triangles);
+    assert_ne!(report20.bake_revision, report21.bake_revision);
+    assert_eq!(report20.direct_models.unwrap().instances, 1);
+    assert_eq!(report20.object_groups.unwrap().children.instances, 1);
+    assert!(report20
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == LOCAL_TRIANGLES_CAPABILITY));
+
+    let (doc20, buffers20, _) = gltf::import(&output20).unwrap();
+    let (doc21, buffers21, _) = gltf::import(&output21).unwrap();
+    assert_eq!(doc20.meshes().len(), 2);
+    assert_eq!(doc20.meshes().len(), doc21.meshes().len());
+    assert_eq!(doc20.nodes().len(), 3);
+    assert_eq!(doc20.nodes().len(), doc21.nodes().len());
+    for (left, right) in doc20.meshes().zip(doc21.meshes()) {
+        let left = left.primitives().next().unwrap();
+        let right = right.primitives().next().unwrap();
+        let left = left.reader(|buffer| Some(&buffers20[buffer.index()].0));
+        let right = right.reader(|buffer| Some(&buffers21[buffer.index()].0));
+        assert!(left
+            .read_positions()
+            .unwrap()
+            .eq(right.read_positions().unwrap()));
+        assert!(left
+            .read_indices()
+            .unwrap()
+            .into_u32()
+            .eq(right.read_indices().unwrap().into_u32()));
+    }
+    for (left, right) in doc20.nodes().zip(doc21.nodes()) {
+        assert_eq!(left.transform().matrix(), right.transform().matrix());
+    }
+    let previous = std::fs::read(&output20).unwrap();
+    let error = bake(&path21, &output20, Q16DatVersion::V20).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported packed DAT version 21"));
+    assert_eq!(std::fs::read(&output20).unwrap(), previous);
 }
 
 #[test]

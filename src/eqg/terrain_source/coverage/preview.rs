@@ -12,7 +12,7 @@ use crate::{
         terrain_initial_load::Q16PreparedTile,
         terrain_source::{
             materials::{bind_materials_for, CoverMapBindings, Q16CoverMapAlias},
-            q16::{tile_world_origin, Q16PreviewInput},
+            q16::{tile_world_origin, Q16PreparedInput},
             Q16NormalMapY, Q16PreviewOptions,
         },
     },
@@ -169,7 +169,7 @@ impl SharedTextures {
 }
 
 pub(in crate::eqg::terrain_source) fn build_preview_scene(
-    source: &Q16PreviewInput<'_>,
+    source: &Q16PreparedInput<'_>,
     limits: &ArchiveLimits,
     region: Q16PreviewRegion,
     side: u32,
