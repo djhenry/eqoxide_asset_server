@@ -2,15 +2,16 @@ use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::eqg::terrain_source::{
     inspect_archive_direct_placements_53rz, inspect_archive_group_placements_53rz,
-    inspect_archive_placement_sources_53rz, inspect_archive_terrain_53rz,
-    inspect_q16_archive_base_coverage_53rz, inspect_q16_archive_diffuse_boundary_53rz,
-    inspect_q16_archive_direct_placements_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
-    inspect_q16_archive_group_placements_53rz, inspect_q16_archive_materials_53rz,
-    inspect_q16_archive_normal_sources_53rz, inspect_q16_archive_overlay_boundary_coverage_53rz,
-    inspect_q16_archive_placement_sources_53rz, inspect_q16_archive_shared_boundary_coverage_53rz,
+    inspect_archive_materials_53rz, inspect_archive_placement_sources_53rz,
+    inspect_archive_terrain_53rz, inspect_q16_archive_base_coverage_53rz,
+    inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_direct_placements_53rz,
+    inspect_q16_archive_filtered_diffuse_boundary_53rz, inspect_q16_archive_group_placements_53rz,
+    inspect_q16_archive_materials_53rz, inspect_q16_archive_normal_sources_53rz,
+    inspect_q16_archive_overlay_boundary_coverage_53rz, inspect_q16_archive_placement_sources_53rz,
+    inspect_q16_archive_shared_boundary_coverage_53rz,
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
     inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
-    inspect_q16_v20_archive_terrain_53rz,
+    inspect_q16_v20_archive_materials_53rz, inspect_q16_v20_archive_terrain_53rz,
 };
 use std::{io::Write, path::PathBuf};
 
@@ -21,7 +22,7 @@ struct Arguments {
     descriptor_member: String,
     #[arg(long, value_enum, default_value = "q32-v20")]
     profile: Profile,
-    /// Resolve material providers for the q16-v21 inspection profile.
+    /// Resolve ecosystem and material providers for the selected profile.
     #[arg(long)]
     materials: bool,
     /// Inspect direct model and object-group provider candidates in this archive.
@@ -130,6 +131,13 @@ fn main() -> Result<()> {
         writeln!(stdout)?;
         return Ok(());
     }
+    anyhow::ensure!(
+        matches!(args.profile, Profile::Q16V21)
+            || !(args.normal_sources
+                || args.base_coverage_grid.is_some()
+                || args.overlay_boundary_grid.is_some()),
+        "normal and coverage diagnostics require --profile q16-v21"
+    );
     let report = match (args.profile, args.materials, args.base_coverage_grid) {
         (Profile::Q32V20, false, _) if args.placement_sources => serde_json::to_vec(
             &inspect_archive_placement_sources_53rz(&args.archive, &args.descriptor_member)?,
@@ -137,8 +145,14 @@ fn main() -> Result<()> {
         (Profile::Q16V21, false, _) if args.placement_sources => serde_json::to_vec(
             &inspect_q16_archive_placement_sources_53rz(&args.archive, &args.descriptor_member)?,
         )?,
-        (Profile::Q32V20, true, _) => anyhow::bail!("--materials requires --profile q16-v21"),
-        (Profile::Q16V20, true, _) => anyhow::bail!("--materials requires --profile q16-v21"),
+        (Profile::Q32V20, true, _) => serde_json::to_vec(&inspect_archive_materials_53rz(
+            &args.archive,
+            &args.descriptor_member,
+        )?)?,
+        (Profile::Q16V20, true, _) => serde_json::to_vec(&inspect_q16_v20_archive_materials_53rz(
+            &args.archive,
+            &args.descriptor_member,
+        )?)?,
         (Profile::Q16V20, false, _) if args.placement_sources => {
             anyhow::bail!("--placement-sources is unavailable for q16-v20")
         }

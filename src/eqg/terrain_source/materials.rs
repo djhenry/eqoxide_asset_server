@@ -1,13 +1,15 @@
-//! Resolve the material sources for the packed q16 terrain inspection profile.
+//! Resolve the material sources for packed terrain.
 
+use super::{inspect_q32, TerrainArchiveReport};
 use crate::eqg::archive::{safe_name, Archive, ArchiveLimits};
 use anyhow::{anyhow, ensure, Context, Result};
 use libeq_eqg::{
     ecosystem::{self, Part, RecordKind},
-    terrain_dat::{PackedV21, Tile},
+    terrain_dat::Tile,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 const MAX_ECO_BYTES: usize = 64 * 1024;
 const MAX_ECOSYSTEMS: usize = 256;
@@ -92,6 +94,29 @@ pub struct TerrainMaterialSources {
     pub tiles: Vec<TileMaterialSources>,
 }
 
+/// Geometry and material source bindings from one archive snapshot.
+#[derive(Debug, Serialize)]
+pub struct TerrainMaterialReport<T> {
+    pub schema: &'static str,
+    pub terrain: T,
+    pub materials: TerrainMaterialSources,
+}
+
+/// Bind ordered terrain material sources from a packed q32/v20 archive.
+pub fn inspect_archive_materials_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> Result<TerrainMaterialReport<TerrainArchiveReport>> {
+    let (terrain, materials) = inspect_q32(path, descriptor_member, |source, archive, limits| {
+        bind_materials(source.dat.tiles().iter(), archive, limits)
+    })?;
+    Ok(TerrainMaterialReport {
+        schema: "eqg-terrain-q32-v20-material-sources-v1",
+        terrain,
+        materials,
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct EcosystemSource {
     pub member: String,
@@ -143,13 +168,13 @@ pub struct TileLayerSource {
     pub coverage_resolution: Option<u32>,
 }
 
-pub(super) fn bind_materials(
-    dat: &PackedV21<'_>,
+pub(super) fn bind_materials<'a>(
+    tiles: impl ExactSizeIterator<Item = &'a Tile<'a>>,
     archive: &mut Archive,
     limits: &ArchiveLimits,
 ) -> Result<TerrainMaterialSources> {
     bind_materials_for(
-        dat.tiles().iter().map(|tile| &tile.common),
+        tiles,
         archive,
         limits,
         &mut CoverMapBindings::default(),
