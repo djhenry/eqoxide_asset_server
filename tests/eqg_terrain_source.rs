@@ -1675,6 +1675,69 @@ fn ecosystem(layers: &[(&str, &str)]) -> String {
 }
 
 #[test]
+fn packed_v20_profiles_bind_the_same_material_sources_as_q16_v21() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        inspect_archive_materials_53rz, inspect_q16_archive_materials_53rz,
+        inspect_q16_v20_archive_materials_53rz,
+    };
+
+    let tile = [100_000, 100_000];
+    let q16_v21 = dat_v21_with_layers(&[(tile, None)], &["ZBase", "Overlay"]);
+    let q16_v20 = single_unmarked_q16_dat_v20(q16_v21.clone());
+    let mut q32_v20 = dat(&[(tile, 12., 0)]);
+    // A packed v20 tile ends with the layer count followed by four section
+    // counts when it has no material layers or placements.
+    let layer_count = q32_v20.len() - 5 * 4;
+    q32_v20.splice(
+        layer_count..layer_count + 4,
+        b"\x02\0\0\0ZBase\0Overlay\0\x02\0\0\0\0\x40\x80\xff"
+            .iter()
+            .copied(),
+    );
+    let base = ecosystem(&[("Sand", "Cover.DDS")]);
+    let overlay = ecosystem(&[("Dust", "Ridge.dds")]);
+    let pack = |project: &[u8], dat: &[u8]| {
+        archive(&[
+            ("Entry.zon", project),
+            ("Custom.dat", dat),
+            ("ZBase.eco", base.as_bytes()),
+            ("Overlay.eco", overlay.as_bytes()),
+            ("cover.dds", b"cover"),
+            ("Ridge.dds", b"ridge"),
+            ("dust.dds", b"detail"),
+            ("wind.dds", b"normal"),
+        ])
+    };
+    let (_q32_dir, q32) = pack(PROJECT, &q32_v20);
+    let (_q16_v20_dir, q16_v20) = pack(PROJECT_Q16, &q16_v20);
+    let (_q16_v21_dir, q16_v21) = pack(PROJECT_Q16, &q16_v21);
+    let q32_report = inspect_archive_materials_53rz(&q32, "Entry.zon").unwrap();
+    let q16_v20_report = inspect_q16_v20_archive_materials_53rz(&q16_v20, "Entry.zon").unwrap();
+    let q16_v21_report = inspect_q16_archive_materials_53rz(&q16_v21, "Entry.zon").unwrap();
+    assert_eq!(q32_report.schema, "eqg-terrain-q32-v20-material-sources-v1");
+    assert_eq!(
+        q16_v20_report.schema,
+        "eqg-terrain-q16-v20-material-sources-v1"
+    );
+    assert_eq!(q16_v20_report.terrain.dat_version, 20);
+    assert_eq!(q32_report.terrain.counted_tiles, 1);
+    assert_eq!(
+        q32_report.materials.tiles[0].layers[1].coverage_resolution,
+        Some(2)
+    );
+    let expected = serde_json::to_value(q16_v21_report.materials).unwrap();
+    assert_eq!(
+        serde_json::to_value(q32_report.materials).unwrap(),
+        expected
+    );
+    assert_eq!(
+        serde_json::to_value(q16_v20_report.materials).unwrap(),
+        expected
+    );
+    assert!(inspect_q16_v20_archive_materials_53rz(&q16_v21, "Entry.zon").is_err());
+}
+
+#[test]
 fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
 

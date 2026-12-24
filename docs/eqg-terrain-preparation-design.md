@@ -298,9 +298,9 @@ subset.
 
 ### Material source inspection
 
-Add `--materials` to the `--profile q16-v21` invocation to bind the
-DAT layers to the same archive's ecosystem definitions. The material
-report includes the original geometry report, a catalog of referenced
+Use `--materials` with `q32-v20`, `q16-v20`, or `q16-v21` to bind
+the DAT layers to the same archive's ecosystem definitions.
+The report includes the original geometry report, a catalog of referenced
 ecosystems and the ordered catalog indices for each tile. The first
 tile layer supplies the base ecosystem. Later entries record the source
 coverage grid size. Lookups use the archive's unique ASCII
@@ -318,7 +318,7 @@ material weights, mesh UVs and preview rendering are later stages.
 
 ### Normal texture source inspection
 
-Add `--normal-sources` to the q16 materials invocation to decode the
+Add `--normal-sources` to the q16-v21 materials invocation to decode the
 distinct bound ECO normal DDS providers. The report lists the DDS format,
 dimensions, and decoded RGBA ranges at the base level. It counts blue
 samples below the encoded tangent-plane midpoint and XY samples outside

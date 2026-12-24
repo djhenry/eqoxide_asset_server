@@ -3,7 +3,9 @@ use super::coverage::{
     BaseTerrainCoverage, DiffuseBoundaryCoverage, DiffuseProbe, DiffuseSampling,
     OverlayBoundaryCoverage, PreviewBakeStats, Q16PreviewRegion, SharedBoundaryCoverage,
 };
-use super::materials::{bind_materials, Q16CoverMapAlias, TerrainMaterialSources};
+use super::materials::{
+    bind_materials, Q16CoverMapAlias, TerrainMaterialReport, TerrainMaterialSources,
+};
 use super::normal_sources::{inspect_normal_sources, NormalTextureSource};
 use super::{
     bind_explicit, dat_limits, decode_tiles, finish_source, inspect_archive, invalid, summarize,
@@ -56,12 +58,7 @@ pub struct Q16TerrainArchiveReport {
 }
 
 /// Geometry and material source bindings from one archive snapshot.
-#[derive(Debug, Serialize)]
-pub struct Q16TerrainMaterialReport {
-    pub schema: &'static str,
-    pub terrain: Q16TerrainArchiveReport,
-    pub materials: TerrainMaterialSources,
-}
+pub type Q16TerrainMaterialReport = TerrainMaterialReport<Q16TerrainArchiveReport>;
 
 /// Bound normal resources and decoded base-level channel statistics.
 #[derive(Debug, Serialize)]
@@ -452,10 +449,30 @@ pub fn inspect_q16_archive_materials_53rz(
     descriptor_member: &str,
 ) -> anyhow::Result<Q16TerrainMaterialReport> {
     let (terrain, materials) = inspect_q16(path, descriptor_member, |source, archive, limits| {
-        bind_materials(&source.dat, archive, limits)
+        bind_materials(
+            source.dat.tiles().iter().map(|tile| &tile.common),
+            archive,
+            limits,
+        )
     })?;
     Ok(Q16TerrainMaterialReport {
         schema: "eqg-terrain-q16-v21-material-sources-v1",
+        terrain,
+        materials,
+    })
+}
+
+/// Bind the ordered DAT layers from a packed q16/v20 archive.
+pub fn inspect_q16_v20_archive_materials_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<Q16TerrainMaterialReport> {
+    let (terrain, materials) =
+        inspect_q16_v20(path, descriptor_member, |source, archive, limits| {
+            bind_materials(source.dat.tiles().iter(), archive, limits)
+        })?;
+    Ok(Q16TerrainMaterialReport {
+        schema: "eqg-terrain-q16-v20-material-sources-v1",
         terrain,
         materials,
     })
@@ -468,7 +485,11 @@ pub fn inspect_q16_archive_normal_sources_53rz(
 ) -> anyhow::Result<Q16TerrainNormalSourceReport> {
     let (terrain, (materials, normal_sources)) =
         inspect_q16(path, descriptor_member, |source, archive, limits| {
-            let materials = bind_materials(&source.dat, archive, limits)?;
+            let materials = bind_materials(
+                source.dat.tiles().iter().map(|tile| &tile.common),
+                archive,
+                limits,
+            )?;
             let normal_sources = inspect_normal_sources(&materials, archive)?;
             Ok((materials, normal_sources))
         })?;
@@ -573,7 +594,11 @@ fn inspect_q16_overlay_boundary(
     validate_side(side)?;
     let (terrain, (materials, overlay_boundary, diffuse)) =
         inspect_q16(path, descriptor_member, |source, archive, limits| {
-            let materials = bind_materials(&source.dat, archive, limits)?;
+            let materials = bind_materials(
+                source.dat.tiles().iter().map(|tile| &tile.common),
+                archive,
+                limits,
+            )?;
             let mut probe = sampling
                 .map(|sampling| DiffuseProbe::new(&materials, archive, sampling))
                 .transpose()?;
@@ -606,7 +631,11 @@ fn inspect_q16_archive_coverage(
     validate_side(side)?;
     let (terrain, (materials, coverage)) =
         inspect_q16(path, descriptor_member, |source, archive, limits| {
-            let materials = bind_materials(&source.dat, archive, limits)?;
+            let materials = bind_materials(
+                source.dat.tiles().iter().map(|tile| &tile.common),
+                archive,
+                limits,
+            )?;
             let coverage = inspect_base_coverage(
                 &source.prepared,
                 source.metadata.units.value,
