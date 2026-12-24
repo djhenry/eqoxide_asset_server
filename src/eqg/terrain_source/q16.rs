@@ -1,7 +1,8 @@
 use super::coverage::{
     build_preview_scene, inspect_base_coverage, inspect_overlay_boundaries, validate_side,
     BaseTerrainCoverage, DiffuseBoundaryCoverage, DiffuseProbe, DiffuseSampling,
-    OverlayBoundaryCoverage, PreviewBakeStats, Q16PreviewRegion, SharedBoundaryCoverage,
+    OverlayBoundaryCoverage, PreviewBakeStats, PreviewTerrain, Q16PreviewRegion,
+    SharedBoundaryCoverage, TerrainTextureOptions,
 };
 use super::materials::{
     bind_materials, Q16CoverMapAlias, TerrainMaterialReport, TerrainMaterialSources,
@@ -13,10 +14,13 @@ use super::{
     SourceLimits, TerrainArchiveReport, TerrainSource, TILE_COORDINATE_BIAS,
 };
 use crate::eqg::archive::{Archive, ArchiveLimits};
-use crate::eqg::terrain_initial_load::{prepare_q16_initial_load_53rz, Q16PreparedTile};
+use crate::eqg::terrain_initial_load::{
+    prepare_q16_initial_load_53rz, PreparedTile, Q16PreparedTile,
+};
 use crate::static_scene::{
     StaticAlphaMode, StaticMaterialPolicy, StaticMaterialProfile, StaticNormalTexture, StaticScene,
 };
+use anyhow::Context;
 use libeq_eqg::{terrain_dat, terrain_project};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
@@ -105,7 +109,7 @@ pub struct Q16TerrainDiffuseBoundaryReport {
 
 /// Bounded source-independent preview scene and the revision for its GLB.
 #[derive(Debug)]
-pub struct Q16TerrainVisualPreview {
+pub struct TerrainVisualPreview {
     pub scene: StaticScene,
     pub bake_revision: String,
     pub stats: PreviewBakeStats,
@@ -113,6 +117,8 @@ pub struct Q16TerrainVisualPreview {
     pub material_policy: StaticMaterialPolicy,
     pub material_profile: StaticMaterialProfile,
 }
+
+pub type Q16TerrainVisualPreview = TerrainVisualPreview;
 
 /// Direction of positive green in the source normal DDS relative to its V coordinate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -124,9 +130,30 @@ pub enum Q16NormalMapY {
 
 /// Select explicit bounds or all tiles in the prepared DAT.
 #[derive(Debug, Clone, Copy)]
-pub enum Q16PreviewSelection {
+pub enum TerrainPreviewSelection {
     Region(Q16PreviewRegion),
     WholeProject,
+}
+
+pub type Q16PreviewSelection = TerrainPreviewSelection;
+
+impl TerrainPreviewSelection {
+    pub(super) fn resolve<const Q: usize, const SIDE: usize, const NODES: usize>(
+        self,
+        prepared: &[PreparedTile<Q, SIDE, NODES>],
+    ) -> anyhow::Result<Q16PreviewRegion> {
+        match self {
+            Self::Region(region) => Ok(region),
+            Self::WholeProject => {
+                let bounds = tile_bounds(prepared)
+                    .context("terrain preview project contains no DAT tiles")?;
+                Ok(Q16PreviewRegion {
+                    min: bounds.min,
+                    max: bounds.max,
+                })
+            }
+        }
+    }
 }
 
 /// Select the packed terrain version independently of the q16 project descriptor.
@@ -138,12 +165,12 @@ pub enum Q16DatVersion {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Q16Tiles<'a> {
+pub(super) enum PackedTiles<'a> {
     V20(&'a [terrain_dat::Tile<'a>]),
     V21(&'a [terrain_dat::TileV21<'a>]),
 }
 
-impl<'a> Q16Tiles<'a> {
+impl<'a> PackedTiles<'a> {
     pub(super) fn common(self) -> impl ExactSizeIterator<Item = &'a terrain_dat::Tile<'a>> + Clone {
         let len = match self {
             Self::V20(tiles) => tiles.len(),
@@ -164,14 +191,17 @@ impl<'a> Q16Tiles<'a> {
 }
 
 pub(super) struct Q16PreparedInput<'a> {
-    pub tiles: Q16Tiles<'a>,
+    pub tiles: PackedTiles<'a>,
     pub prepared: &'a [Q16PreparedTile],
     pub metadata: &'a Metadata<'a>,
     pub source_id: &'a [u8; 32],
 }
 
 impl<'a> Q16PreparedInput<'a> {
-    fn new<Dat>(source: &'a TerrainSource<'a, Dat, Q16PreparedTile>, tiles: Q16Tiles<'a>) -> Self {
+    fn new<Dat>(
+        source: &'a TerrainSource<'a, Dat, Q16PreparedTile>,
+        tiles: PackedTiles<'a>,
+    ) -> Self {
         Self {
             tiles,
             prepared: &source.prepared,
@@ -283,20 +313,26 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         "tiled water sheets require packed DAT v21"
     );
     let bake = |source: Q16PreparedInput<'_>, archive: &mut Archive, limits: &ArchiveLimits| {
-        let region = match selection {
-            Q16PreviewSelection::Region(region) => region,
-            Q16PreviewSelection::WholeProject => {
-                let bounds = tile_bounds(source.prepared).ok_or_else(|| {
-                    anyhow::anyhow!("terrain preview project contains no DAT tiles")
-                })?;
-                Q16PreviewRegion {
-                    min: bounds.min,
-                    max: bounds.max,
-                }
-            }
+        let region = selection.resolve(source.prepared)?;
+        let textures = TerrainTextureOptions {
+            cover_map_aliases: options.cover_map_aliases,
+            normal_map_y: options.normal_map_y,
+            shared_tile_textures: options.shared_tile_textures,
+            group_tile_textures: options.group_tile_textures,
         };
-        let (mut scene, mut stats, mut normal_textures) =
-            build_preview_scene(&source, limits, region, side, archive, &options)?;
+        let (mut scene, mut stats, mut normal_textures) = build_preview_scene(
+            PreviewTerrain {
+                tiles: source.tiles,
+                prepared: source.prepared,
+                units: source.metadata.units.value,
+                authored_heights: false,
+            },
+            limits,
+            region,
+            side,
+            archive,
+            textures,
+        )?;
         let mut material_policy = if options.include_direct_models || options.include_object_groups
         {
             super::rigid_preview::append_models(
@@ -333,32 +369,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         revision.update(archive.snapshot.hash.as_bytes());
         revision.update(source.source_id);
         revision.update(&side.to_le_bytes());
-        for coordinate in region.min.into_iter().chain(region.max) {
-            revision.update(&coordinate.to_le_bytes());
-        }
-        if stats.base_layer_fill_texels.is_some() {
-            revision.update(b"first-base-layer-background-v1\0");
-        }
-        for alias in &stats.cover_map_aliases {
-            revision.update(b"cover-map-alias\0");
-            for member in [&alias.requested, &alias.provider] {
-                revision.update(&(member.len() as u32).to_le_bytes());
-                revision.update(member.as_bytes());
-            }
-        }
-        if let Some(orientation) = options.normal_map_y {
-            revision.update(b"rgb-normal-texture-v1\0");
-            revision.update(match orientation {
-                Q16NormalMapY::DecreasingV => b"decreasing-v",
-                Q16NormalMapY::IncreasingV => b"increasing-v",
-            });
-        }
-        if options.shared_tile_textures {
-            revision.update(b"shared-tile-textures-v1\0");
-        }
-        if options.group_tile_textures {
-            revision.update(b"group-tile-textures-v1\0");
-        }
+        textures.update_revision(&mut revision, &stats);
         if options.include_direct_models {
             revision.update(b"direct-rigid-models-v1\0");
         }
@@ -663,7 +674,7 @@ pub(super) fn inspect_q16_by_version<T>(
         Q16DatVersion::V20 => {
             inspect_q16_v20(path, descriptor_member, |source, archive, limits| {
                 inspect(
-                    Q16PreparedInput::new(source, Q16Tiles::V20(source.dat.tiles())),
+                    Q16PreparedInput::new(source, PackedTiles::V20(source.dat.tiles())),
                     archive,
                     limits,
                 )
@@ -671,7 +682,7 @@ pub(super) fn inspect_q16_by_version<T>(
         }
         Q16DatVersion::V21 => inspect_q16(path, descriptor_member, |source, archive, limits| {
             inspect(
-                Q16PreparedInput::new(source, Q16Tiles::V21(source.dat.tiles())),
+                Q16PreparedInput::new(source, PackedTiles::V21(source.dat.tiles())),
                 archive,
                 limits,
             )
@@ -848,7 +859,7 @@ fn prepare_common<'a>(
     let bounds = source_xy_bounds(
         &prepared,
         bound.project.metadata.tile_width,
-        authored_extents,
+        Some(authored_extents),
     )?;
     Ok((prepared, authored_extents, bounds))
 }
@@ -874,15 +885,15 @@ pub(super) fn extents(
     Ok(values)
 }
 
-fn source_xy_bounds(
-    prepared: &[Q16PreparedTile],
+pub(super) fn source_xy_bounds<const Q: usize, const SIDE: usize, const NODES: usize>(
+    prepared: &[PreparedTile<Q, SIDE, NODES>],
     tile_width: f32,
-    authored: ProjectExtents,
+    authored: Option<ProjectExtents>,
 ) -> Result<Option<SourceXyBounds>, SourceError> {
     let Some(bounds) = tile_bounds(prepared) else {
         return Ok(None);
     };
-    // Project admission supplies positive integer units and q16.
+    // Project admission supplies positive integer units.
     // The preparation pass restricts the coordinate inputs to +/-200000.
     let width = tile_width as i64;
     let min = bounds
@@ -900,7 +911,9 @@ fn source_xy_bounds(
                 reason: "horizontal tile positions exceed the exact binary32 integer interval",
             });
         }
-        if (low as f64) < authored.min[axis] || (high as f64) > authored.max[axis] {
+        if authored.is_some_and(|bounds| {
+            (low as f64) < bounds.min[axis] || (high as f64) > bounds.max[axis]
+        }) {
             return Err(SourceError::WorldBounds {
                 reason: "tile envelope is outside the authored horizontal extents",
             });
@@ -909,7 +922,7 @@ fn source_xy_bounds(
     Ok(Some(SourceXyBounds { min, max }))
 }
 
-/// Source-world origin on the admitted q16 project's exact integer lattice.
+/// Source-world origin on the admitted project's exact integer lattice.
 pub(super) fn tile_world_origin(coordinate: [i32; 2], width: f64) -> [f64; 2] {
     coordinate.map(|value| (i64::from(value) - TILE_COORDINATE_BIAS) as f64 * width)
 }

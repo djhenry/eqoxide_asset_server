@@ -17,8 +17,10 @@ pub use diffuse::{DiffuseBoundaryCoverage, FilteredDetailCoverage, SharedDiffuse
 pub(super) use diffuse::{DiffuseProbe, DiffuseSampling};
 pub(super) use overlay::inspect_overlay_boundaries;
 pub use overlay::OverlayBoundaryCoverage;
-pub(super) use preview::{build_preview_scene, MAX_PREVIEW_TILES};
-pub use preview::{PreviewBakeStats, Q16PreviewRegion};
+pub(super) use preview::{build_preview_scene, PreviewTerrain, MAX_PREVIEW_TILES};
+pub use preview::{
+    PreviewBakeStats, Q16PreviewRegion, TerrainPreviewRegion, TerrainTextureOptions,
+};
 
 const QUADS: usize = 16;
 const VERTICES: usize = QUADS + 1;
@@ -184,22 +186,25 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 struct PreparedGeometry {
-    points: [DVec3; VERTICES * VERTICES],
-    normals: [DVec3; VERTICES * VERTICES],
+    vertices_per_side: usize,
+    points: Vec<DVec3>,
+    normals: Vec<DVec3>,
 }
 
-fn prepared_geometry(
-    heights: &[[f32; VERTICES]; VERTICES],
+fn prepared_geometry<const SIDE: usize>(
+    heights: &[[f32; SIDE]; SIDE],
     triangles: &[[u16; 3]],
     units: f32,
 ) -> Result<PreparedGeometry> {
-    let points: [DVec3; VERTICES * VERTICES] = std::array::from_fn(|index| {
-        let x = index % VERTICES;
-        let y = index / VERTICES;
-        let units = f64::from(units);
-        DVec3::new(x as f64 * units, y as f64 * units, f64::from(heights[y][x]))
-    });
-    let mut normals = [DVec3::ZERO; VERTICES * VERTICES];
+    let units = f64::from(units);
+    let points: Vec<_> = (0..SIDE * SIDE)
+        .map(|index| {
+            let x = index % SIDE;
+            let y = index / SIDE;
+            DVec3::new(x as f64 * units, y as f64 * units, f64::from(heights[y][x]))
+        })
+        .collect();
+    let mut normals = vec![DVec3::ZERO; SIDE * SIDE];
     for ids in triangles {
         let [a, b, c] = ids.map(|id| points[usize::from(id)]);
         let mut upward = (b - a).cross(c - a);
@@ -214,9 +219,13 @@ fn prepared_geometry(
             normals[usize::from(id)] += upward;
         }
     }
+    for normal in &mut normals {
+        *normal = normal.normalize_or_zero();
+    }
     Ok(PreparedGeometry {
+        vertices_per_side: SIDE,
         points,
-        normals: normals.map(DVec3::normalize_or_zero),
+        normals,
     })
 }
 
@@ -238,15 +247,16 @@ fn rasterize_geometry(
     remaining_visits: &mut usize,
 ) -> Result<Vec<Option<Sample>>> {
     let span = i64::from(side - 1);
+    let vertices = geometry.vertices_per_side;
+    let quads = (vertices - 1) as i64;
     let mut samples: Vec<Option<Sample>> = vec![None; (side * side) as usize];
     for ids in triangles {
         let ids = ids.map(usize::from);
         let [a, b, c] =
-            ids.map(|id| [(id % VERTICES) as i64 * span, (id / VERTICES) as i64 * span]);
+            ids.map(|id| [(id % vertices) as i64 * span, (id / vertices) as i64 * span]);
         let signed_area = edge(a, b, c);
         let sign = signed_area.signum();
         let area = signed_area.abs() as f64;
-        let quads = QUADS as i64;
         let first_x = (a[0].min(b[0]).min(c[0]) + quads - 1) / quads;
         let last_x = a[0].max(b[0]).max(c[0]) / quads;
         let first_y = (a[1].min(b[1]).min(c[1]) + quads - 1) / quads;
