@@ -136,11 +136,22 @@ pub(crate) fn interpolated_coverage(
 ) -> f64 {
     let (left, right, horizontal) = sample_axis(x, width, mask.width());
     let (top, bottom, vertical) = sample_axis(y, height, mask.height());
-    let interpolate_row = |row| {
-        f64::from(mask.get_pixel(left, row)[0]) * (1.0 - horizontal)
-            + f64::from(mask.get_pixel(right, row)[0]) * horizontal
+    let interpolate = |a: f64, b: f64, fraction: f64| {
+        // Keep constant coverage exact, including opaque mask footprints.
+        if a == b {
+            a
+        } else {
+            a * (1.0 - fraction) + b * fraction
+        }
     };
-    interpolate_row(top) * (1.0 - vertical) + interpolate_row(bottom) * vertical
+    let interpolate_row = |row| {
+        interpolate(
+            f64::from(mask.get_pixel(left, row)[0]),
+            f64::from(mask.get_pixel(right, row)[0]),
+            horizontal,
+        )
+    };
+    interpolate(interpolate_row(top), interpolate_row(bottom), vertical)
 }
 
 fn sample_axis(index: u32, output_size: u32, input_size: u32) -> (u32, u32, f64) {
