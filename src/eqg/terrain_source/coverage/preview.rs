@@ -3,17 +3,17 @@ use super::{
     check_grid_budget,
     diffuse::{DiffuseProbe, DiffuseSampling},
     overlay::bind_masks,
-    prepared_geometry, rasterize_geometry, PreparedGeometry, Sample, MAX_TRIANGLE_VISITS, QUADS,
-    VERTICES,
+    prepared_geometry, rasterize_geometry, PreparedGeometry, Sample, MAX_TRIANGLE_VISITS,
 };
 use crate::{
     eqg::{
         archive::{Archive, ArchiveLimits},
-        terrain_initial_load::Q16PreparedTile,
+        terrain_initial_load::PreparedTile,
         terrain_source::{
+            decode_height,
             materials::{bind_materials_for, CoverMapBindings, Q16CoverMapAlias},
-            q16::{tile_world_origin, Q16PreparedInput},
-            Q16NormalMapY, Q16PreviewOptions,
+            q16::{tile_world_origin, PackedTiles},
+            Q16NormalMapY,
         },
     },
     source_material::encode_static_texture,
@@ -36,12 +36,14 @@ const MAX_PREVIEW_TEXELS: usize = 512 * 1024;
 
 /// Inclusive bounds in the terrain report's raw DAT tile coordinate lattice.
 #[derive(Debug, Clone, Copy, Serialize)]
-pub struct Q16PreviewRegion {
+pub struct TerrainPreviewRegion {
     pub min: [i32; 2],
     pub max: [i32; 2],
 }
 
-impl Q16PreviewRegion {
+pub type Q16PreviewRegion = TerrainPreviewRegion;
+
+impl TerrainPreviewRegion {
     pub(in crate::eqg::terrain_source) fn contains(self, tile: [i32; 2], halo: i32) -> bool {
         (0..2).all(|axis| {
             let low = self.min[axis].saturating_sub(halo);
@@ -49,6 +51,62 @@ impl Q16PreviewRegion {
             (low..=high).contains(&tile[axis])
         })
     }
+}
+
+/// Texture inputs shared by the offline packed terrain previews.
+#[derive(Clone, Copy, Default)]
+pub struct TerrainTextureOptions<'a> {
+    pub cover_map_aliases: &'a [Q16CoverMapAlias],
+    pub normal_map_y: Option<Q16NormalMapY>,
+    pub shared_tile_textures: bool,
+    pub group_tile_textures: bool,
+}
+
+impl TerrainTextureOptions<'_> {
+    pub(in crate::eqg::terrain_source) fn update_revision(
+        self,
+        revision: &mut blake3::Hasher,
+        stats: &PreviewBakeStats,
+    ) {
+        for coordinate in stats.region.min.into_iter().chain(stats.region.max) {
+            revision.update(&coordinate.to_le_bytes());
+        }
+        if stats.base_layer_fill_texels.is_some() {
+            revision.update(b"first-base-layer-background-v1\0");
+        }
+        for alias in &stats.cover_map_aliases {
+            revision.update(b"cover-map-alias\0");
+            for member in [&alias.requested, &alias.provider] {
+                revision.update(&(member.len() as u32).to_le_bytes());
+                revision.update(member.as_bytes());
+            }
+        }
+        if let Some(orientation) = self.normal_map_y {
+            revision.update(b"rgb-normal-texture-v1\0");
+            revision.update(match orientation {
+                Q16NormalMapY::DecreasingV => b"decreasing-v",
+                Q16NormalMapY::IncreasingV => b"increasing-v",
+            });
+        }
+        if self.shared_tile_textures {
+            revision.update(b"shared-tile-textures-v1\0");
+        }
+        if self.group_tile_textures {
+            revision.update(b"group-tile-textures-v1\0");
+        }
+    }
+}
+
+pub(in crate::eqg::terrain_source) struct PreviewTerrain<
+    'a,
+    const Q: usize,
+    const SIDE: usize,
+    const NODES: usize,
+> {
+    pub tiles: PackedTiles<'a>,
+    pub prepared: &'a [PreparedTile<Q, SIDE, NODES>],
+    pub units: f32,
+    pub authored_heights: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,20 +229,24 @@ impl SharedTextures {
     }
 }
 
-pub(in crate::eqg::terrain_source) fn build_preview_scene(
-    source: &Q16PreparedInput<'_>,
+pub(in crate::eqg::terrain_source) fn build_preview_scene<
+    const Q: usize,
+    const SIDE: usize,
+    const NODES: usize,
+>(
+    source: PreviewTerrain<'_, Q, SIDE, NODES>,
     limits: &ArchiveLimits,
     region: Q16PreviewRegion,
     side: u32,
     archive: &mut Archive,
-    options: &Q16PreviewOptions<'_>,
+    options: TerrainTextureOptions<'_>,
 ) -> Result<(
     StaticScene,
     PreviewBakeStats,
     BTreeMap<usize, StaticNormalTexture>,
 )> {
     let prepared = source.prepared;
-    let units = source.metadata.units.value;
+    let units = source.units;
     ensure!(
         (0..2).all(|axis| region.min[axis] <= region.max[axis]),
         "reversed terrain preview bounds"
@@ -198,7 +260,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         !(options.shared_tile_textures && options.group_tile_textures),
         "choose one terrain texture sharing mode"
     );
-    let selected = |tile: &Q16PreparedTile| {
+    let selected = |tile: &PreparedTile<Q, SIDE, NODES>| {
         region.contains(tile.coordinate(), 0) && !tile.triangles().is_empty()
     };
     let selected_coordinates: BTreeSet<_> = prepared
@@ -239,6 +301,13 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         options.normal_map_y,
     )?;
     let masks = bind_masks(source.tiles.common(), &materials)?;
+    let authored_heights = source.authored_heights.then(|| {
+        source
+            .tiles
+            .common()
+            .map(|tile| (tile.coordinates.map(|v| v as i32), tile.grid_bytes[0]))
+            .collect::<BTreeMap<_, _>>()
+    });
     let neighbors = prepared
         .iter()
         .filter(|tile| region.contains(tile.coordinate(), 1));
@@ -247,18 +316,23 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     let mut texel_sites = Vec::new();
     texel_sites.try_reserve_exact(neighbor_count * 4 * (size - 1))?;
     let mut vertex_sites = Vec::new();
-    vertex_sites.try_reserve_exact(neighbor_count * 4 * QUADS)?;
+    vertex_sites.try_reserve_exact(neighbor_count * 4 * Q)?;
     let mut retained = BTreeMap::new();
     let mut remaining_visits = MAX_TRIANGLE_VISITS;
     for tile in neighbors {
         let coordinate = tile.coordinate();
-        let geometry = prepared_geometry(tile.heights(), tile.triangles(), units)?;
+        let heights = authored_heights.as_ref().map(|grids| {
+            let words = grids[&coordinate].as_chunks::<4>().0;
+            std::array::from_fn(|y| std::array::from_fn(|x| decode_height(&words[y * SIDE + x])))
+        });
+        let heights = heights.as_ref().unwrap_or_else(|| tile.heights());
+        let geometry = prepared_geometry(heights, tile.triangles(), units)?;
         let samples = rasterize_geometry(&geometry, tile.triangles(), side, &mut remaining_visits)?;
         // Sharing uses the surface alone, including for neighbors outside the region.
         append_sites(&mut texel_sites, coordinate, 0, size, |index| {
             samples[index]
         });
-        append_sites(&mut vertex_sites, coordinate, 0, VERTICES, |index| {
+        append_sites(&mut vertex_sites, coordinate, 0, SIDE, |index| {
             let normal = geometry.normals[index];
             // Unreferenced vertices, including those inside holes, cannot donate a normal.
             (normal != glam::DVec3::ZERO).then_some(Sample {
@@ -281,8 +355,8 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
     reconcile_preview_sites(&mut vertex_sites, &selected_coordinates, |site, sample| {
         if let Some(sample) = sample {
             let surface = retained.get_mut(&site.tile).expect("selected preview tile");
-            let (x, y) = site.local_point(VERTICES as u32);
-            surface.geometry.normals[y as usize * VERTICES + x as usize] = sample.normal;
+            let (x, y) = site.local_point(SIDE as u32);
+            surface.geometry.normals[y as usize * SIDE + x as usize] = sample.normal;
         }
     });
 
@@ -480,8 +554,8 @@ fn reconcile_preview_sites(
     report
 }
 
-fn tile_mesh(
-    tile: &Q16PreparedTile,
+fn tile_mesh<const Q: usize, const SIDE: usize, const NODES: usize>(
+    tile: &PreparedTile<Q, SIDE, NODES>,
     geometry: PreparedGeometry,
     units: f32,
     side: u32,
@@ -489,8 +563,10 @@ fn tile_mesh(
     material_index: usize,
     name: String,
 ) -> StaticMesh {
-    let PreparedGeometry { points, normals } = geometry;
-    let origin = tile_world_origin(tile.coordinate(), f64::from(units) * QUADS as f64);
+    let PreparedGeometry {
+        points, normals, ..
+    } = geometry;
+    let origin = tile_world_origin(tile.coordinate(), f64::from(units) * Q as f64);
     let positions = points
         .iter()
         .map(|point| {
@@ -512,11 +588,11 @@ fn tile_mesh(
         })
         .collect();
     let uv = |axis: usize, index: usize| {
-        let local = 0.5 + index as f32 * (side - 1) as f32 / QUADS as f32;
+        let local = 0.5 + index as f32 * (side - 1) as f32 / Q as f32;
         (window.origin[axis] as f32 + local) / window.size[axis] as f32
     };
     let uvs = (0..points.len())
-        .map(|i| [uv(0, i % VERTICES), uv(1, i / VERTICES)])
+        .map(|i| [uv(0, i % SIDE), uv(1, i / SIDE)])
         .collect();
     let mut indices = Vec::with_capacity(tile.triangles().len() * 3);
     for triangle in tile.triangles() {

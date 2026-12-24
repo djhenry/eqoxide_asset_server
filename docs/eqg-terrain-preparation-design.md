@@ -89,7 +89,11 @@ and geometry digest domains. Counts of marked rectangles and authored holes
 describe the source input. Tile extension words and layer records remain
 available through the borrowed source reader.
 
-`eqg_terrain_preview` accepts both q16 profiles and defaults to q16-v21.
+`eqg_terrain_preview` accepts `q32-v20` and both q16 profiles. It
+defaults to q16-v21. The q32 profile bakes terrain and its materials
+using the authored height grid and prepared triangle indices. It
+preserves holes and accepts the same region, texture and normal-map
+options. Placement and water flags require one of the q16 profiles.
 The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.

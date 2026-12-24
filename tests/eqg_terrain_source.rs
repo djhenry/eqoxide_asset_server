@@ -1738,6 +1738,79 @@ fn packed_v20_profiles_bind_the_same_material_sources_as_q16_v21() {
 }
 
 #[test]
+fn q32_preview_bakes_authored_height_axes_and_keeps_a_hole_open() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q32_archive_visual_preview_53rz, TerrainPreviewRegion, TerrainPreviewSelection,
+        TerrainTextureOptions,
+    };
+
+    let coordinate = [100_001, 99_998];
+    let mut raw = dat(&[(coordinate, 12., 0)]);
+    let height = |x: usize, y: usize| (2 * x + y) as f32 + if (x, y) == (5, 8) { 11. } else { 0. };
+    let grid = 12 + b"independent-header\0".len() + 4 + 12;
+    for y in 0..33 {
+        for x in 0..33 {
+            let offset = grid + (y * 33 + x) * 4;
+            raw[offset..offset + 4].copy_from_slice(&height(x, y).to_le_bytes());
+        }
+    }
+    let hole = [7, 11];
+    raw[grid + 3 * 33 * 33 * 4 + hole[1] * 32 + hole[0]] = 1;
+    let layer_count = raw.len() - 5 * 4;
+    raw.splice(
+        layer_count..layer_count + 4,
+        b"\x01\0\0\0Ground\0".iter().copied(),
+    );
+    let ground = ecosystem(&[("Ground", "red.dds")]);
+    let (_tmp, path) = archive(&[
+        ("Entry.zon", PROJECT),
+        ("Custom.dat", &raw),
+        ("Ground.eco", ground.as_bytes()),
+        ("red.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", b"unused"),
+    ]);
+    let region = TerrainPreviewRegion {
+        min: coordinate,
+        max: coordinate,
+    };
+    let build = |selection| {
+        build_q32_archive_visual_preview_53rz(
+            &path,
+            "Entry.zon",
+            selection,
+            65,
+            TerrainTextureOptions::default(),
+        )
+        .unwrap()
+    };
+    let preview = build(TerrainPreviewSelection::Region(region));
+    assert_eq!(
+        preview.bake_revision,
+        build(TerrainPreviewSelection::WholeProject).bake_revision
+    );
+    let mesh = &preview.scene.meshes[0];
+    assert_eq!(mesh.positions.len(), 33 * 33);
+    for (i, &position) in mesh.positions.iter().enumerate() {
+        let (x, y) = (i % 33, i / 33);
+        assert_eq!(
+            position,
+            [160. + x as f32 * 5., -320. + y as f32 * 5., height(x, y)]
+        );
+    }
+    assert_eq!(mesh.uvs[0], [0.5 / 65.; 2]);
+    assert_eq!(mesh.uvs[33 * 33 - 1], [64.5 / 65.; 2]);
+    let indices = &mesh.primitives[0].indices;
+    assert_eq!(preview.stats.emitted_triangles, indices.len() / 3);
+    assert_eq!(preview.stats.padded_texels, 1);
+    assert!(preview.stats.emitted_triangles > 2);
+    let image = image::load_from_memory(&preview.scene.textures[0].png_bytes)
+        .unwrap()
+        .into_rgb8();
+    assert!(image.pixels().all(|p| p.0 == [255, 0, 0]));
+}
+
+#[test]
 fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
 

@@ -2,9 +2,10 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_for_selection_53rz, Q16CoverMapAlias, Q16DatVersion,
-        Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16PreviewRegion,
-        Q16PreviewSelection, Q16WaterNormalOptions, Q16WaterNormalSource,
+        build_q16_archive_visual_preview_for_selection_53rz, build_q32_archive_visual_preview_53rz,
+        Q16CoverMapAlias, Q16DatVersion, Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions,
+        Q16WaterNormalOptions, Q16WaterNormalSource, TerrainPreviewRegion, TerrainPreviewSelection,
+        TerrainTextureOptions,
     },
     static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
@@ -18,6 +19,8 @@ enum NormalMapY {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Profile {
+    #[value(name = "q32-v20")]
+    Q32V20,
     #[value(name = "q16-v20")]
     Q16V20,
     #[value(name = "q16-v21")]
@@ -33,7 +36,7 @@ impl From<NormalMapY> for Q16NormalMapY {
     }
 }
 
-/// Bake a selected packed q16 terrain region as an offline PBR GLB.
+/// Bake a selected packed EQG terrain region as an offline PBR GLB.
 #[derive(Debug, Parser)]
 #[command(group(clap::ArgGroup::new("water_surfaces").args(["include_water_sheets", "include_named_water_sheets"]).multiple(true)))]
 struct Arguments {
@@ -150,41 +153,68 @@ fn main() -> Result<()> {
         }
     }
     let selection = if args.whole_project {
-        Q16PreviewSelection::WholeProject
+        TerrainPreviewSelection::WholeProject
     } else {
-        Q16PreviewSelection::Region(Q16PreviewRegion {
+        TerrainPreviewSelection::Region(TerrainPreviewRegion {
             min: args.min_tile.context("missing minimum tile coordinate")?,
             max: args.max_tile.context("missing maximum tile coordinate")?,
         })
     };
-    let preview = build_q16_archive_visual_preview_for_selection_53rz(
-        &args.archive,
-        &args.descriptor_member,
-        selection,
-        args.texture_side,
-        Q16PreviewOptions {
-            dat_version: match args.profile {
-                Profile::Q16V20 => Q16DatVersion::V20,
-                Profile::Q16V21 => Q16DatVersion::V21,
+    let textures = TerrainTextureOptions {
+        cover_map_aliases: &args.cover_map_alias,
+        shared_tile_textures: args.shared_tile_textures,
+        group_tile_textures: args.group_tile_textures,
+        normal_map_y: args.normal_map_y.map(Into::into),
+    };
+    let preview = if matches!(args.profile, Profile::Q32V20) {
+        ensure!(
+            !args.include_direct_models
+                && !args.include_object_groups
+                && !args.include_water_sheets
+                && !args.include_named_water_sheets
+                && texture_provider.is_none(),
+            "q32-v20 terrain preview does not support placement or water options"
+        );
+        build_q32_archive_visual_preview_53rz(
+            &args.archive,
+            &args.descriptor_member,
+            selection,
+            args.texture_side,
+            textures,
+        )?
+    } else {
+        build_q16_archive_visual_preview_for_selection_53rz(
+            &args.archive,
+            &args.descriptor_member,
+            selection,
+            args.texture_side,
+            Q16PreviewOptions {
+                dat_version: match args.profile {
+                    Profile::Q32V20 => unreachable!(),
+                    Profile::Q16V20 => Q16DatVersion::V20,
+                    Profile::Q16V21 => Q16DatVersion::V21,
+                },
+                cover_map_aliases: textures.cover_map_aliases,
+                shared_tile_textures: textures.shared_tile_textures,
+                group_tile_textures: textures.group_tile_textures,
+                include_direct_models: args.include_direct_models,
+                include_object_groups: args.include_object_groups,
+                include_water_sheets: args.include_water_sheets,
+                include_named_water_sheets: args.include_named_water_sheets,
+                water_normals: (!args.water_normal_map.is_empty()).then_some(
+                    Q16WaterNormalOptions {
+                        sources: &args.water_normal_map,
+                        normal_map_y: args
+                            .water_normal_map_y
+                            .unwrap_or(NormalMapY::DecreasingV)
+                            .into(),
+                    },
+                ),
+                model_texture_provider: texture_provider.as_ref(),
+                normal_map_y: textures.normal_map_y,
             },
-            cover_map_aliases: &args.cover_map_alias,
-            shared_tile_textures: args.shared_tile_textures,
-            group_tile_textures: args.group_tile_textures,
-            include_direct_models: args.include_direct_models,
-            include_object_groups: args.include_object_groups,
-            include_water_sheets: args.include_water_sheets,
-            include_named_water_sheets: args.include_named_water_sheets,
-            water_normals: (!args.water_normal_map.is_empty()).then_some(Q16WaterNormalOptions {
-                sources: &args.water_normal_map,
-                normal_map_y: args
-                    .water_normal_map_y
-                    .unwrap_or(NormalMapY::DecreasingV)
-                    .into(),
-            }),
-            model_texture_provider: texture_provider.as_ref(),
-            normal_map_y: args.normal_map_y.map(Into::into),
-        },
-    )?;
+        )?
+    };
     let report = write_static_visual_with_pbr_bindings(
         &preview.scene,
         &preview.material_policy,
@@ -201,6 +231,7 @@ fn main() -> Result<()> {
         &mut stdout,
         &serde_json::json!({
             "schema": match args.profile {
+                Profile::Q32V20 => "eqg-terrain-q32-v20-visual-preview-v1",
                 Profile::Q16V20 => "eqg-terrain-q16-v20-visual-preview-v1",
                 Profile::Q16V21 => "eqg-terrain-q16-v21-visual-preview-v1",
             },

@@ -24,6 +24,7 @@ mod model_texture_provider;
 mod normal_sources;
 mod placement_sources;
 mod q16;
+mod q32;
 mod rigid_collision;
 mod rigid_preview;
 mod tog_placements;
@@ -40,7 +41,8 @@ pub use collision::{
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
     DiffuseBoundaryCoverage, FilteredDetailCoverage, OverlayBoundaryCoverage, PreviewBakeStats,
-    Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage,
+    Q16PreviewRegion, SharedBoundaryCoverage, SharedDiffuseCoverage, TerrainPreviewRegion,
+    TerrainTextureOptions,
 };
 pub use direct_placements::{
     inspect_archive_direct_placements_53rz, inspect_q16_archive_direct_placements_53rz,
@@ -72,8 +74,9 @@ pub use q16::{
     Q16PreviewOptions, Q16PreviewSelection, Q16SourceDiagnostic, Q16TerrainArchiveReport,
     Q16TerrainCoverageReport, Q16TerrainDiffuseBoundaryReport, Q16TerrainMaterialReport,
     Q16TerrainNormalSourceReport, Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport,
-    Q16TerrainVisualPreview, SourceXyBounds,
+    Q16TerrainVisualPreview, SourceXyBounds, TerrainPreviewSelection, TerrainVisualPreview,
 };
+pub use q32::build_q32_archive_visual_preview_53rz;
 pub use rigid_collision::{
     Q16GroupCollisionReport, Q16RigidCollisionModel,
     Q16RigidCollisionModel as Q16DirectCollisionModel, Q16RigidCollisionReport,
