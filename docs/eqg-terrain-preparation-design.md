@@ -174,8 +174,10 @@ cargo run --locked --example eqg_terrain_collision -- \
   --descriptor-member MEMBER.zon ARCHIVE.eqg terrain-collision.glb
 ```
 
-The command selects one packed v21 project with the same geometry-only
-archive binding and conditional initial-load preparation as `q16-v21`.
+The command defaults to `--profile q16-v21`. Use `--profile q16-v20` for a
+project with packed DAT v20. Both profiles use the geometry-only archive
+binding and conditional initial-load preparation. The report and bake
+revision identify the selected input profile.
 It walks every prepared tile in that project. Within each tile it uses the
 working height grid and current quad flags. Bit `0x01` skips a hole. For
 each other quad, bit `0x80` chooses the diagonal from (x+1, y) to

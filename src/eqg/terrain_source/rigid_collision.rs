@@ -3,14 +3,14 @@
 use super::{
     direct_placements::{direct_placement, parse_rigid_model},
     placement_sources::local_member,
-    tog_placements, PlacementName, Q16CollisionSelection, TerrainSource,
+    q16::Q16PreparedInput,
+    tog_placements, PlacementName, Q16CollisionSelection,
 };
 use crate::{
     eqg::{
         archive::{charge, Archive, ArchiveLimits},
         static_scene::exact_face_cross,
         surface,
-        terrain_initial_load::Q16PreparedTile,
     },
     static_collision::{
         CollisionWriteLimits, StaticCollisionInstance, StaticCollisionMesh,
@@ -20,7 +20,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
-use libeq_eqg::terrain_dat::PackedV21;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -57,7 +56,7 @@ pub(super) struct RigidCollisionReports {
 
 pub(super) fn append_rigid_models(
     scene: StaticCollisionScene,
-    source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
+    source: &Q16PreparedInput<'_>,
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
     limits: &CollisionWriteLimits,
@@ -123,14 +122,11 @@ struct RigidCollision<'a> {
 }
 
 impl RigidCollision<'_> {
-    fn append_direct(
-        &mut self,
-        source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
-    ) -> Result<Q16RigidCollisionReport> {
+    fn append_direct(&mut self, source: &Q16PreparedInput<'_>) -> Result<Q16RigidCollisionReport> {
         let mut report = Q16RigidCollisionReport::default();
-        for tile in source.dat.tiles() {
-            let coordinate = tile.common.coordinates.map(|v| v as i32);
-            for record in &tile.common.section_a {
+        for tile in source.tiles.common() {
+            let coordinate = tile.coordinates.map(|v| v as i32);
+            for record in &tile.section_a {
                 (|| {
                     let member = self.model_member(record.name1.bytes)?;
                     let pose =
@@ -153,12 +149,9 @@ impl RigidCollision<'_> {
         Ok(report)
     }
 
-    fn append_groups(
-        &mut self,
-        source: &TerrainSource<'_, PackedV21<'_>, Q16PreparedTile>,
-    ) -> Result<Q16GroupCollisionReport> {
+    fn append_groups(&mut self, source: &Q16PreparedInput<'_>) -> Result<Q16GroupCollisionReport> {
         let groups = tog_placements::inspect(
-            source.dat.tiles().iter().map(|tile| &tile.common),
+            source.tiles.common(),
             source.metadata.tile_width,
             self.archive,
             self.archive_limits,

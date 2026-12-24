@@ -1,9 +1,9 @@
 //! Geometry candidate for the prepared q16 terrain quad collision surface.
 
 use super::{
-    q16::{inspect_q16, tile_world_origin},
+    q16::{inspect_q16_by_version, tile_world_origin},
     rigid_collision::{append_rigid_models, Q16GroupCollisionReport, Q16RigidCollisionReport},
-    Q16TerrainArchiveReport,
+    Q16DatVersion, Q16TerrainArchiveReport,
 };
 use crate::{
     compatibility::ReaderRequirements,
@@ -108,6 +108,25 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
     selection: Q16CollisionSelection,
     profile: CollisionGeometryProfile,
 ) -> Result<Q16TerrainCollisionReport> {
+    bake_q16_archive_collision_with_dat_version_53rz(
+        path,
+        descriptor_member,
+        output,
+        selection,
+        profile,
+        Q16DatVersion::V21,
+    )
+}
+
+/// Select the packed DAT version and bake the chosen inspection candidates.
+pub fn bake_q16_archive_collision_with_dat_version_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    output: &Path,
+    selection: Q16CollisionSelection,
+    profile: CollisionGeometryProfile,
+    dat_version: Q16DatVersion,
+) -> Result<Q16TerrainCollisionReport> {
     if output.try_exists()? {
         ensure!(
             output.canonicalize()? != path.canonicalize()?,
@@ -115,17 +134,18 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
         );
     }
     let writer_limits = CollisionWriteLimits::default();
-    let (terrain, (scene, stats, rigid)) = inspect_q16(
+    let (terrain, (scene, stats, rigid)) = inspect_q16_by_version(
         path,
         descriptor_member,
+        dat_version,
         |source, archive, archive_limits| {
-            let (scene, stats) = build_candidate(&source.prepared, source.metadata.units.value)?;
+            let (scene, stats) = build_candidate(source.prepared, source.metadata.units.value)?;
             if selection == Q16CollisionSelection::Terrain {
                 return Ok((scene, stats, Default::default()));
             }
             let (scene, report) = append_rigid_models(
                 scene,
-                source,
+                &source,
                 archive,
                 archive_limits,
                 &writer_limits,
@@ -135,7 +155,10 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
         },
     )?;
     let mut revision = blake3::Hasher::new();
-    revision.update(b"eqoxide/q16-v21-terrain-quad-collision/53rz/v1\0");
+    revision.update(match dat_version {
+        Q16DatVersion::V20 => b"eqoxide/q16-v20-terrain-quad-collision/53rz/v1\0",
+        Q16DatVersion::V21 => b"eqoxide/q16-v21-terrain-quad-collision/53rz/v1\0",
+    });
     revision.update(terrain.common.source_id.as_bytes());
     revision.update(terrain.common.prepared_geometry_sha256.as_bytes());
     revision.update(POLICY.identifier().as_bytes());
@@ -164,7 +187,10 @@ pub fn bake_q16_archive_collision_with_profile_53rz(
         &writer_limits,
     )?;
     Ok(Q16TerrainCollisionReport {
-        schema: "eqg-terrain-q16-v21-collision-inspection-v1",
+        schema: match dat_version {
+            Q16DatVersion::V20 => "eqg-terrain-q16-v20-collision-inspection-v1",
+            Q16DatVersion::V21 => "eqg-terrain-q16-v21-collision-inspection-v1",
+        },
         terrain,
         bake_revision,
         requirements,
