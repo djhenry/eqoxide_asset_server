@@ -405,14 +405,16 @@ with byte 128 as neutral and uses the authored detail repeats. The
 bilinear sampler wraps each image with the same phase on adjoining
 tiles. The result uses RGB for the opaque surface.
 
-Each ecosystem composites its texture layers in order, using their
-height and slope eligibility as opacity. The DAT mask scales the
-combined overlay's coverage once. Any uncovered portion reveals the
-color underneath. A sample must have an opaque layer in the base
-ecosystem or an opaque overlay ecosystem at full DAT mask coverage.
-The opaque PBR bake refuses samples where authored layers leave a gap.
-Blending is in linear light. The report counts differences between the
-final 8-bit sRGB samples and records the largest channel difference.
+The first texture of the base ecosystem supplies the background color.
+The RoF2 ecosystem texture generator leaves that texture out of the
+height and slope mask pass and assigns it the remaining weight. The
+preview applies this rule to the base ecosystem for both packed DAT
+versions. Later layers composite in order using their eligibility as
+opacity. Overlay ecosystems use eligibility for each layer. The DAT
+mask scales the combined overlay's coverage once, and any uncovered
+portion reveals the color underneath. Blending is in linear light.
+The report counts differences between final 8-bit sRGB samples and
+records the largest channel difference.
 
 Named blend maps shape the partial eligibility of an ECO layer before
 DAT overlays. The diffuse sampler accepts uncompressed 8-bit BMPs
@@ -508,7 +510,11 @@ defaults to 64 texels per side and accepts sides from 17 to 512, up to
 two tiles. A larger project can be inspected in bounded regions.
 Material and raster work use their existing limits. The
 report records the bake revision, emitted geometry, padding and shared
-surface counts. Live acceptance still includes shading across tile
+surface counts. When the first base layer supplies coverage beyond its
+eligibility, the report counts the affected surface samples as
+`base_layer_fill_texels` and the bake revision identifies the policy.
+The same composition rule applies to the optional normal texture.
+Live acceptance still includes shading across tile
 borders, zone objects, collision and water.
 
 Add `--include-direct-models` to include local rigid models referenced

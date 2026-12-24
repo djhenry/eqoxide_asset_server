@@ -96,6 +96,7 @@ pub(in crate::eqg::terrain_source) struct DiffuseProbe<'a> {
     linear: [f64; 256],
     remaining_evaluations: usize,
     remaining_shared_evaluations: usize,
+    base_layer_fill_texels: usize,
     report: DiffuseBoundaryCoverage,
 }
 
@@ -211,12 +212,17 @@ impl<'a> DiffuseProbe<'a> {
             linear: std::array::from_fn(|byte| srgb_to_linear(byte as f64 / 255.)),
             remaining_evaluations: MAX_LAYER_EVALUATIONS,
             remaining_shared_evaluations: MAX_LAYER_EVALUATIONS,
+            base_layer_fill_texels: 0,
             report,
         })
     }
 
     pub(in crate::eqg::terrain_source) fn finish(self) -> DiffuseBoundaryCoverage {
         self.report
+    }
+
+    pub(super) fn base_layer_fill_texels(&self) -> usize {
+        self.base_layer_fill_texels
     }
 
     pub(super) fn preview_texel(
@@ -226,7 +232,9 @@ impl<'a> DiffuseProbe<'a> {
         side: u32,
         sample: Sample,
     ) -> Result<([u8; 3], Option<[u8; 3]>)> {
-        let channels = self.composite((tile, point, sample.into()), side, false)?;
+        let (channels, used_base_fill) =
+            self.composite((tile, point, sample.into()), side, false)?;
+        self.base_layer_fill_texels += usize::from(used_base_fill);
         let normal = self.normal_map_y.map(|_| {
             glam::DVec3::from_array(channels[3])
                 .normalize()
@@ -250,8 +258,8 @@ impl<'a> DiffuseProbe<'a> {
         same_order: bool,
         shared: Option<[SurfaceSample; 2]>,
     ) -> Result<()> {
-        let a = self.composite(pair[0], side, false)?;
-        let b = self.composite(pair[1], side, false)?;
+        let (a, _) = self.composite(pair[0], side, false)?;
+        let (b, _) = self.composite(pair[1], side, false)?;
         let cover = channel_difference(a[0], b[0]);
         let diffuse = channel_difference(a[1], b[1]);
         self.report.different_cover_samples += u64::from(cover > 0);
@@ -299,7 +307,7 @@ impl<'a> DiffuseProbe<'a> {
         if shared == original {
             return Ok(baseline);
         }
-        Ok(self.composite((tile, point, shared), side, true)?[2])
+        Ok(self.composite((tile, point, shared), side, true)?.0[2])
     }
 
     fn composite(
@@ -307,27 +315,22 @@ impl<'a> DiffuseProbe<'a> {
         (tile, point, sample): (&TileMasks<'_>, (u32, u32), SurfaceSample),
         side: u32,
         shared: bool,
-    ) -> Result<SampleChannels> {
-        let (mut rgb, base_uncovered) = self.ecosystem(tile.base, point, side, sample, shared)?;
-        let mut opaque = base_uncovered.is_none();
+    ) -> Result<(SampleChannels, bool)> {
+        let (mut rgb, base_uncovered) =
+            self.ecosystem(tile.base, point, side, sample, shared, true)?;
+        let mut eligible_coverage_is_opaque = base_uncovered.is_none();
         for (ecosystem, mask) in &tile.overlays {
             let mask = super::overlay::mask_alpha(mask, point, side);
             if mask > 0. {
                 let (color, overlay_uncovered) =
-                    self.ecosystem(*ecosystem, point, side, sample, shared)?;
+                    self.ecosystem(*ecosystem, point, side, sample, shared, false)?;
                 // The ecosystem RGB is already weighted by its texture-layer coverage.
                 let remaining = 1. - mask * (1. - overlay_uncovered.unwrap_or(0.));
                 blend(&mut rgb, color, remaining, mask);
-                opaque |= mask == 1. && overlay_uncovered.is_none();
+                eligible_coverage_is_opaque |= mask == 1. && overlay_uncovered.is_none();
             }
         }
-        ensure!(
-            opaque,
-            "terrain layers over base ecosystem {:?} do not fully cover sample {point:?} at height {}",
-            self.materials.ecosystems[tile.base].member,
-            sample.height,
-        );
-        Ok(rgb)
+        Ok((rgb, !eligible_coverage_is_opaque))
     }
 
     fn ecosystem(
@@ -337,6 +340,7 @@ impl<'a> DiffuseProbe<'a> {
         side: u32,
         sample: SurfaceSample,
         shared: bool,
+        is_base: bool,
     ) -> Result<(SampleChannels, Option<f64>)> {
         let source = &self.materials.ecosystems[ecosystem];
         // Each box-filtered sample can integrate up to nine rectangles, each
@@ -382,7 +386,7 @@ impl<'a> DiffuseProbe<'a> {
                 weight
             }
         };
-        let first_weight = eligibility(first);
+        let first_eligibility = eligibility(first);
         let colors = |layer: &super::super::TextureLayerSource| {
             let cover = repeat_rgb(
                 &self.images[layer.cover_member.as_str()],
@@ -420,7 +424,10 @@ impl<'a> DiffuseProbe<'a> {
         let mut rgb = [[0.; 3]; 4];
         // None means a layer supplied exact opacity. Multiplication can round
         // the remaining uncovered fraction to zero without an opaque layer.
-        let mut uncovered = (first_weight != 1.).then_some(1. - first_weight);
+        let mut uncovered = (first_eligibility != 1.).then_some(1. - first_eligibility);
+        // The first texture of the base ecosystem receives any weight left
+        // by later textures. Overlay ecosystems keep their own coverage.
+        let first_weight = if is_base { 1. } else { first_eligibility };
         if first_weight > 0. {
             rgb = colors(first).map(|color| color.map(|value| value * first_weight));
         }

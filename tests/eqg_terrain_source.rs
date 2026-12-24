@@ -2127,7 +2127,7 @@ fn q16_preview_cover_aliases_are_explicit_and_record_applied_providers() {
 }
 
 #[test]
-fn q16_preview_checks_coverage_after_compositing_all_layers() {
+fn q16_preview_uses_first_base_texture_for_remaining_coverage() {
     use eqoxide_asset_server::eqg::terrain_source::{
         build_q16_archive_visual_preview_53rz, Q16PreviewRegion,
     };
@@ -2175,6 +2175,7 @@ fn q16_preview_checks_coverage_after_compositing_all_layers() {
         )
     };
     let preview = build(&ground, &overlay, &dat, 33).unwrap();
+    assert_eq!(preview.stats.base_layer_fill_texels, None);
     let pixels = image::load_from_memory(&preview.scene.textures[0].png_bytes)
         .unwrap()
         .into_rgb8();
@@ -2187,10 +2188,15 @@ fn q16_preview_checks_coverage_after_compositing_all_layers() {
     assert_eq!(pixels.get_pixel(32, 0).0, [233, 99, 71]);
 
     let incomplete_base = ground.replace("*MINHEIGHT -80", "*MINHEIGHT 10");
-    let error = build(&incomplete_base, &overlay, &dat, 33).unwrap_err();
-    let message = format!("{error:#}");
-    assert!(message.contains("tile [100000, 100000]"));
-    assert!(message.contains("do not fully cover sample (0, 0) at height -10"));
+    let filled = build(&incomplete_base, &overlay, &dat, 33).unwrap();
+    assert_eq!(
+        filled.stats.base_layer_fill_texels,
+        Some(33 * 33 - filled.stats.padded_texels)
+    );
+    assert_eq!(
+        filled.scene.textures[0].png_bytes,
+        preview.scene.textures[0].png_bytes
+    );
 
     // A later base texture can cover every sample even if the first one
     // has zero or partial coverage.
@@ -2199,15 +2205,21 @@ fn q16_preview_checks_coverage_after_compositing_all_layers() {
         "*LAYER Partial\n*MINHEIGHT 10",
     );
     let covered = build(&later_opaque, &overlay, &dat, 33).unwrap();
+    assert_eq!(covered.stats.base_layer_fill_texels, None);
     assert_eq!(
         covered.scene.textures[0].png_bytes,
         preview.scene.textures[0].png_bytes
     );
 
-    // A fully masked, opaque overlay can also fill a gap. Lowering the
-    // DAT mask must still fail, even with an opaque overlay texture.
+    // A partially masked opaque overlay shows the base through the mask.
     let opaque_overlay = ecosystem(&[("Blue", "blue.dds")]);
-    assert!(build(&incomplete_base, &opaque_overlay, &dat, 64).is_err());
+    let masked = build(&incomplete_base, &opaque_overlay, &dat, 64).unwrap();
+    assert!(masked.stats.base_layer_fill_texels.unwrap() < 64 * 64);
+    let pixels = image::load_from_memory(&masked.scene.textures[0].png_bytes)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0]);
+    assert_eq!(pixels.get_pixel(63, 0).0, [224, 0, 137]);
     let mask = dat
         .windows(b"Overlay\0\x02\0\0\0".len())
         .position(|bytes| bytes == b"Overlay\0\x02\0\0\0")
@@ -2216,6 +2228,7 @@ fn q16_preview_checks_coverage_after_compositing_all_layers() {
     let mut full_mask_dat = dat;
     full_mask_dat[mask..mask + 4].fill(255);
     let covered = build(&incomplete_base, &opaque_overlay, &full_mask_dat, 64).unwrap();
+    assert_eq!(covered.stats.base_layer_fill_texels, None);
     let pixels = image::load_from_memory(&covered.scene.textures[0].png_bytes)
         .unwrap()
         .into_rgb8();
