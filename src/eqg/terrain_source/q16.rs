@@ -339,6 +339,9 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         for coordinate in region.min.into_iter().chain(region.max) {
             revision.update(&coordinate.to_le_bytes());
         }
+        if stats.base_layer_fill_texels.is_some() {
+            revision.update(b"first-base-layer-background-v1\0");
+        }
         for alias in &stats.cover_map_aliases {
             revision.update(b"cover-map-alias\0");
             for member in [&alias.requested, &alias.provider] {

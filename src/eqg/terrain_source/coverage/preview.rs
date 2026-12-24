@@ -58,6 +58,9 @@ pub struct PreviewBakeStats {
     pub emitted_tiles: usize,
     pub emitted_triangles: usize,
     pub padded_texels: usize,
+    /// Covered surface texels that used the base layer outside its eligibility.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_layer_fill_texels: Option<usize>,
     pub shared_surfaces: BoundaryReconciliation,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cover_map_aliases: Vec<Q16CoverMapAlias>,
@@ -291,6 +294,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         emitted_tiles: count,
         emitted_triangles: 0,
         padded_texels: 0,
+        base_layer_fill_texels: None,
         shared_surfaces,
         cover_map_aliases: covers.used(),
         normal_map_y: options.normal_map_y,
@@ -340,6 +344,8 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
         });
         images_by_tile.insert(coordinate, TileImages { color, normal });
     }
+    let fill_texels = probe.base_layer_fill_texels();
+    stats.base_layer_fill_texels = (fill_texels != 0).then_some(fill_texels);
     let mut group_bindings = BTreeMap::new();
     if options.group_tile_textures {
         for group in texture_groups::plan(&images_by_tile, side) {
