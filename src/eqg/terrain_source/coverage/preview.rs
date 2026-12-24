@@ -313,7 +313,13 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene(
                         !sample.ambiguous,
                         "ambiguous surface in terrain preview tile {coordinate:?}"
                     );
-                    Some(probe.preview_texel(&masks[&coordinate], point, side, sample)?)
+                    Some(
+                        probe
+                            .preview_texel(&masks[&coordinate], point, side, sample)
+                            .with_context(|| {
+                                format!("bake terrain textures for tile {coordinate:?}")
+                            })?,
+                    )
                 }
                 None => None,
             });

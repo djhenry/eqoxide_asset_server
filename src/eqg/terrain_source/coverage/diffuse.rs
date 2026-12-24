@@ -308,16 +308,25 @@ impl<'a> DiffuseProbe<'a> {
         side: u32,
         shared: bool,
     ) -> Result<SampleChannels> {
-        let (mut rgb, _) = self.ecosystem(tile.base, point, side, sample, shared, true)?;
+        let (mut rgb, base_uncovered) = self.ecosystem(tile.base, point, side, sample, shared)?;
+        let mut opaque = base_uncovered.is_none();
         for (ecosystem, mask) in &tile.overlays {
             let mask = super::overlay::mask_alpha(mask, point, side);
             if mask > 0. {
-                let (color, uncovered) =
-                    self.ecosystem(*ecosystem, point, side, sample, shared, false)?;
+                let (color, overlay_uncovered) =
+                    self.ecosystem(*ecosystem, point, side, sample, shared)?;
                 // The ecosystem RGB is already weighted by its texture-layer coverage.
-                blend(&mut rgb, color, 1. - mask * (1. - uncovered), mask);
+                let remaining = 1. - mask * (1. - overlay_uncovered.unwrap_or(0.));
+                blend(&mut rgb, color, remaining, mask);
+                opaque |= mask == 1. && overlay_uncovered.is_none();
             }
         }
+        ensure!(
+            opaque,
+            "terrain layers over base ecosystem {:?} do not fully cover sample {point:?} at height {}",
+            self.materials.ecosystems[tile.base].member,
+            sample.height,
+        );
         Ok(rgb)
     }
 
@@ -328,8 +337,7 @@ impl<'a> DiffuseProbe<'a> {
         side: u32,
         sample: SurfaceSample,
         shared: bool,
-        require_opaque_base: bool,
-    ) -> Result<(SampleChannels, f64)> {
+    ) -> Result<(SampleChannels, Option<f64>)> {
         let source = &self.materials.ecosystems[ecosystem];
         // Each box-filtered sample can integrate up to nine rectangles, each
         // obtained from four integral values.
@@ -375,11 +383,6 @@ impl<'a> DiffuseProbe<'a> {
             }
         };
         let first_weight = eligibility(first);
-        ensure!(
-            !require_opaque_base || first_weight == 1.,
-            "underlying texture layer in {:?} does not fully cover a terrain sample",
-            source.member
-        );
         let colors = |layer: &super::super::TextureLayerSource| {
             let cover = repeat_rgb(
                 &self.images[layer.cover_member.as_str()],
@@ -415,7 +418,9 @@ impl<'a> DiffuseProbe<'a> {
             [cover, modulate(detail), filtered, normal]
         };
         let mut rgb = [[0.; 3]; 4];
-        let mut uncovered = 1. - first_weight;
+        // None means a layer supplied exact opacity. Multiplication can round
+        // the remaining uncovered fraction to zero without an opaque layer.
+        let mut uncovered = (first_weight != 1.).then_some(1. - first_weight);
         if first_weight > 0. {
             rgb = colors(first).map(|color| color.map(|value| value * first_weight));
         }
@@ -423,7 +428,11 @@ impl<'a> DiffuseProbe<'a> {
             let alpha = eligibility(layer);
             if alpha > 0. {
                 blend(&mut rgb, colors(layer), 1. - alpha, alpha);
-                uncovered *= 1. - alpha;
+                if alpha == 1. {
+                    uncovered = None;
+                } else if let Some(fraction) = &mut uncovered {
+                    *fraction *= 1. - alpha;
+                }
             }
         }
         Ok((rgb, uncovered))
