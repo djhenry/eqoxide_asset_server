@@ -3,7 +3,7 @@
 use super::{
     direct_placements::{direct_placement, parse_rigid_model},
     placement_sources::local_member,
-    q16::Q16PreparedInput,
+    q16::PackedTiles,
     tog_placements, PlacementName, Q16CollisionSelection,
 };
 use crate::{
@@ -56,7 +56,8 @@ pub(super) struct RigidCollisionReports {
 
 pub(super) fn append_rigid_models(
     scene: StaticCollisionScene,
-    source: &Q16PreparedInput<'_>,
+    tiles: PackedTiles<'_>,
+    tile_width: f32,
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
     limits: &CollisionWriteLimits,
@@ -89,11 +90,11 @@ pub(super) fn append_rigid_models(
     let report = RigidCollisionReports {
         direct: selection
             .includes_direct()
-            .then(|| bake.append_direct(source))
+            .then(|| bake.append_direct(tiles, tile_width))
             .transpose()?,
         groups: selection
             .includes_groups()
-            .then(|| bake.append_groups(source))
+            .then(|| bake.append_groups(tiles, tile_width))
             .transpose()?,
     };
     let scene = if bake.meshes.is_empty() {
@@ -122,15 +123,18 @@ struct RigidCollision<'a> {
 }
 
 impl RigidCollision<'_> {
-    fn append_direct(&mut self, source: &Q16PreparedInput<'_>) -> Result<Q16RigidCollisionReport> {
+    fn append_direct(
+        &mut self,
+        tiles: PackedTiles<'_>,
+        tile_width: f32,
+    ) -> Result<Q16RigidCollisionReport> {
         let mut report = Q16RigidCollisionReport::default();
-        for tile in source.tiles.common() {
+        for tile in tiles.common() {
             let coordinate = tile.coordinates.map(|v| v as i32);
             for record in &tile.section_a {
                 (|| {
                     let member = self.model_member(record.name1.bytes)?;
-                    let pose =
-                        direct_placement(record, coordinate, source.metadata.tile_width, None)?;
+                    let pose = direct_placement(record, coordinate, tile_width, None)?;
                     self.append_instance(
                         member,
                         format!("terrain-direct-{}", pose.source_offset),
@@ -149,10 +153,14 @@ impl RigidCollision<'_> {
         Ok(report)
     }
 
-    fn append_groups(&mut self, source: &Q16PreparedInput<'_>) -> Result<Q16GroupCollisionReport> {
+    fn append_groups(
+        &mut self,
+        tiles: PackedTiles<'_>,
+        tile_width: f32,
+    ) -> Result<Q16GroupCollisionReport> {
         let groups = tog_placements::inspect(
-            source.tiles.common(),
-            source.metadata.tile_width,
+            tiles.common(),
+            tile_width,
             self.archive,
             self.archive_limits,
         )?;

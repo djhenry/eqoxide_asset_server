@@ -2,7 +2,7 @@ use anyhow::{ensure, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        bake_q16_archive_collision_with_dat_version_53rz, bake_q32_archive_terrain_collision_53rz,
+        bake_q16_archive_collision_with_dat_version_53rz, bake_q32_archive_collision_53rz,
         Q16CollisionSelection, Q16DatVersion,
     },
     static_collision::CollisionGeometryProfile,
@@ -56,13 +56,14 @@ fn main() -> Result<()> {
     match args.profile {
         Profile::Q32V20 => {
             ensure!(
-                selection == Q16CollisionSelection::Terrain,
-                "q32-v20 terrain collision does not support placement options"
+                !args.include_object_groups,
+                "q32-v20 terrain collision does not support object-group placements"
             );
-            let report = bake_q32_archive_terrain_collision_53rz(
+            let report = bake_q32_archive_collision_53rz(
                 &args.archive,
                 &args.descriptor_member,
                 &args.output,
+                args.include_direct_models,
                 profile,
             )?;
             serde_json::to_writer(&mut stdout, &report)?;
