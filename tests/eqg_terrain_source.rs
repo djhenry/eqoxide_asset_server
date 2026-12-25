@@ -3271,6 +3271,63 @@ fn q16_direct_collision_uses_source_flags_and_shares_unscaled_model_positions() 
 }
 
 #[test]
+fn q32_collision_glb_uses_working_seam_heights_and_omits_holes() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::bake_q32_archive_terrain_collision_53rz,
+        static_collision::CollisionGeometryProfile,
+    };
+
+    let west = [99_999, 100_002];
+    let east = [100_000, 100_002];
+    let mut raw = dat(&[(east, 30., 0), (west, 10., 0x80)]);
+    let east_flags = 12 + b"independent-header\0".len() + 4 + 12 + 3 * 1089 * 4;
+    let hole = [7, 11];
+    raw[east_flags + hole[1] * 32 + hole[0]] |= 1;
+    let (tmp, archive_path) = archive(&[("Project.zon", PROJECT), ("Custom.dat", &raw)]);
+    let output = tmp.path().join("q32.glb");
+    let report = bake_q32_archive_terrain_collision_53rz(
+        &archive_path,
+        "Project.zon",
+        &output,
+        CollisionGeometryProfile::WorldF32,
+    )
+    .unwrap();
+    assert_eq!(report.schema, "eqg-terrain-q32-v20-collision-inspection-v1");
+    assert_eq!(report.collision_tiles, 2);
+    assert_eq!(report.collision_triangles, 2 * (2 * 32 * 32 - 1));
+
+    let (doc, buffers, _) = gltf::import(&output).unwrap();
+    let mut meshes = doc.meshes();
+    let west = meshes.next().unwrap().primitives().next().unwrap();
+    let east = meshes.next().unwrap().primitives().next().unwrap();
+    let reader = |p: gltf::Primitive<'_>| {
+        let bindings = p.reader(|b| Some(&buffers[b.index()].0));
+        (
+            bindings.read_positions().unwrap().collect::<Vec<_>>(),
+            bindings
+                .read_indices()
+                .unwrap()
+                .into_u32()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (west, _) = reader(west);
+    let (east, east_indices) = reader(east);
+    assert_eq!(west.len(), 1089);
+    assert_eq!(east.len(), 1089);
+    assert_eq!(west[0], [-160., 10., -320.]);
+    assert_eq!(west[32], [0., 30., -320.]);
+    assert_eq!(west[32], east[0]);
+    let row = hole[1] * 32;
+    for (quad, indices) in east_indices.chunks_exact(6).enumerate() {
+        let source_quad = quad + usize::from(quad >= row + hole[0]);
+        let a = (source_quad / 32 * 33 + source_quad % 32) as u32;
+        assert_eq!(indices.iter().copied().min(), Some(a));
+        assert_eq!(indices.iter().copied().max(), Some(a + 34));
+    }
+}
+
+#[test]
 fn q16_v20_collision_reuses_terrain_and_rigid_geometry() {
     use eqoxide_asset_server::{
         eqg::terrain_source::{
