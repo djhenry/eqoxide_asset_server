@@ -2,8 +2,11 @@
 
 use super::{
     inspect_q32,
-    q16::{inspect_q16_by_version, source_xy_bounds, tile_world_origin},
-    rigid_collision::{append_rigid_models, Q16GroupCollisionReport, Q16RigidCollisionReport},
+    q16::{inspect_q16_by_version, source_xy_bounds, tile_world_origin, PackedTiles},
+    rigid_collision::{
+        append_rigid_models, Q16GroupCollisionReport, Q16RigidCollisionReport,
+        RigidCollisionReports,
+    },
     Q16DatVersion, Q16TerrainArchiveReport, TerrainArchiveReport,
 };
 use crate::{
@@ -75,16 +78,46 @@ pub fn bake_q32_archive_terrain_collision_53rz(
     output: &Path,
     profile: CollisionGeometryProfile,
 ) -> Result<TerrainCollisionReport<TerrainArchiveReport>> {
+    bake_q32_archive_collision_53rz(path, descriptor_member, output, false, profile)
+}
+
+/// Bake q32/v20 terrain and optionally its local rigid Section A candidates.
+pub fn bake_q32_archive_collision_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    output: &Path,
+    include_direct_models: bool,
+    profile: CollisionGeometryProfile,
+) -> Result<TerrainCollisionReport<TerrainArchiveReport>> {
     ensure_distinct_output(path, output)?;
     let limits = CollisionWriteLimits::default();
-    let (terrain, (scene, stats)) = inspect_q32(path, descriptor_member, |source, _, _| {
-        source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
-        build_candidate(&source.prepared, source.metadata.units.value, &limits)
-    })?;
-    let revision = terrain_revision(
+    let (terrain, (scene, stats, rigid)) = inspect_q32(
+        path,
+        descriptor_member,
+        |source, archive, archive_limits| {
+            source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
+            let (scene, stats) =
+                build_candidate(&source.prepared, source.metadata.units.value, &limits)?;
+            if !include_direct_models {
+                return Ok((scene, stats, RigidCollisionReports::default()));
+            }
+            let (scene, rigid) = append_rigid_models(
+                scene,
+                PackedTiles::V20(source.dat.tiles()),
+                source.metadata.tile_width,
+                archive,
+                archive_limits,
+                &limits,
+                Q16CollisionSelection::TerrainAndDirectModels,
+            )?;
+            Ok((scene, stats, rigid))
+        },
+    )?;
+    let mut revision = terrain_revision(
         b"eqoxide/q32-v20-terrain-quad-collision/53rz/v1\0",
         &terrain,
     );
+    update_rigid_revision(&mut revision, &terrain, &rigid);
     let bake_revision = finish_revision(revision, profile);
     let requirements = write_static_collision_with_profile(
         &scene,
@@ -105,7 +138,7 @@ pub fn bake_q32_archive_terrain_collision_53rz(
         collision_tiles: stats.tiles,
         collision_triangles: stats.triangles,
         negative_diagonal_quads: stats.negative_diagonals,
-        direct_models: None,
+        direct_models: rigid.direct,
         object_groups: None,
     })
 }
@@ -185,7 +218,8 @@ pub fn bake_q16_archive_collision_with_dat_version_53rz(
             }
             let (scene, report) = append_rigid_models(
                 scene,
-                &source,
+                source.tiles,
+                source.metadata.tile_width,
                 archive,
                 archive_limits,
                 &writer_limits,
@@ -199,14 +233,7 @@ pub fn bake_q16_archive_collision_with_dat_version_53rz(
         Q16DatVersion::V21 => b"eqoxide/q16-v21-terrain-quad-collision/53rz/v1\0",
     };
     let mut revision = terrain_revision(domain, &terrain.common);
-    if rigid.direct.is_some() {
-        revision.update(b"\0direct-rigid-candidates-v1\0");
-        revision.update(terrain.common.archive_blake3.as_bytes());
-    }
-    if rigid.groups.is_some() {
-        revision.update(b"\0tog-rigid-candidates-v1\0");
-        revision.update(terrain.common.archive_blake3.as_bytes());
-    }
+    update_rigid_revision(&mut revision, &terrain.common, &rigid);
     let bake_revision = finish_revision(revision, profile);
     let requirements = write_static_collision_with_profile(
         &scene,
@@ -254,6 +281,21 @@ fn terrain_revision(domain: &[u8], terrain: &TerrainArchiveReport) -> blake3::Ha
     revision.update(b"\0");
     revision.update(QUERY_UNITS.identifier().as_bytes());
     revision
+}
+
+fn update_rigid_revision(
+    revision: &mut blake3::Hasher,
+    terrain: &TerrainArchiveReport,
+    rigid: &RigidCollisionReports,
+) {
+    if rigid.direct.is_some() {
+        revision.update(b"\0direct-rigid-candidates-v1\0");
+        revision.update(terrain.archive_blake3.as_bytes());
+    }
+    if rigid.groups.is_some() {
+        revision.update(b"\0tog-rigid-candidates-v1\0");
+        revision.update(terrain.archive_blake3.as_bytes());
+    }
 }
 
 fn finish_revision(mut revision: blake3::Hasher, profile: CollisionGeometryProfile) -> String {

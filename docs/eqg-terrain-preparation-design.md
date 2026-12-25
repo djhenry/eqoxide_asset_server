@@ -182,7 +182,7 @@ The command defaults to `--profile q16-v21`. For packed DAT v20, select
 `q16-v20` or `q32-v20` according to the project's tile size. All profiles
 use the geometry-only archive binding and conditional initial-load
 preparation. The report and bake revision identify the selected input
-profile. The q32 profile covers terrain and uses working elevations for
+profile. The q32 collision profile uses working elevations for terrain
 inspection. Its visual preview uses the authored height grid.
 It walks every prepared tile in that project. Within each tile it uses the
 working height grid and current quad flags. Bit `0x01` skips a hole. For
@@ -202,7 +202,7 @@ of all-hole tiles produces a valid known-empty artifact. A project
 with zero tile records is refused. The writer atomically replaces the
 output only after validation.
 
-For either q16 profile, add `--include-direct-models` to include local rigid EQGM v3 candidates
+Add `--include-direct-models` to include local rigid EQGM v3 candidates
 referenced by DAT section A. Each model uses its original local positions
 and shared indexed mesh. Each placement keeps its own rest-pose
 transform and scale. The selected geometry uses the same low-bit

@@ -36,8 +36,8 @@ const TILE_COORDINATE_BIAS: i64 = 100_000;
 pub use collision::{
     bake_q16_archive_collision_53rz, bake_q16_archive_collision_with_dat_version_53rz,
     bake_q16_archive_collision_with_profile_53rz, bake_q16_archive_terrain_collision_53rz,
-    bake_q32_archive_terrain_collision_53rz, Q16CollisionSelection, Q16TerrainCollisionReport,
-    TerrainCollisionReport,
+    bake_q32_archive_collision_53rz, bake_q32_archive_terrain_collision_53rz,
+    Q16CollisionSelection, Q16TerrainCollisionReport, TerrainCollisionReport,
 };
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,

@@ -3328,6 +3328,71 @@ fn q32_collision_glb_uses_working_seam_heights_and_omits_holes() {
 }
 
 #[test]
+fn q32_collision_bakes_direct_model_instances_in_the_project_frame() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::bake_q32_archive_collision_53rz,
+        static_collision::CollisionGeometryProfile,
+    };
+
+    let mut raw = dat(&[([100_000, 100_000], 5., 0)]);
+    raw.truncate(raw.len() - 4 * 4);
+    raw.extend(2u32.to_le_bytes());
+    for (name, offset_x) in [("Ledger", 2.0_f32), ("LEDGER", 4.0_f32)] {
+        raw.extend(name.bytes());
+        raw.extend(b"\0variant\0");
+        raw.extend(100_001_i32.to_le_bytes());
+        raw.extend(99_998_i32.to_le_bytes());
+        for value in [offset_x, 3., 4., 0., 0., 0., 2., 2., 2.] {
+            raw.extend(value.to_le_bytes());
+        }
+        raw.push(0);
+    }
+    raw.extend([0; 3 * 4]);
+    let mut model = authored_preview_cutout();
+    let flag = model.len() - 44;
+    model[flag..flag + 4].copy_from_slice(&1u32.to_le_bytes());
+    let (temp, path) = archive(&[
+        ("Project.zon", PROJECT),
+        ("Custom.dat", &raw),
+        ("Ledger.MOD", &model),
+    ]);
+    let output = temp.path().join("q32-direct.glb");
+    let bake = |path, include_direct_models| {
+        bake_q32_archive_collision_53rz(
+            path,
+            "Project.zon",
+            &output,
+            include_direct_models,
+            CollisionGeometryProfile::WorldF32,
+        )
+    };
+    let terrain = bake(&path, false).unwrap();
+    let combined = bake(&path, true).unwrap();
+    assert_ne!(terrain.bake_revision, combined.bake_revision);
+    assert_eq!(combined.collision_triangles, 2048);
+    let direct = combined.direct_models.unwrap();
+    assert_eq!(direct.instances, 2);
+    assert_eq!(direct.instanced_triangles, 2);
+    assert_eq!(direct.models.len(), 1);
+    assert_eq!(direct.models["Ledger.MOD"].excluded_by_flag, 1);
+
+    let (doc, _, _) = gltf::import(&output).unwrap();
+    assert_eq!(doc.meshes().len(), 2);
+    let transforms: Vec<_> = doc
+        .nodes()
+        .filter(|node| node.mesh().is_some_and(|mesh| mesh.index() == 1))
+        .map(|node| node.transform().matrix()[3])
+        .collect();
+    assert_eq!(transforms, [[162., 4., 317., 1.], [164., 4., 317., 1.]]);
+
+    let previously_written = std::fs::read(&output).unwrap();
+    let (_temp, missing) = archive(&[("Project.zon", PROJECT), ("Custom.dat", &raw)]);
+    let error = bake(&missing, true).unwrap_err();
+    assert!(format!("{error:#}").contains("missing local model"));
+    assert_eq!(std::fs::read(&output).unwrap(), previously_written);
+}
+
+#[test]
 fn q16_v20_collision_reuses_terrain_and_rigid_geometry() {
     use eqoxide_asset_server::{
         eqg::terrain_source::{
