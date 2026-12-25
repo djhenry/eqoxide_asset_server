@@ -1811,6 +1811,69 @@ fn q32_preview_bakes_authored_height_axes_and_keeps_a_hole_open() {
 }
 
 #[test]
+fn q32_visual_preview_uses_direct_anchors_and_shares_placed_models() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        build_q32_archive_visual_preview_with_options_53rz, Q32PreviewOptions,
+        TerrainPreviewSelection,
+    };
+
+    let mut raw = dat(&[([100_000, 100_000], 5., 0)]);
+    let layer_count = raw.len() - 5 * 4;
+    raw.truncate(layer_count);
+    raw.extend(b"\x01\0\0\0Ground\0");
+    raw.extend(2u32.to_le_bytes());
+    for (name, offset_x) in [("Ledger", 2.0_f32), ("LEDGER", 4.0_f32)] {
+        raw.extend(name.bytes());
+        raw.extend(b"\0variant\0");
+        raw.extend(100_001_i32.to_le_bytes());
+        raw.extend(99_998_i32.to_le_bytes());
+        for value in [offset_x, 3., 4., 0., 0., 0., 2., 2., 2.] {
+            raw.extend(value.to_le_bytes());
+        }
+        raw.push(0);
+    }
+    raw.extend([0; 3 * 4]);
+    let ground = ecosystem(&[("Ground", "red.dds")]);
+    let model = authored_preview_cutout();
+    let (_tmp, path) = archive(&[
+        ("Project.zon", PROJECT),
+        ("Custom.dat", &raw),
+        ("Ground.eco", ground.as_bytes()),
+        ("red.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", b"unused"),
+        ("Ledger.MOD", &model),
+        ("PAINT.DDS", &rgba32_dds(1, 1, &[[69, 123, 201, 173]])),
+    ]);
+    let bake = |include_direct_models| {
+        build_q32_archive_visual_preview_with_options_53rz(
+            &path,
+            "Project.zon",
+            TerrainPreviewSelection::WholeProject,
+            33,
+            Q32PreviewOptions {
+                include_direct_models,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let terrain = bake(false);
+    let preview = bake(true);
+    assert_eq!(terrain.scene.meshes.len(), 1);
+    assert_ne!(terrain.bake_revision, preview.bake_revision);
+    assert_eq!(preview.stats.emitted_tiles, 1);
+    assert_eq!(preview.scene.meshes.len(), 2);
+    let stats = preview.stats.direct_models.unwrap();
+    assert_eq!((stats.models, stats.instances), (1, 2));
+    let direct = &preview.scene.instances[1..];
+    assert_eq!(direct.len(), 2);
+    assert!(direct.iter().all(|instance| instance.mesh_index == 1));
+    assert_eq!(direct[0].matrix[3], [162., -317., 4., 1.]);
+    assert_eq!(direct[1].matrix[3], [164., -317., 4., 1.]);
+}
+
+#[test]
 fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
 

@@ -1568,7 +1568,7 @@ fn tiled_groups_accept_exact_mpl_materials() {
             0,
             &[0, 1, 2],
             &limits,
-            true,
+            TiledRigidMaterialProfile::Q16Groups,
             |role, requested, coverage| {
                 assert!(!coverage);
                 assert_eq!(requested, "Asymmetric.PNG");
@@ -1600,22 +1600,57 @@ fn tiled_groups_accept_exact_mpl_materials() {
                 ]
             }
         );
-        assert!(
-            resolve_tiled_rigid_material(&source, 0, &[0, 1, 2], &limits, false, |_, _, _| {
-                panic!("rejected profile must not load a texture")
-            })
-            .is_err()
-        );
+        assert!(resolve_tiled_rigid_material(
+            &source,
+            0,
+            &[0, 1, 2],
+            &limits,
+            TiledRigidMaterialProfile::Q16Direct,
+            |_, _, _| { panic!("rejected profile must not load a texture") }
+        )
+        .is_err());
 
         let mut wrong = props.to_vec();
         wrong[0] = ("e_TextureUnused0", 2);
         let bytes = source_bytes(shader, &wrong);
         let source = libeq_eqg::mesh::parse(&bytes).unwrap();
-        assert!(
-            resolve_tiled_rigid_material(&source, 0, &[0, 1, 2], &limits, true, |_, _, _| {
-                panic!("invalid properties must not load a texture")
-            })
-            .is_err()
-        );
+        assert!(resolve_tiled_rigid_material(
+            &source,
+            0,
+            &[0, 1, 2],
+            &limits,
+            TiledRigidMaterialProfile::Q16Groups,
+            |_, _, _| { panic!("invalid properties must not load a texture") }
+        )
+        .is_err());
     }
+}
+
+#[test]
+fn q32_tiled_bump2uv_accepts_the_authored_shininess_variant() {
+    let schema = materials::tiled_schema(
+        "Opaque_MPLBump2UV.fx",
+        4,
+        TiledRigidMaterialProfile::Q32Direct,
+    )
+    .unwrap();
+    assert_eq!(
+        schema,
+        [
+            ("e_TextureCoverage0", 2),
+            ("e_TextureDiffuse0", 2),
+            ("e_TextureNormal0", 2),
+            ("e_fShininess0", 0),
+        ]
+    );
+    assert_eq!(
+        materials::tiled_schema(
+            "Opaque_MPLBump2UV.fx",
+            4,
+            TiledRigidMaterialProfile::Q16Groups,
+        )
+        .unwrap()
+        .len(),
+        3
+    );
 }

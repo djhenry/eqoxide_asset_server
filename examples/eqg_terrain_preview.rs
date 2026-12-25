@@ -2,9 +2,10 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_for_selection_53rz, build_q32_archive_visual_preview_53rz,
-        Q16CoverMapAlias, Q16DatVersion, Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions,
-        Q16WaterNormalOptions, Q16WaterNormalSource, TerrainPreviewRegion, TerrainPreviewSelection,
+        build_q16_archive_visual_preview_for_selection_53rz,
+        build_q32_archive_visual_preview_with_options_53rz, Q16CoverMapAlias, Q16DatVersion,
+        Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16WaterNormalOptions,
+        Q16WaterNormalSource, Q32PreviewOptions, TerrainPreviewRegion, TerrainPreviewSelection,
         TerrainTextureOptions,
     },
     static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
@@ -168,19 +169,21 @@ fn main() -> Result<()> {
     };
     let preview = if matches!(args.profile, Profile::Q32V20) {
         ensure!(
-            !args.include_direct_models
-                && !args.include_object_groups
+            !args.include_object_groups
                 && !args.include_water_sheets
-                && !args.include_named_water_sheets
-                && texture_provider.is_none(),
-            "q32-v20 terrain preview does not support placement or water options"
+                && !args.include_named_water_sheets,
+            "q32-v20 terrain preview does not support object-group or water options"
         );
-        build_q32_archive_visual_preview_53rz(
+        build_q32_archive_visual_preview_with_options_53rz(
             &args.archive,
             &args.descriptor_member,
             selection,
             args.texture_side,
-            textures,
+            Q32PreviewOptions {
+                textures,
+                include_direct_models: args.include_direct_models,
+                model_texture_provider: texture_provider.as_ref(),
+            },
         )?
     } else {
         build_q16_archive_visual_preview_for_selection_53rz(

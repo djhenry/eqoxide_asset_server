@@ -461,25 +461,36 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
     let limits = EqgPbrLimits::default();
     let coverage = coverage_chain();
     let mut inspects_alpha = false;
-    let material =
-        resolve_tiled_rigid_material(&model, 0, &[0, 1, 2], &limits, true, |role, _, opaque| {
+    let material = resolve_tiled_rigid_material(
+        &model,
+        0,
+        &[0, 1, 2],
+        &limits,
+        TiledRigidMaterialProfile::Q16Groups,
+        |role, _, opaque| {
             assert_eq!(opaque, role == TextureRole::Coverage);
             if opaque {
                 validate_tiled_coverage(&coverage, |_| Ok(()))?;
                 inspects_alpha = true;
             }
             Ok((role == TextureRole::Diffuse).then_some(0))
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert!(inspects_alpha && material.mesh_vertex_alpha);
     assert_eq!(
         material.material.alpha_mode,
         StaticAlphaMode::Mask { cutoff: 48. / 255. }
     );
 
-    let err = resolve_tiled_rigid_material(&model, 0, &[0, 1, 3], &limits, true, |_, _, _| {
-        panic!("invalid vertex alpha must refuse before binding textures")
-    })
+    let err = resolve_tiled_rigid_material(
+        &model,
+        0,
+        &[0, 1, 3],
+        &limits,
+        TiledRigidMaterialProfile::Q16Groups,
+        |_, _, _| panic!("invalid vertex alpha must refuse before binding textures"),
+    )
     .err()
     .expect("low referenced vertex alpha must fail");
     assert!(err.to_string().contains("vertex alpha at least 96"));
