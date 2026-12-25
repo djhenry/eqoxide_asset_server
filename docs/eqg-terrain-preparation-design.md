@@ -93,7 +93,8 @@ available through the borrowed source reader.
 defaults to q16-v21. The q32 profile bakes terrain and its materials
 using the authored height grid and prepared triangle indices. It
 preserves holes and accepts the same region, texture and normal-map
-options. Placement and water flags require one of the q16 profiles.
+options. The q32 preview also accepts direct placements. Object-group
+and water-sheet flags require a q16 profile.
 The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.
@@ -530,7 +531,7 @@ determine the node transform. A model can extend beyond the selected
 terrain. Instances share one mesh per archive member. Each model uses
 the same glTF world axes and editable lighting as the terrain.
 
-The first profile handles unskinned EQGM v3 with the
+The q16 direct-only profile handles unskinned EQGM v3 with the
 `Opaque_MPLBump.fx`, `Opaque_MPLBump2UV.fx` and `Chroma_MPLBasicAT.fx`
 material schemas. It uses UV0 diffuse RGBA and packed vertex alpha for
 the cutout material. Coverage and normal-map operands resolve locally
@@ -540,7 +541,12 @@ scope. Missing required
 models and unsupported material or transform data fail the bake. The
 report counts unique and instanced triangles separately and records
 omitted sentinel and exact zero-area faces. Without the option, the
-command emits the terrain preview alone.
+command emits the terrain preview alone. The q32 direct profile uses
+the extended material schemas described below for the group profile,
+plus the exact shininess and optional fallback variants found in
+Arcstone's bump, cutout and blended materials. These variants use the
+same UV0 PBR reductions. A region with an unsupported material, such as
+`Opaque_MaxLava.fx`, fails the requested bake.
 
 Add `--include-object-groups` for the local rigid children of section D
 placements in the selected DAT tiles. The bake resolves each TOG

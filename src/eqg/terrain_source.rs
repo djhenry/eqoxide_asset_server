@@ -77,7 +77,10 @@ pub use q16::{
     Q16TerrainNormalSourceReport, Q16TerrainOverlayBoundaryReport, Q16TerrainSharedBoundaryReport,
     Q16TerrainVisualPreview, SourceXyBounds, TerrainPreviewSelection, TerrainVisualPreview,
 };
-pub use q32::build_q32_archive_visual_preview_53rz;
+pub use q32::{
+    build_q32_archive_visual_preview_53rz, build_q32_archive_visual_preview_with_options_53rz,
+    Q32PreviewOptions,
+};
 pub use rigid_collision::{
     Q16GroupCollisionReport, Q16RigidCollisionModel,
     Q16RigidCollisionModel as Q16DirectCollisionModel, Q16RigidCollisionReport,

@@ -1,17 +1,18 @@
-//! Shared mesh baking for direct and TOG child placements in a q16 region.
+//! Shared mesh baking for direct and TOG child placements in a terrain region.
 
 use super::{
     direct_placements::{direct_placement, parse_rigid_model},
-    model_texture_provider::ModelTextureProvider,
+    model_texture_provider::{ModelTextureProvider, Q16ModelTextureProvider},
     placement_sources::local_member,
-    q16::Q16PreparedInput,
-    tog_placements, PlacementName, PreviewBakeStats, Q16PreviewOptions,
+    q16::PackedTiles,
+    tog_placements, PlacementName, PreviewBakeStats,
 };
 use crate::{
     eqg::{
         archive::{charge, Archive, ArchiveLimits},
         pbr_visual::{
             resolve_tiled_rigid_material, validate_tiled_coverage, EqgPbrLimits, TextureRole,
+            TiledRigidMaterialProfile,
         },
         static_scene::exact_face_cross,
         surface::{self, RenderReference},
@@ -61,11 +62,19 @@ pub struct GroupModelBakeStats {
     pub missing_lighting_files: usize,
 }
 
+pub(super) struct RigidPreviewOptions<'a> {
+    pub direct: bool,
+    pub groups: bool,
+    pub material_profile: TiledRigidMaterialProfile,
+    pub texture_provider: Option<&'a Q16ModelTextureProvider>,
+}
+
 pub(super) fn append_models(
-    source: &Q16PreparedInput<'_>,
+    tiles: PackedTiles<'_>,
+    tile_width: f32,
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
-    options: &Q16PreviewOptions<'_>,
+    options: RigidPreviewOptions<'_>,
     scene: &mut StaticScene,
     preview_stats: &mut PreviewBakeStats,
 ) -> Result<StaticMaterialPolicy> {
@@ -76,7 +85,7 @@ pub(super) fn append_models(
         .map(|instance| scene.meshes[instance.mesh_index].positions.len())
         .sum();
     let texture_provider = options
-        .model_texture_provider
+        .texture_provider
         .map(|config| ModelTextureProvider::open(config, archive, archive_limits))
         .transpose()?;
     let mut bake = RigidBake {
@@ -90,20 +99,19 @@ pub(super) fn append_models(
         opaque_coverage: BTreeSet::new(),
         models: BTreeMap::new(),
         material_policy: StaticMaterialPolicy::default(),
-        group_preview: options.include_object_groups,
+        material_profile: options.material_profile,
         world_vertices,
     };
-    let tiles = source.tiles.common().filter(|tile| {
+    let tiles = tiles.common().filter(|tile| {
         preview_stats
             .region
             .contains(tile.coordinates.map(|v| v as i32), 0)
     });
-    let tile_width = source.metadata.tile_width;
-    if options.include_direct_models {
+    if options.direct {
         bake.append_direct(tiles.clone(), tile_width, archive_limits)?;
         preview_stats.direct_models = Some(bake.stats);
     }
-    if options.include_object_groups {
+    if options.groups {
         let groups = tog_placements::inspect(tiles, tile_width, bake.archive, archive_limits)?;
         preview_stats.object_groups = Some(bake.append_groups(&groups, archive_limits)?);
     }
@@ -124,7 +132,7 @@ struct RigidBake<'a> {
     opaque_coverage: BTreeSet<String>,
     models: BTreeMap<String, (usize, usize)>,
     material_policy: StaticMaterialPolicy,
-    group_preview: bool,
+    material_profile: TiledRigidMaterialProfile,
     world_vertices: usize,
 }
 
@@ -322,7 +330,7 @@ impl RigidBake<'_> {
                 ordinal,
                 &indices,
                 self.limits,
-                self.group_preview,
+                self.material_profile,
                 |role, name, require_opaque_coverage| {
                     self.resolve_texture(role, name, require_opaque_coverage)
                 },

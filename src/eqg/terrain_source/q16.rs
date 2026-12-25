@@ -14,6 +14,7 @@ use super::{
     SourceLimits, TerrainArchiveReport, TerrainSource, TILE_COORDINATE_BIAS,
 };
 use crate::eqg::archive::{Archive, ArchiveLimits};
+use crate::eqg::pbr_visual::TiledRigidMaterialProfile;
 use crate::eqg::terrain_initial_load::{
     prepare_q16_initial_load_53rz, PreparedTile, Q16PreparedTile,
 };
@@ -336,7 +337,22 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         let mut material_policy = if options.include_direct_models || options.include_object_groups
         {
             super::rigid_preview::append_models(
-                &source, archive, limits, &options, &mut scene, &mut stats,
+                source.tiles,
+                source.metadata.tile_width,
+                archive,
+                limits,
+                super::rigid_preview::RigidPreviewOptions {
+                    direct: options.include_direct_models,
+                    groups: options.include_object_groups,
+                    material_profile: if options.include_object_groups {
+                        TiledRigidMaterialProfile::Q16Groups
+                    } else {
+                        TiledRigidMaterialProfile::Q16Direct
+                    },
+                    texture_provider: options.model_texture_provider,
+                },
+                &mut scene,
+                &mut stats,
             )?
         } else {
             StaticMaterialPolicy::default()
@@ -352,15 +368,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
                 &options,
             )?);
         }
-        let material_profile = if scene
-            .materials
-            .iter()
-            .any(|m| m.alpha_mode == StaticAlphaMode::Blend)
-        {
-            StaticMaterialProfile::ScalarPbrHdrBlendV1
-        } else {
-            StaticMaterialProfile::ScalarPbrV1
-        };
+        let material_profile = preview_material_profile(&scene);
         let mut revision = blake3::Hasher::new();
         revision.update(match options.dat_version {
             Q16DatVersion::V20 => b"eqoxide/q16-v20-terrain-diffuse-preview/v1\0",
@@ -398,14 +406,7 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
                 revision.update(texture.blake3.as_bytes());
             }
         }
-        if let Some(provider) = &stats.model_texture_provider {
-            revision.update(b"model-texture-provider-v1\0");
-            revision.update(provider.archive_blake3.as_bytes());
-            for member in &provider.members {
-                revision.update(&(member.len() as u32).to_le_bytes());
-                revision.update(member.as_bytes());
-            }
-        }
+        update_model_texture_revision(&mut revision, &stats);
         Ok(Q16TerrainVisualPreview {
             scene,
             material_policy,
@@ -417,6 +418,32 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
     };
     let (_, preview) = inspect_q16_by_version(path, descriptor_member, options.dat_version, bake)?;
     Ok(preview)
+}
+
+pub(super) fn preview_material_profile(scene: &StaticScene) -> StaticMaterialProfile {
+    if scene
+        .materials
+        .iter()
+        .any(|material| material.alpha_mode == StaticAlphaMode::Blend)
+    {
+        StaticMaterialProfile::ScalarPbrHdrBlendV1
+    } else {
+        StaticMaterialProfile::ScalarPbrV1
+    }
+}
+
+pub(super) fn update_model_texture_revision(
+    revision: &mut blake3::Hasher,
+    stats: &PreviewBakeStats,
+) {
+    if let Some(provider) = &stats.model_texture_provider {
+        revision.update(b"model-texture-provider-v1\0");
+        revision.update(provider.archive_blake3.as_bytes());
+        for member in &provider.members {
+            revision.update(&(member.len() as u32).to_le_bytes());
+            revision.update(member.as_bytes());
+        }
+    }
 }
 
 /// Bind a supplied version 4 q16 descriptor to its exact NAME+.dat provider.

@@ -25,6 +25,13 @@ pub(super) const CHROMA_MPL_BASIC_A: &str = "Chroma_MPLBasicA.fx";
 pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
 pub(super) const CHROMA_MPL_BUMP_AT: &str = "Chroma_MPLBumpAT.fx";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::eqg) enum TiledRigidMaterialProfile {
+    Q16Direct,
+    Q16Groups,
+    Q32Direct,
+}
+
 // The nine-field form omits the slide suffix. The twelve-field form omits
 // the environment property at the start of the complete thirteen-field set.
 const WATER_PROPERTIES: [(&str, u32); 13] = [
@@ -115,19 +122,32 @@ pub(super) fn validate_schema(shader: &str, props: &[report::PropertyReport]) ->
 pub(super) fn tiled_schema(
     shader: &str,
     property_count: usize,
-    group_preview: bool,
+    profile: TiledRigidMaterialProfile,
 ) -> Result<&'static [(&'static str, u32)]> {
+    if profile == TiledRigidMaterialProfile::Q32Direct {
+        // These exact Arcstone property sets use the same material reductions.
+        match (shader, property_count) {
+            (MPL_BUMP_2UV, 4) => return Ok(&[C, D, N, S]),
+            ("Opaque_MPLBump.fx", 5) => return Ok(&[C, D, N, CS, S]),
+            (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),
+            (ALPHA_MPL_BASIC_A, 3) => return Ok(&[D, F, S]),
+            (CHROMA_MPL_BUMP_AT, 5) => return Ok(&[C, D, N, CS, S]),
+            (CHROMA_MPL_BUMP_AT, 6) => return Ok(&[C, D, F, N, CS, S]),
+            _ => {}
+        }
+    }
+    let extended_materials = profile != TiledRigidMaterialProfile::Q16Direct;
     Ok(match shader {
-        MPL_BUMP_2UV if group_preview && property_count == 2 => &[D, N],
+        MPL_BUMP_2UV if extended_materials && property_count == 2 => &[D, N],
         "Opaque_MPLBump.fx" | MPL_BUMP_2UV | CHROMA_MPL_BASIC_AT => schema(shader, property_count)?,
         OPAQUE_MPL_BASIC | "Opaque_MPLSB.fx" | WATERFALL | ALPHA_MPL_BASIC_A
         | CHROMA_MPL_BUMP_AT
-            if group_preview =>
+            if extended_materials =>
         {
             schema(shader, property_count)?
         }
-        "Opaque_MPLGB.fx" if group_preview => &[C, D, N, CS],
-        "Opaque_MPLRB.fx" if group_preview => &[
+        "Opaque_MPLGB.fx" if extended_materials => &[C, D, N, CS],
+        "Opaque_MPLRB.fx" if extended_materials => &[
             C,
             D,
             ("e_TextureEnvironment0", 2),
@@ -136,7 +156,7 @@ pub(super) fn tiled_schema(
             ("e_fEnvMapStrength0", 0),
             S,
         ],
-        CHROMA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT if group_preview => &[D],
+        CHROMA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT if extended_materials => &[D],
         _ => bail!("unsupported tiled rigid model shader {shader:?}"),
     })
 }

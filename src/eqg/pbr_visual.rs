@@ -10,6 +10,7 @@ mod inventory;
 mod lod_lighting;
 pub(super) use bump_coverage::validate_tiled_coverage;
 mod materials;
+pub(super) use materials::TiledRigidMaterialProfile;
 mod report;
 use super::{
     lighting::DiagnosticLimits,
@@ -193,14 +194,14 @@ pub(super) fn resolve_tiled_rigid_material(
     ordinal: usize,
     indices: &[u32],
     limits: &EqgPbrLimits,
-    group_preview: bool,
+    profile: TiledRigidMaterialProfile,
     mut bind_texture: impl FnMut(TextureRole, &str, bool) -> Result<Option<usize>>,
 ) -> Result<TiledRigidMaterial> {
     let row = &mesh.materials[ordinal];
     let get = |offset| text_ref(mesh.string_table, offset, limits);
     let name = get(row.name_offset)?;
     let shader = get(row.shader_offset.context("unresolved shader")?)?;
-    let schema = materials::tiled_schema(shader, row.properties.len(), group_preview)?;
+    let schema = materials::tiled_schema(shader, row.properties.len(), profile)?;
     // Bound string validation and allocation to the exact property set.
     ensure!(
         row.properties.len() == schema.len(),
