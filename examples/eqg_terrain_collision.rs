@@ -1,8 +1,9 @@
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        bake_q16_archive_collision_with_dat_version_53rz, Q16CollisionSelection, Q16DatVersion,
+        bake_q16_archive_collision_with_dat_version_53rz, bake_q32_archive_terrain_collision_53rz,
+        Q16CollisionSelection, Q16DatVersion,
     },
     static_collision::CollisionGeometryProfile,
 };
@@ -10,13 +11,15 @@ use std::{io::Write, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Profile {
+    #[value(name = "q32-v20")]
+    Q32V20,
     #[value(name = "q16-v20")]
     Q16V20,
     #[value(name = "q16-v21")]
     Q16V21,
 }
 
-/// Bake collision geometry for offline inspection of a packed q16 project.
+/// Bake collision geometry for offline inspection of a packed EQG project.
 #[derive(Debug, Parser)]
 struct Arguments {
     #[arg(long)]
@@ -49,19 +52,38 @@ fn main() -> Result<()> {
     } else {
         CollisionGeometryProfile::WorldF32
     };
-    let report = bake_q16_archive_collision_with_dat_version_53rz(
-        &args.archive,
-        &args.descriptor_member,
-        &args.output,
-        selection,
-        profile,
-        match args.profile {
-            Profile::Q16V20 => Q16DatVersion::V20,
-            Profile::Q16V21 => Q16DatVersion::V21,
-        },
-    )?;
     let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &report)?;
+    match args.profile {
+        Profile::Q32V20 => {
+            ensure!(
+                selection == Q16CollisionSelection::Terrain,
+                "q32-v20 terrain collision does not support placement options"
+            );
+            let report = bake_q32_archive_terrain_collision_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                &args.output,
+                profile,
+            )?;
+            serde_json::to_writer(&mut stdout, &report)?;
+        }
+        q16 => {
+            let dat_version = if matches!(q16, Profile::Q16V20) {
+                Q16DatVersion::V20
+            } else {
+                Q16DatVersion::V21
+            };
+            let report = bake_q16_archive_collision_with_dat_version_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                &args.output,
+                selection,
+                profile,
+                dat_version,
+            )?;
+            serde_json::to_writer(&mut stdout, &report)?;
+        }
+    }
     writeln!(stdout)?;
     Ok(())
 }

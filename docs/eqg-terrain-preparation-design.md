@@ -178,10 +178,12 @@ cargo run --locked --example eqg_terrain_collision -- \
   --descriptor-member MEMBER.zon ARCHIVE.eqg terrain-collision.glb
 ```
 
-The command defaults to `--profile q16-v21`. Use `--profile q16-v20` for a
-project with packed DAT v20. Both profiles use the geometry-only archive
-binding and conditional initial-load preparation. The report and bake
-revision identify the selected input profile.
+The command defaults to `--profile q16-v21`. For packed DAT v20, select
+`q16-v20` or `q32-v20` according to the project's tile size. All profiles
+use the geometry-only archive binding and conditional initial-load
+preparation. The report and bake revision identify the selected input
+profile. The q32 profile covers terrain and uses working elevations for
+inspection. Its visual preview uses the authored height grid.
 It walks every prepared tile in that project. Within each tile it uses the
 working height grid and current quad flags. Bit `0x01` skips a hole. For
 each other quad, bit `0x80` chooses the diagonal from (x+1, y) to
@@ -193,14 +195,14 @@ Each nonempty tile is an identity instance in source-world query units.
 The triangles face up in server geometry axes. The shared collision
 writer handles the glTF basis and emits the existing
 [`BothFaces` inspection policy and source-frame declaration](static-collision-contract.md).
-The JSON report lists source identities, authored hole and rectangle
-counts, the number of emitted collision tiles and triangles, and how
+The JSON report lists source identities, the number of emitted collision
+tiles and triangles, and how
 many retained quads selected the negative diagonal. A nonempty project
 of all-hole tiles produces a valid known-empty artifact. A project
 with zero tile records is refused. The writer atomically replaces the
 output only after validation.
 
-Add `--include-direct-models` to include local rigid EQGM v3 candidates
+For either q16 profile, add `--include-direct-models` to include local rigid EQGM v3 candidates
 referenced by DAT section A. Each model uses its original local positions
 and shared indexed mesh. Each placement keeps its own rest-pose
 transform and scale. The selected geometry uses the same low-bit
@@ -223,7 +225,7 @@ decoder. It can be combined with `--include-direct-models` for the affected
 Blacksail and Buried Sea placements. The flag also accepts a terrain-only
 bake and declares the same reader requirement in that case.
 
-Add `--include-object-groups` to select rigid children of local TOG
+For either q16 profile, add `--include-object-groups` to select rigid children of local TOG
 definitions referenced by DAT section D. This works independently of
 `--include-direct-models`. The bake uses each TOG object's name to bind a
 local EQGM model and applies its composed rest-pose transform. Direct and
