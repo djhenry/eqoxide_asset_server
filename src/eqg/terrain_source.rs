@@ -79,7 +79,7 @@ pub use q16::{
 };
 pub use q32::{
     build_q32_archive_visual_preview_53rz, build_q32_archive_visual_preview_with_options_53rz,
-    Q32PreviewOptions,
+    build_q32_archive_whole_visual_preview_53rz, Q32PreviewOptions,
 };
 pub use rigid_collision::{
     Q16GroupCollisionReport, Q16RigidCollisionModel,

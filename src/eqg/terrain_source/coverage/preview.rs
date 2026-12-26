@@ -32,7 +32,7 @@ mod texture_groups;
 // Bound generated geometry and texture resources even at small grid sizes.
 // At the default 64x64 grid the texel budget admits the same 128 tiles.
 pub(in crate::eqg::terrain_source) const MAX_PREVIEW_TILES: usize = 128;
-const MAX_PREVIEW_TEXELS: usize = 512 * 1024;
+pub(in crate::eqg::terrain_source) const MAX_PREVIEW_TEXELS: usize = 512 * 1024;
 
 /// Inclusive bounds in the terrain report's raw DAT tile coordinate lattice.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -113,6 +113,9 @@ pub(in crate::eqg::terrain_source) struct PreviewTerrain<
 pub struct PreviewBakeStats {
     pub region: Q16PreviewRegion,
     pub sample_side: u32,
+    /// Nonoverlapping terrain bake bounds in partitioned whole-project previews.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub terrain_batches: Vec<TerrainPreviewRegion>,
     pub emitted_tiles: usize,
     pub emitted_triangles: usize,
     pub padded_texels: usize,
@@ -365,6 +368,7 @@ pub(in crate::eqg::terrain_source) fn build_preview_scene<
     let mut stats = PreviewBakeStats {
         region,
         sample_side: side,
+        terrain_batches: Vec::new(),
         emitted_tiles: count,
         emitted_triangles: 0,
         padded_texels: 0,
