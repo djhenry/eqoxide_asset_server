@@ -11,7 +11,7 @@ use crate::{
     eqg::{
         archive::{charge, Archive, ArchiveLimits},
         pbr_visual::{
-            resolve_tiled_rigid_material, validate_tiled_coverage, EqgPbrLimits, TextureRole,
+            resolve_tiled_rigid_material, validate_opaque_bc3_alpha, EqgPbrLimits, TextureRole,
             TiledRigidMaterialProfile,
         },
         static_scene::exact_face_cross,
@@ -37,6 +37,9 @@ pub struct DirectModelBakeStats {
     pub instanced_triangles: usize,
     pub omitted_sentinel_triangles: usize,
     pub omitted_zero_area_triangles: usize,
+    /// Unique material slots reduced to the static opaque lava profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub static_lava_materials: Option<usize>,
 }
 
 #[derive(Default)]
@@ -96,7 +99,7 @@ pub(super) fn append_models(
         budget: Budget::default(),
         stats: DirectModelBakeStats::default(),
         textures: BTreeMap::new(),
-        opaque_coverage: BTreeSet::new(),
+        opaque_alpha: BTreeSet::new(),
         models: BTreeMap::new(),
         material_policy: StaticMaterialPolicy::default(),
         material_profile: options.material_profile,
@@ -129,7 +132,7 @@ struct RigidBake<'a> {
     budget: Budget,
     stats: DirectModelBakeStats,
     textures: BTreeMap<String, usize>,
-    opaque_coverage: BTreeSet<String>,
+    opaque_alpha: BTreeSet<String>,
     models: BTreeMap<String, (usize, usize)>,
     material_policy: StaticMaterialPolicy,
     material_profile: TiledRigidMaterialProfile,
@@ -331,8 +334,8 @@ impl RigidBake<'_> {
                 &indices,
                 self.limits,
                 self.material_profile,
-                |role, name, require_opaque_coverage| {
-                    self.resolve_texture(role, name, require_opaque_coverage)
+                |role, name, require_opaque_alpha| {
+                    self.resolve_texture(role, name, require_opaque_alpha)
                 },
             )
             .with_context(|| format!("model material ordinal {ordinal}"))?;
@@ -358,6 +361,9 @@ impl RigidBake<'_> {
                     .insert(material_index, resolved.surface);
             }
             self.scene.materials.push(resolved.material);
+            if resolved.static_lava {
+                *self.stats.static_lava_materials.get_or_insert(0) += 1;
+            }
             triangles += indices.len() / 3;
             primitives.push(StaticPrimitive {
                 indices,
@@ -393,7 +399,7 @@ impl RigidBake<'_> {
         &mut self,
         role: TextureRole,
         name: &str,
-        require_opaque_coverage: bool,
+        require_opaque_alpha: bool,
     ) -> Result<Option<usize>> {
         let (archive, exact) = if let Some(provider) = &mut self.texture_provider {
             provider.resolve(self.archive, name, self.limits.max_name_bytes)?
@@ -401,18 +407,20 @@ impl RigidBake<'_> {
             let (exact, _) = self.archive.exact(name, self.limits.max_name_bytes)?;
             (&mut *self.archive, exact)
         };
-        if require_opaque_coverage && !self.opaque_coverage.contains(&exact) {
+        if require_opaque_alpha && !self.opaque_alpha.contains(&exact) {
             let bytes = archive.read(&exact, self.limits.max_member_bytes)?;
-            validate_tiled_coverage(&bytes, |samples| {
+            validate_opaque_bc3_alpha(&bytes, |samples| {
                 charge(
                     &mut self.budget.decoded_pixel_bytes,
                     samples,
                     self.limits.max_decoded_pixel_bytes,
-                    "rigid model coverage alpha samples",
+                    "rigid model alpha validation samples",
                 )
             })
-            .with_context(|| format!("validate required coverage {exact:?}"))?;
-            self.opaque_coverage.insert(exact.clone());
+            .with_context(|| {
+                format!("validate required opaque alpha for {role:?} texture {exact:?}")
+            })?;
+            self.opaque_alpha.insert(exact.clone());
         }
         // Preserve the shared diffuse/vertex-alpha PBR profile. Resolve
         // auxiliary operands without applying them.

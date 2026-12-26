@@ -429,7 +429,7 @@ fn coverage_chain() -> Vec<u8> {
 fn tiled_bump_coverage_validates_all_addressable_mips_and_checks_budget_first() {
     let bytes = coverage_chain();
     assert!(bump_coverage::single_level_shape(&bytes).is_err());
-    validate_tiled_coverage(&bytes, |samples| {
+    validate_opaque_bc3_alpha(&bytes, |samples| {
         assert_eq!(samples, 43);
         Ok(())
     })
@@ -438,20 +438,20 @@ fn tiled_bump_coverage_validates_all_addressable_mips_and_checks_budget_first() 
     let mut bad_alpha = bytes.clone();
     let first_tail_texel = bad_alpha.len() - 16 + 2;
     bad_alpha[first_tail_texel] &= !1;
-    let err = validate_tiled_coverage(&bad_alpha, |_| Ok(())).unwrap_err();
+    let err = validate_opaque_bc3_alpha(&bad_alpha, |_| Ok(())).unwrap_err();
     let err = format!("{err:#}");
-    assert!(err.contains("mip level 3") && err.contains("opaque coverage alpha"));
-    let err = validate_tiled_coverage(&bad_alpha, |_| bail!("validation budget")).unwrap_err();
+    assert!(err.contains("mip level 3") && err.contains("opaque alpha"));
+    let err = validate_opaque_bc3_alpha(&bad_alpha, |_| bail!("validation budget")).unwrap_err();
     assert_eq!(err.to_string(), "validation budget");
 
     let truncated = &bytes[..bytes.len() - 1];
-    assert!(validate_tiled_coverage(truncated, |_| panic!("preflight should reject")).is_err());
+    assert!(validate_opaque_bc3_alpha(truncated, |_| panic!("preflight should reject")).is_err());
     let mut partial = bytes[..bytes.len() - 16].to_vec();
     put(&mut partial, 28, 3);
-    assert!(validate_tiled_coverage(&partial, |_| panic!("preflight should reject")).is_err());
+    assert!(validate_opaque_bc3_alpha(&partial, |_| panic!("preflight should reject")).is_err());
     let mut trailer = bytes;
     trailer.push(0);
-    assert!(validate_tiled_coverage(&trailer, |_| panic!("preflight should reject")).is_err());
+    assert!(validate_opaque_bc3_alpha(&trailer, |_| panic!("preflight should reject")).is_err());
 }
 
 #[test]
@@ -470,7 +470,7 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
         |role, _, opaque| {
             assert_eq!(opaque, role == TextureRole::Coverage);
             if opaque {
-                validate_tiled_coverage(&coverage, |_| Ok(()))?;
+                validate_opaque_bc3_alpha(&coverage, |_| Ok(()))?;
                 inspects_alpha = true;
             }
             Ok((role == TextureRole::Diffuse).then_some(0))

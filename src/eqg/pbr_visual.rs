@@ -8,7 +8,7 @@ use super::archive::{self, charge};
 mod bump_coverage;
 mod inventory;
 mod lod_lighting;
-pub(super) use bump_coverage::validate_tiled_coverage;
+pub(super) use bump_coverage::validate_opaque_bc3_alpha;
 mod materials;
 pub(super) use materials::TiledRigidMaterialProfile;
 mod report;
@@ -187,6 +187,7 @@ pub(super) struct TiledRigidMaterial {
     pub material: crate::static_scene::StaticMaterial,
     pub mesh_vertex_alpha: bool,
     pub surface: crate::static_scene::StaticSurfaceModel,
+    pub static_lava: bool,
 }
 
 pub(super) fn resolve_tiled_rigid_material(
@@ -221,6 +222,21 @@ pub(super) fn resolve_tiled_rigid_material(
         })
         .collect::<Result<Vec<_>>>()?;
     materials::validate_properties(shader, &properties, schema)?;
+    let static_lava = shader == materials::MAX_LAVA;
+    if static_lava {
+        let diffuse_name = |property_name| {
+            let property = properties
+                .iter()
+                .find(|property| property.name == property_name)
+                .context("missing required lava diffuse binding")?;
+            get(property.value_word)
+        };
+        ensure!(
+            diffuse_name("e_TextureDiffuse0")?
+                .eq_ignore_ascii_case(diffuse_name(materials::DIFFUSE_1)?),
+            "static lava preview requires identical diffuse members"
+        );
+    }
     let bump_cutout = shader == materials::CHROMA_MPL_BUMP_AT;
     if bump_cutout {
         let scale = properties
@@ -234,13 +250,17 @@ pub(super) fn resolve_tiled_rigid_material(
     let mut diffuse = None;
     for property in &properties {
         if property.kind == 2 {
+            if static_lava && property.name == materials::DIFFUSE_1 {
+                continue;
+            }
             let role = materials::role(shader, &property.name)?;
             let requested = get(property.value_word)?;
             if role != TextureRole::Normal || requested != "None" {
                 let index = bind_texture(
                     role,
                     requested,
-                    bump_cutout && role == TextureRole::Coverage,
+                    (bump_cutout && role == TextureRole::Coverage)
+                        || (static_lava && role == TextureRole::Diffuse),
                 )?;
                 if role == TextureRole::Diffuse {
                     diffuse = index;
@@ -268,6 +288,7 @@ pub(super) fn resolve_tiled_rigid_material(
                 | materials::ALPHA_MPL_BASIC_AT
         ),
         surface: materials::surface(shader, &properties)?,
+        static_lava,
     })
 }
 

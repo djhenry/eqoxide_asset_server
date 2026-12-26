@@ -1654,3 +1654,70 @@ fn q32_tiled_bump2uv_accepts_the_authored_shininess_variant() {
         3
     );
 }
+
+#[test]
+fn q32_static_lava_requires_one_opaque_diffuse_provider() {
+    let properties = [
+        ("e_TextureDiffuse0", 2),
+        ("e_TextureDiffuse1", 2),
+        ("e_TextureNormal0", 2),
+        ("e_fSlide1X", 0),
+        ("e_fSlide1Y", 0),
+        ("e_fSlide2X", 0),
+        ("e_fSlide2Y", 0),
+    ];
+    let build = |second_diffuse| {
+        let mut bytes =
+            model_with_images(materials::MAX_LAVA, &properties, false, |name| match name {
+                "e_TextureDiffuse0" => "lava.dds",
+                "e_TextureDiffuse1" => second_diffuse,
+                _ => "normal.dds",
+            });
+        let table = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        for ordinal in 3..7 {
+            let start = 28 + table + 16 + ordinal * 12 + 8;
+            bytes[start..start + 4].copy_from_slice(&0.05f32.to_le_bytes());
+        }
+        bytes
+    };
+    let limits = EqgPbrLimits::default();
+    let bytes = build("LAVA.DDS");
+    let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+    let mut binds = Vec::new();
+    let resolved = resolve_tiled_rigid_material(
+        &source,
+        0,
+        &[0, 1, 2],
+        &limits,
+        TiledRigidMaterialProfile::Q32Direct,
+        |role, name, opaque| {
+            binds.push((role, name.to_owned(), opaque));
+            Ok((role == TextureRole::Diffuse).then_some(7))
+        },
+    )
+    .unwrap();
+    assert!(resolved.static_lava);
+    assert_eq!(resolved.material.alpha_mode, StaticAlphaMode::Opaque);
+    assert_eq!(resolved.material.texture_index, Some(7));
+    assert_eq!(
+        binds,
+        [
+            (TextureRole::Diffuse, "lava.dds".to_owned(), true),
+            (TextureRole::Normal, "normal.dds".to_owned(), false),
+        ]
+    );
+
+    let bytes = build("different.dds");
+    let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+    let error = resolve_tiled_rigid_material(
+        &source,
+        0,
+        &[0, 1, 2],
+        &limits,
+        TiledRigidMaterialProfile::Q32Direct,
+        |_, _, _| panic!("different layers must refuse before binding textures"),
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("identical diffuse members"));
+}
