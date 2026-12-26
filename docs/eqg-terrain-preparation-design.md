@@ -99,6 +99,29 @@ The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.
 
+For larger q32-v20 projects, use `--partition-whole-project` to export one
+editable GLB. The bake uses disjoint terrain batches with a one-tile
+neighbor halo to preserve the same boundary samples as a regional bake.
+Direct placements, when requested, use the full DAT bounds and share meshes
+and textures across batches. This uses the same GLB material and geometry
+contract as the regional preview.
+
+```sh
+cargo run --locked --example eqg_terrain_preview -- \
+  --profile q32-v20 --descriptor-member MEMBER.zon \
+  --partition-whole-project --texture-side 48 --include-direct-models \
+  ARCHIVE.eqg OUTPUT.glb
+```
+
+This mode uses per-tile textures, with a total budget of 512 visible tiles
+and 1,048,576 texture sample sites, plus the regional work limits for each
+batch. If the sample budget is exceeded, choose a smaller texture side.
+The exporter checks the 128 MiB GLB size limit before replacing the
+output. The JSON report lists the batch bounds, and its boundary
+counters sum the per-batch diagnostics. A boundary shared by batches
+can contribute to both counts. This command produces an offline visual
+preview.
+
 ### Water-sheet source inspection
 
 ```sh

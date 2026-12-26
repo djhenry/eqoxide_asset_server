@@ -17,7 +17,9 @@ pub use diffuse::{DiffuseBoundaryCoverage, FilteredDetailCoverage, SharedDiffuse
 pub(super) use diffuse::{DiffuseProbe, DiffuseSampling};
 pub(super) use overlay::inspect_overlay_boundaries;
 pub use overlay::OverlayBoundaryCoverage;
-pub(super) use preview::{build_preview_scene, PreviewTerrain, MAX_PREVIEW_TILES};
+pub(super) use preview::{
+    build_preview_scene, PreviewTerrain, MAX_PREVIEW_TEXELS, MAX_PREVIEW_TILES,
+};
 pub use preview::{
     PreviewBakeStats, Q16PreviewRegion, TerrainPreviewRegion, TerrainTextureOptions,
 };

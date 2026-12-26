@@ -1811,6 +1811,114 @@ fn q32_preview_bakes_authored_height_axes_and_keeps_a_hole_open() {
 }
 
 #[test]
+fn q32_whole_preview_preserves_tile_bindings_across_the_batch_boundary() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            build_q32_archive_visual_preview_53rz, build_q32_archive_whole_visual_preview_53rz,
+            Q16NormalMapY, Q32PreviewOptions, TerrainPreviewRegion, TerrainPreviewSelection,
+            TerrainTextureOptions,
+        },
+        static_scene::{write_bounded_static_visual_with_pbr_bindings, StaticPbrBindings},
+    };
+
+    let header = 12 + b"independent-header\0".len() + 4;
+    let mut project = dat(&[])[..header].to_vec();
+    project[header - 4..header].copy_from_slice(&129u32.to_le_bytes());
+    for x in 100_000..100_129 {
+        let mut tile = dat(&[([x, 100_000], 5., 0)]);
+        let layer_count = tile.len() - 5 * 4;
+        tile.splice(
+            layer_count..layer_count + 4,
+            b"\x01\0\0\0Ground\0".iter().copied(),
+        );
+        project.extend(&tile[header..]);
+    }
+    let ground = ecosystem(&[("Ground", "red.dds")]);
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT),
+        ("Custom.dat", &project),
+        ("Ground.eco", ground.as_bytes()),
+        ("red.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", &rgba32_dds(1, 1, &[[128, 128, 255, 255]])),
+    ]);
+    let textures = TerrainTextureOptions {
+        normal_map_y: Some(Q16NormalMapY::IncreasingV),
+        ..Default::default()
+    };
+    let preview = build_q32_archive_whole_visual_preview_53rz(
+        &path,
+        "Project.zon",
+        17,
+        Q32PreviewOptions {
+            textures,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(preview.stats.terrain_batches.len(), 2);
+    assert_eq!(preview.stats.emitted_tiles, 129);
+    assert_eq!(preview.scene.instances.len(), 129);
+    assert_eq!(preview.scene.textures.len(), 258);
+    assert_eq!(preview.normal_textures.len(), 129);
+
+    for x in [100_064, 100_065] {
+        let tile = [x, 100_000];
+        let regional = build_q32_archive_visual_preview_53rz(
+            &path,
+            "Project.zon",
+            TerrainPreviewSelection::Region(TerrainPreviewRegion {
+                min: tile,
+                max: tile,
+            }),
+            17,
+            textures,
+        )
+        .unwrap();
+        let mesh_index = preview
+            .scene
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == regional.scene.meshes[0].name)
+            .unwrap();
+        assert_eq!(preview.scene.instances[mesh_index].mesh_index, mesh_index);
+        let mesh = &preview.scene.meshes[mesh_index];
+        assert_eq!(mesh.normals, regional.scene.meshes[0].normals);
+        let material_index = mesh.primitives[0].material_index;
+        let color = preview.scene.materials[material_index]
+            .texture_index
+            .unwrap();
+        let normal = preview.normal_textures[&material_index].texture_index;
+        assert_eq!(
+            preview.scene.textures[color].png_bytes,
+            regional.scene.textures[0].png_bytes
+        );
+        assert_eq!(
+            preview.scene.textures[normal].png_bytes,
+            regional.scene.textures[1].png_bytes
+        );
+    }
+
+    let output = tmp.path().join("existing.glb");
+    std::fs::write(&output, b"existing").unwrap();
+    let error = write_bounded_static_visual_with_pbr_bindings(
+        &preview.scene,
+        &preview.material_policy,
+        preview.material_profile,
+        StaticPbrBindings {
+            emission: &Default::default(),
+            normal_textures: &preview.normal_textures,
+        },
+        &preview.bake_revision,
+        &output,
+        1,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("output byte limit"));
+    assert_eq!(std::fs::read(&output).unwrap(), b"existing");
+}
+
+#[test]
 fn q32_visual_preview_uses_direct_anchors_and_shares_placed_models() {
     use eqoxide_asset_server::eqg::terrain_source::{
         build_q32_archive_visual_preview_with_options_53rz, Q32PreviewOptions,

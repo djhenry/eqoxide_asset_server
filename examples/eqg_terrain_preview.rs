@@ -3,14 +3,18 @@ use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
         build_q16_archive_visual_preview_for_selection_53rz,
-        build_q32_archive_visual_preview_with_options_53rz, Q16CoverMapAlias, Q16DatVersion,
+        build_q32_archive_visual_preview_with_options_53rz,
+        build_q32_archive_whole_visual_preview_53rz, Q16CoverMapAlias, Q16DatVersion,
         Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16WaterNormalOptions,
         Q16WaterNormalSource, Q32PreviewOptions, TerrainPreviewRegion, TerrainPreviewSelection,
         TerrainTextureOptions,
     },
-    static_scene::{write_static_visual_with_pbr_bindings, StaticPbrBindings},
+    static_scene::{write_bounded_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
+
+// The client's static visual loader accepts GLBs up to 128 MiB.
+const WHOLE_PROJECT_MAX_GLB_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum NormalMapY {
@@ -46,14 +50,17 @@ struct Arguments {
     #[arg(long, value_enum, default_value = "q16-v21")]
     profile: Profile,
     /// Inclusive lower DAT tile coordinate, as X,Y.
-    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present = "whole_project")]
+    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present_any = ["whole_project", "partition_whole_project"])]
     min_tile: Option<[i32; 2]>,
     /// Inclusive upper DAT tile coordinate, as X,Y.
-    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present = "whole_project")]
+    #[arg(long, value_parser = tile_coordinate, allow_hyphen_values = true, required_unless_present_any = ["whole_project", "partition_whole_project"])]
     max_tile: Option<[i32; 2]>,
     /// Use the DAT's tile bounds and keep the same preview work limits.
     #[arg(long, conflicts_with_all = ["min_tile", "max_tile"])]
     whole_project: bool,
+    /// Bake q32-v20 terrain in bounded batches and export one GLB with per-tile textures.
+    #[arg(long, conflicts_with_all = ["min_tile", "max_tile", "whole_project", "shared_tile_textures", "group_tile_textures"])]
+    partition_whole_project: bool,
     /// Texture side in texels, within the region's texel budget.
     #[arg(long, default_value_t = 64)]
     texture_side: u32,
@@ -153,7 +160,11 @@ fn main() -> Result<()> {
             }
         }
     }
-    let selection = if args.whole_project {
+    ensure!(
+        !args.partition_whole_project || matches!(args.profile, Profile::Q32V20),
+        "partitioned whole-project terrain requires the q32-v20 profile"
+    );
+    let selection = if args.whole_project || args.partition_whole_project {
         TerrainPreviewSelection::WholeProject
     } else {
         TerrainPreviewSelection::Region(TerrainPreviewRegion {
@@ -174,17 +185,27 @@ fn main() -> Result<()> {
                 && !args.include_named_water_sheets,
             "q32-v20 terrain preview does not support object-group or water options"
         );
-        build_q32_archive_visual_preview_with_options_53rz(
-            &args.archive,
-            &args.descriptor_member,
-            selection,
-            args.texture_side,
-            Q32PreviewOptions {
-                textures,
-                include_direct_models: args.include_direct_models,
-                model_texture_provider: texture_provider.as_ref(),
-            },
-        )?
+        let options = Q32PreviewOptions {
+            textures,
+            include_direct_models: args.include_direct_models,
+            model_texture_provider: texture_provider.as_ref(),
+        };
+        if args.partition_whole_project {
+            build_q32_archive_whole_visual_preview_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                args.texture_side,
+                options,
+            )?
+        } else {
+            build_q32_archive_visual_preview_with_options_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                selection,
+                args.texture_side,
+                options,
+            )?
+        }
     } else {
         build_q16_archive_visual_preview_for_selection_53rz(
             &args.archive,
@@ -218,7 +239,12 @@ fn main() -> Result<()> {
             },
         )?
     };
-    let report = write_static_visual_with_pbr_bindings(
+    let max_glb_bytes = if args.partition_whole_project {
+        WHOLE_PROJECT_MAX_GLB_BYTES
+    } else {
+        u64::MAX
+    };
+    let report = write_bounded_static_visual_with_pbr_bindings(
         &preview.scene,
         &preview.material_policy,
         preview.material_profile,
@@ -228,6 +254,7 @@ fn main() -> Result<()> {
         },
         &preview.bake_revision,
         &args.output,
+        max_glb_bytes,
     )?;
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(

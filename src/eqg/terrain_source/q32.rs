@@ -9,6 +9,8 @@ use crate::{eqg::pbr_visual::TiledRigidMaterialProfile, static_scene::StaticMate
 use anyhow::ensure;
 use std::path::Path;
 
+mod partition;
+
 /// Explicit options for a bounded q32/v20 visual preview.
 #[derive(Default)]
 pub struct Q32PreviewOptions<'a> {
@@ -46,6 +48,35 @@ pub fn build_q32_archive_visual_preview_with_options_53rz(
     side: u32,
     options: Q32PreviewOptions<'_>,
 ) -> anyhow::Result<TerrainVisualPreview> {
+    build_preview(path, descriptor_member, selection, side, options, false)
+}
+
+/// Bake all visible q32/v20 terrain in bounded batches into a single offline scene.
+/// Direct models, when enabled, are resolved once across the complete DAT.
+pub fn build_q32_archive_whole_visual_preview_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+    options: Q32PreviewOptions<'_>,
+) -> anyhow::Result<TerrainVisualPreview> {
+    build_preview(
+        path,
+        descriptor_member,
+        TerrainPreviewSelection::WholeProject,
+        side,
+        options,
+        true,
+    )
+}
+
+fn build_preview(
+    path: &Path,
+    descriptor_member: &str,
+    selection: TerrainPreviewSelection,
+    side: u32,
+    options: Q32PreviewOptions<'_>,
+    partitioned: bool,
+) -> anyhow::Result<TerrainVisualPreview> {
     ensure!(
         options.model_texture_provider.is_none() || options.include_direct_models,
         "model texture provider requires the direct placement option"
@@ -54,19 +85,17 @@ pub fn build_q32_archive_visual_preview_with_options_53rz(
         source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
         let region = selection.resolve(&source.prepared)?;
         let tiles = PackedTiles::V20(source.dat.tiles());
-        let (mut scene, mut stats, normal_textures) = build_preview_scene(
-            PreviewTerrain {
-                tiles,
-                prepared: &source.prepared,
-                units: source.metadata.units.value,
-                authored_heights: true,
-            },
-            limits,
-            region,
-            side,
-            archive,
-            options.textures,
-        )?;
+        let terrain = PreviewTerrain {
+            tiles,
+            prepared: &source.prepared,
+            units: source.metadata.units.value,
+            authored_heights: true,
+        };
+        let (mut scene, mut stats, normal_textures) = if partitioned {
+            partition::bake(terrain, limits, region, side, archive, options.textures)?
+        } else {
+            build_preview_scene(terrain, limits, region, side, archive, options.textures)?
+        };
         let material_policy = if options.include_direct_models {
             append_models(
                 tiles,
@@ -91,6 +120,14 @@ pub fn build_q32_archive_visual_preview_with_options_53rz(
         revision.update(archive.snapshot.hash.as_bytes());
         revision.update(&source.source_id);
         revision.update(&side.to_le_bytes());
+        if partitioned {
+            revision.update(b"whole-project-terrain-batches-v1\0");
+            for batch in &stats.terrain_batches {
+                for coordinate in batch.min.into_iter().chain(batch.max) {
+                    revision.update(&coordinate.to_le_bytes());
+                }
+            }
+        }
         options.textures.update_revision(&mut revision, &stats);
         if options.include_direct_models {
             revision.update(b"direct-rigid-models-v1\0");

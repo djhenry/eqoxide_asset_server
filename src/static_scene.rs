@@ -223,6 +223,27 @@ pub fn write_static_visual_with_pbr_bindings(
     bake_revision: &str,
     output: &Path,
 ) -> Result<StaticVisualPolicyReport> {
+    write_bounded_static_visual_with_pbr_bindings(
+        scene,
+        policy,
+        profile,
+        bindings,
+        bake_revision,
+        output,
+        u64::MAX,
+    )
+}
+
+/// Apply a byte limit to the staged GLB before publishing it.
+pub fn write_bounded_static_visual_with_pbr_bindings(
+    scene: &StaticScene,
+    policy: &StaticMaterialPolicy,
+    profile: StaticMaterialProfile,
+    bindings: StaticPbrBindings<'_>,
+    bake_revision: &str,
+    output: &Path,
+    max_glb_bytes: u64,
+) -> Result<StaticVisualPolicyReport> {
     validate_surface(policy.default).context("invalid default material policy")?;
     for (&index, &surface) in &policy.overrides {
         ensure!(
@@ -299,6 +320,7 @@ pub fn write_static_visual_with_pbr_bindings(
         }),
         bake_revision,
         output,
+        max_glb_bytes,
     )?;
     Ok(StaticVisualPolicyReport {
         requirements,
@@ -329,7 +351,7 @@ pub fn write_static_visual(
     bake_revision: &str,
     output: &Path,
 ) -> Result<ReaderRequirements> {
-    write_static_visual_profile(scene, None, bake_revision, output)
+    write_static_visual_profile(scene, None, bake_revision, output, u64::MAX)
 }
 
 struct ResolvedVisualProfile<'a> {
@@ -343,6 +365,7 @@ fn write_static_visual_profile(
     surface_profile: Option<ResolvedVisualProfile<'_>>,
     bake_revision: &str,
     output: &Path,
+    max_glb_bytes: u64,
 ) -> Result<ReaderRequirements> {
     validate(scene, bake_revision)?;
     let has_colors = scene
@@ -495,6 +518,10 @@ fn write_static_visual_profile(
         Some(&metadata),
         "eqoxide-static-visual-v1",
     )?;
+    ensure!(
+        temp.as_file().metadata()?.len() <= max_glb_bytes,
+        "static visual GLB output byte limit exceeded"
+    );
     publish_static(temp, output, "static visual")?;
     Ok(requirements)
 }
