@@ -545,8 +545,17 @@ command emits the terrain preview alone. The q32 direct profile uses
 the extended material schemas described below for the group profile,
 plus the exact shininess and optional fallback variants found in
 Arcstone's bump, cutout and blended materials. These variants use the
-same UV0 PBR reductions. A region with an unsupported material, such as
-`Opaque_MaxLava.fx`, fails the requested bake.
+same UV0 PBR reductions.
+
+The q32 static `Opaque_MaxLava.fx` profile requires both diffuse
+operands to name the same archive texture. It verifies opaque alpha
+in every stored BC3 level. In the inspected lava shader, this alpha
+selects the lit diffuse branch. The bake uses that texture as an
+opaque UV0 base color under shared runtime lighting. Slide inputs
+are checked for finiteness and the normal member is resolved.
+Scrolling and bump sampling are outside the static snapshot.
+The report counts material slots using this reduction as
+`static_lava_materials`.
 
 Add `--include-object-groups` for the local rigid children of section D
 placements in the selected DAT tiles. The bake resolves each TOG

@@ -95,6 +95,12 @@ pub fn build_q32_archive_visual_preview_with_options_53rz(
         if options.include_direct_models {
             revision.update(b"direct-rigid-models-v1\0");
         }
+        if stats
+            .direct_models
+            .is_some_and(|models| models.static_lava_materials.is_some())
+        {
+            revision.update(b"opaque-static-lava-v1\0");
+        }
         update_model_texture_revision(&mut revision, &stats);
         Ok(TerrainVisualPreview {
             scene,

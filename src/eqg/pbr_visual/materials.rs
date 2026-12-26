@@ -18,6 +18,8 @@ const SLIDE_1_Y: (&str, u32) = ("e_fSlide1Y", 0);
 const SLIDE_2_X: (&str, u32) = ("e_fSlide2X", 0);
 const SLIDE_2_Y: (&str, u32) = ("e_fSlide2Y", 0);
 pub(super) const WATERFALL: &str = "Opaque_MaxWaterFall.fx";
+pub(super) const MAX_LAVA: &str = "Opaque_MaxLava.fx";
+pub(super) const DIFFUSE_1: &str = "e_TextureDiffuse1";
 const GLOSS: &str = "e_fGloss0";
 const ENVIRONMENT: &str = "e_TextureEnvironment";
 const CE1_ALPHA_REFERENCE: u8 = 16;
@@ -127,6 +129,17 @@ pub(super) fn tiled_schema(
     if profile == TiledRigidMaterialProfile::Q32Direct {
         // These exact Arcstone property sets use the same material reductions.
         match (shader, property_count) {
+            (MAX_LAVA, _) => {
+                return Ok(&[
+                    D,
+                    (DIFFUSE_1, 2),
+                    N,
+                    SLIDE_1_X,
+                    SLIDE_1_Y,
+                    SLIDE_2_X,
+                    SLIDE_2_Y,
+                ]);
+            }
             (MPL_BUMP_2UV, 4) => return Ok(&[C, D, N, S]),
             ("Opaque_MPLBump.fx", 5) => return Ok(&[C, D, N, CS, S]),
             (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),

@@ -1,4 +1,4 @@
-//! Validate coverage inputs whose alpha can be removed from the portable mask equation.
+//! Validate BC3 inputs whose alpha must be opaque in the portable reduction.
 
 use anyhow::{ensure, Context, Result};
 
@@ -28,7 +28,7 @@ impl CoverageLayout {
 fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
     ensure!(
         data.len() >= HEADER_LEN && data.starts_with(b"DDS "),
-        "MPLBumpAT coverage requires a complete BC3 DDS header"
+        "opaque BC3 texture requires a complete BC3 DDS header"
     );
     let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
     ensure!(
@@ -37,11 +37,11 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
             && word(80) == 4
             && data[84..88] == *b"DXT5"
             && (88..=104).step_by(4).all(|at| word(at) == 0),
-        "MPLBumpAT coverage requires legacy BC3 DDS pixel metadata"
+        "opaque BC3 texture requires legacy BC3 DDS pixel metadata"
     );
     ensure!(
         word(24) == 0 && [word(112), word(116), word(120)] == [0; 3],
-        "MPLBumpAT coverage requires a 2D BC3 texture"
+        "opaque BC3 texture requires a 2D BC3 texture"
     );
     let (width, height) = (word(16), word(12));
     let max = crate::static_scene::MAX_TEXTURE_DIMENSION;
@@ -52,7 +52,7 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
             && height <= max
             && width.is_multiple_of(4)
             && height.is_multiple_of(4),
-        "MPLBumpAT coverage dimensions must be bounded nonzero multiples of four"
+        "opaque BC3 texture dimensions must be bounded nonzero multiples of four"
     );
     let full_levels = width.max(height).ilog2() + 1;
     let levels = match (word(8), word(28), word(108)) {
@@ -61,10 +61,10 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
         _ => {
             if allow_complete_chain {
                 anyhow::bail!(
-                    "MPLBumpAT coverage requires one 2D BC3 level or a complete mip chain"
+                    "opaque BC3 texture requires one 2D BC3 level or a complete mip chain"
                 );
             }
-            anyhow::bail!("MPLBumpAT coverage requires one 2D BC3 level");
+            anyhow::bail!("opaque BC3 texture requires one 2D BC3 level");
         }
     };
     let layout = CoverageLayout {
@@ -79,7 +79,7 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
     ensure!(
         word(20) as usize == CoverageLayout::block_bytes(width as usize, height as usize)
             && data.len() - HEADER_LEN == bytes,
-        "MPLBumpAT coverage payload length does not match the declared BC3 levels"
+        "opaque BC3 texture payload length does not match the declared BC3 levels"
     );
     Ok(layout)
 }
@@ -91,7 +91,7 @@ pub(super) fn single_level_shape(data: &[u8]) -> Result<(u32, u32)> {
 }
 
 /// Prove opacity of every addressable BC3 texel, including the stored mip tail.
-pub(crate) fn validate_tiled_coverage(
+pub(crate) fn validate_opaque_bc3_alpha(
     data: &[u8],
     charge_alpha_samples: impl FnOnce(usize) -> Result<()>,
 ) -> Result<()> {
@@ -101,7 +101,7 @@ pub(crate) fn validate_tiled_coverage(
     for (level, (width, height)) in coverage.dimensions().enumerate() {
         let (blocks, remainder) = payload.split_at(CoverageLayout::block_bytes(width, height));
         validate_level(blocks, width, height)
-            .with_context(|| format!("MPLBumpAT coverage mip level {level}"))?;
+            .with_context(|| format!("opaque BC3 texture mip level {level}"))?;
         payload = remainder;
     }
     Ok(())
@@ -122,10 +122,7 @@ fn validate_level(blocks: &[u8], width: usize, height: usize) -> Result<()> {
         for row in 0..(height - y).min(4) {
             for col in 0..(width - x).min(4) {
                 let selector = (selectors >> (3 * (row * 4 + col))) & 7;
-                ensure!(
-                    opaque[selector as usize],
-                    "MPLBumpAT requires opaque coverage alpha"
-                );
+                ensure!(opaque[selector as usize], "BC3 input requires opaque alpha");
             }
         }
     }
