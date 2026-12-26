@@ -115,7 +115,9 @@ cargo run --locked --example eqg_terrain_preview -- \
 
 This mode uses per-tile textures, with a total budget of 512 visible tiles
 and 1,048,576 texture sample sites, plus the regional work limits for each
-batch. If the sample budget is exceeded, choose a smaller texture side.
+batch. Arcstone fits at texture side 48 and exceeds the aggregate texel
+budget at the default side of 64. If the sample budget is exceeded,
+choose a smaller texture side.
 The exporter checks the 128 MiB GLB size limit before replacing the
 output. The JSON report lists the batch bounds, and its boundary
 counters sum the per-batch diagnostics. A boundary shared by batches

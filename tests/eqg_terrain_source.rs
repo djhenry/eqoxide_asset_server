@@ -1982,6 +1982,105 @@ fn q32_visual_preview_uses_direct_anchors_and_shares_placed_models() {
 }
 
 #[test]
+fn q32_package_binds_both_components_from_the_same_bake() {
+    use eqoxide_asset_server::{
+        cas::Cas,
+        eqg::terrain_source::bake_q32_archive_scene_package_53rz,
+        manifest::ManifestStore,
+        static_collision::LOCAL_TRIANGLES_CAPABILITY,
+        static_scene_descriptor::{bind_scene_descriptor_to_manifest, DescriptorLimits},
+    };
+
+    let mut raw = dat(&[([100_002, 99_998], 5., 0)]);
+    let layer_count = raw.len() - 5 * 4;
+    raw.splice(
+        layer_count..layer_count + 4,
+        b"\x01\0\0\0Ground\0".iter().copied(),
+    );
+    let ground = ecosystem(&[("Ground", "red.dds")]);
+    let (tmp, path) = archive(&[
+        ("Project.zon", PROJECT),
+        ("Custom.dat", &raw),
+        ("Ground.eco", ground.as_bytes()),
+        ("red.dds", &solid_bc1(0xf800)),
+        ("dust.dds", &solid_bc1(0xffff)),
+        ("wind.dds", b"unused"),
+    ]);
+    let store = tmp.path().join("offline");
+    let bake = |side| {
+        bake_q32_archive_scene_package_53rz(
+            &path,
+            "Project.zon",
+            "authored",
+            side,
+            Default::default(),
+            &store,
+        )
+    };
+    let report = bake(17).unwrap();
+    assert_eq!(
+        (
+            report.visual.emitted_tiles,
+            report.collision.collision_tiles
+        ),
+        (1, 1)
+    );
+    let manifests = ManifestStore::new(&store);
+    let manifest = manifests
+        .load("zone/authored", &report.manifest_revision)
+        .unwrap();
+    assert_eq!(manifest.files.len(), 3);
+    assert!(manifest
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == LOCAL_TRIANGLES_CAPABILITY));
+    let cas = Cas::new(&store);
+    let assemble = |path: &str| {
+        let file = manifest
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap();
+        let bytes: Vec<_> = file
+            .chunks
+            .iter()
+            .flat_map(|hash| {
+                let chunk = cas.get(hash).unwrap();
+                assert_eq!(Cas::hash(&chunk), *hash);
+                chunk
+            })
+            .collect();
+        assert_eq!(bytes.len() as u64, file.size);
+        assert_eq!(Cas::hash(&bytes), file.blake3);
+        bytes
+    };
+    let scene = assemble("scene.json");
+    let bound = bind_scene_descriptor_to_manifest(
+        &scene,
+        &manifest,
+        "authored",
+        &DescriptorLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(bound.manifest_revision(), report.manifest_revision);
+    for component in ["visual.glb", "collision.glb"] {
+        let glb = assemble(component);
+        let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let header: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+        assert_eq!(
+            header["extras"]["eqoxideAsset"]["bakeRevision"],
+            report.bake_revision
+        );
+    }
+    assert!(bake(16).is_err());
+    assert_eq!(
+        manifests.load_latest("zone/authored").unwrap().revision,
+        report.manifest_revision
+    );
+}
+
+#[test]
 fn q16_material_sources_bind_explicit_members_in_dat_and_eco_order() {
     use eqoxide_asset_server::eqg::terrain_source::inspect_q16_archive_materials_53rz;
 
