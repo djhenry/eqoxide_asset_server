@@ -11,8 +11,8 @@ use crate::{
     eqg::{
         archive::{charge, Archive, ArchiveLimits},
         pbr_visual::{
-            resolve_tiled_rigid_material, validate_opaque_bc3_alpha, EqgPbrLimits, TextureRole,
-            TiledRigidMaterialProfile,
+            resolve_tiled_rigid_material, validate_opaque_block_alpha, EqgPbrLimits,
+            OpaqueAlphaFormats, TextureRole, TiledRigidMaterialProfile,
         },
         static_scene::exact_face_cross,
         surface::{self, RenderReference},
@@ -99,7 +99,7 @@ pub(super) fn append_models(
         budget: Budget::default(),
         stats: DirectModelBakeStats::default(),
         textures: BTreeMap::new(),
-        opaque_alpha: BTreeSet::new(),
+        opaque_alpha: BTreeMap::new(),
         models: BTreeMap::new(),
         material_policy: StaticMaterialPolicy::default(),
         material_profile: options.material_profile,
@@ -132,7 +132,7 @@ struct RigidBake<'a> {
     budget: Budget,
     stats: DirectModelBakeStats,
     textures: BTreeMap<String, usize>,
-    opaque_alpha: BTreeSet<String>,
+    opaque_alpha: BTreeMap<OpaqueAlphaFormats, BTreeSet<String>>,
     models: BTreeMap<String, (usize, usize)>,
     material_policy: StaticMaterialPolicy,
     material_profile: TiledRigidMaterialProfile,
@@ -407,20 +407,30 @@ impl RigidBake<'_> {
             let (exact, _) = self.archive.exact(name, self.limits.max_name_bytes)?;
             (&mut *self.archive, exact)
         };
-        if require_opaque_alpha && !self.opaque_alpha.contains(&exact) {
-            let bytes = archive.read(&exact, self.limits.max_member_bytes)?;
-            validate_opaque_bc3_alpha(&bytes, |samples| {
-                charge(
-                    &mut self.budget.decoded_pixel_bytes,
-                    samples,
-                    self.limits.max_decoded_pixel_bytes,
-                    "rigid model alpha validation samples",
-                )
-            })
-            .with_context(|| {
-                format!("validate required opaque alpha for {role:?} texture {exact:?}")
-            })?;
-            self.opaque_alpha.insert(exact.clone());
+        if require_opaque_alpha {
+            let formats = if self.material_profile == TiledRigidMaterialProfile::Q32Direct
+                && role == TextureRole::Coverage
+            {
+                OpaqueAlphaFormats::Bc2OrBc3
+            } else {
+                OpaqueAlphaFormats::Bc3Only
+            };
+            let validated = self.opaque_alpha.entry(formats).or_default();
+            if !validated.contains(&exact) {
+                let bytes = archive.read(&exact, self.limits.max_member_bytes)?;
+                validate_opaque_block_alpha(&bytes, formats, |samples| {
+                    charge(
+                        &mut self.budget.decoded_pixel_bytes,
+                        samples,
+                        self.limits.max_decoded_pixel_bytes,
+                        "rigid model alpha validation samples",
+                    )
+                })
+                .with_context(|| {
+                    format!("validate required opaque alpha for {role:?} texture {exact:?}")
+                })?;
+                validated.insert(exact.clone());
+            }
         }
         // Preserve the shared diffuse/vertex-alpha PBR profile. Resolve
         // auxiliary operands without applying them.

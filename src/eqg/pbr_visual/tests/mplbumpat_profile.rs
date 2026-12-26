@@ -429,7 +429,7 @@ fn coverage_chain() -> Vec<u8> {
 fn tiled_bump_coverage_validates_all_addressable_mips_and_checks_budget_first() {
     let bytes = coverage_chain();
     assert!(bump_coverage::single_level_shape(&bytes).is_err());
-    validate_opaque_bc3_alpha(&bytes, |samples| {
+    validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc3Only, |samples| {
         assert_eq!(samples, 43);
         Ok(())
     })
@@ -438,20 +438,67 @@ fn tiled_bump_coverage_validates_all_addressable_mips_and_checks_budget_first() 
     let mut bad_alpha = bytes.clone();
     let first_tail_texel = bad_alpha.len() - 16 + 2;
     bad_alpha[first_tail_texel] &= !1;
-    let err = validate_opaque_bc3_alpha(&bad_alpha, |_| Ok(())).unwrap_err();
+    let err = validate_opaque_block_alpha(&bad_alpha, OpaqueAlphaFormats::Bc3Only, |_| Ok(()))
+        .unwrap_err();
     let err = format!("{err:#}");
     assert!(err.contains("mip level 3") && err.contains("opaque alpha"));
-    let err = validate_opaque_bc3_alpha(&bad_alpha, |_| bail!("validation budget")).unwrap_err();
+    let err = validate_opaque_block_alpha(&bad_alpha, OpaqueAlphaFormats::Bc3Only, |_| {
+        bail!("validation budget")
+    })
+    .unwrap_err();
     assert_eq!(err.to_string(), "validation budget");
 
     let truncated = &bytes[..bytes.len() - 1];
-    assert!(validate_opaque_bc3_alpha(truncated, |_| panic!("preflight should reject")).is_err());
+    assert!(
+        validate_opaque_block_alpha(truncated, OpaqueAlphaFormats::Bc3Only, |_| panic!(
+            "preflight should reject"
+        ))
+        .is_err()
+    );
     let mut partial = bytes[..bytes.len() - 16].to_vec();
     put(&mut partial, 28, 3);
-    assert!(validate_opaque_bc3_alpha(&partial, |_| panic!("preflight should reject")).is_err());
+    assert!(
+        validate_opaque_block_alpha(&partial, OpaqueAlphaFormats::Bc3Only, |_| panic!(
+            "preflight should reject"
+        ))
+        .is_err()
+    );
     let mut trailer = bytes;
     trailer.push(0);
-    assert!(validate_opaque_bc3_alpha(&trailer, |_| panic!("preflight should reject")).is_err());
+    assert!(
+        validate_opaque_block_alpha(&trailer, OpaqueAlphaFormats::Bc3Only, |_| panic!(
+            "preflight should reject"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn q32_bc2_coverage_checks_alpha_in_logical_mip_texels() {
+    let mut bytes = coverage_chain();
+    bytes[84..88].copy_from_slice(b"DXT3");
+    for block in bytes[128..].chunks_exact_mut(16) {
+        block[..8].fill(0xff);
+    }
+    assert!(
+        validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc3Only, |_| {
+            panic!("BC3-only profile must refuse DXT3 before charging samples")
+        })
+        .is_err()
+    );
+    let last_block = bytes.len() - 16;
+    // A 1-by-1 mip uses only the first nibble. Padding may have any alpha.
+    bytes[last_block] = 0x0f;
+    validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc2OrBc3, |samples| {
+        assert_eq!(samples, 43);
+        Ok(())
+    })
+    .unwrap();
+    bytes[last_block] = 0xfe;
+    let error =
+        validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc2OrBc3, |_| Ok(())).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("mip level 3") && message.contains("requires opaque alpha"));
 }
 
 #[test]
@@ -470,7 +517,7 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
         |role, _, opaque| {
             assert_eq!(opaque, role == TextureRole::Coverage);
             if opaque {
-                validate_opaque_bc3_alpha(&coverage, |_| Ok(()))?;
+                validate_opaque_block_alpha(&coverage, OpaqueAlphaFormats::Bc3Only, |_| Ok(()))?;
                 inspects_alpha = true;
             }
             Ok((role == TextureRole::Diffuse).then_some(0))
