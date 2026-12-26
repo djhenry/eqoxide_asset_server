@@ -43,9 +43,13 @@ fn layout(
     allow_complete_chain: bool,
     formats: OpaqueAlphaFormats,
 ) -> Result<CoverageLayout> {
+    let format_name = match formats {
+        OpaqueAlphaFormats::Bc3Only => "BC3",
+        OpaqueAlphaFormats::Bc2OrBc3 => "BC2 or BC3",
+    };
     ensure!(
         data.len() >= HEADER_LEN && data.starts_with(b"DDS "),
-        "opaque coverage texture requires a complete DDS header"
+        "opaque coverage texture requires a complete {format_name} DDS header"
     );
     let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
     ensure!(
@@ -58,7 +62,9 @@ fn layout(
     let encoding = match &data[84..88] {
         b"DXT5" => AlphaEncoding::Bc3,
         b"DXT3" if formats == OpaqueAlphaFormats::Bc2OrBc3 => AlphaEncoding::Bc2,
-        _ => anyhow::bail!("unsupported DDS format for opaque coverage validation"),
+        _ => anyhow::bail!(
+            "opaque coverage texture requires legacy {format_name} DDS pixel metadata"
+        ),
     };
     ensure!(
         word(24) == 0 && [word(112), word(116), word(120)] == [0; 3],
