@@ -1,13 +1,26 @@
-//! Validate BC3 inputs whose alpha must be opaque in the portable reduction.
+//! Validate block-compressed inputs whose alpha must be opaque in the portable reduction.
 
 use anyhow::{ensure, Context, Result};
 
 const HEADER_LEN: usize = 128;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::eqg) enum OpaqueAlphaFormats {
+    Bc3Only,
+    Bc2OrBc3,
+}
+
+#[derive(Clone, Copy)]
+enum AlphaEncoding {
+    Bc2,
+    Bc3,
+}
+
 struct CoverageLayout {
     width: u32,
     height: u32,
     levels: u32,
+    encoding: AlphaEncoding,
 }
 
 impl CoverageLayout {
@@ -25,23 +38,31 @@ impl CoverageLayout {
     }
 }
 
-fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
+fn layout(
+    data: &[u8],
+    allow_complete_chain: bool,
+    formats: OpaqueAlphaFormats,
+) -> Result<CoverageLayout> {
     ensure!(
         data.len() >= HEADER_LEN && data.starts_with(b"DDS "),
-        "opaque BC3 texture requires a complete BC3 DDS header"
+        "opaque coverage texture requires a complete DDS header"
     );
     let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
     ensure!(
         word(4) == 124
             && word(76) == 32
             && word(80) == 4
-            && data[84..88] == *b"DXT5"
             && (88..=104).step_by(4).all(|at| word(at) == 0),
-        "opaque BC3 texture requires legacy BC3 DDS pixel metadata"
+        "opaque coverage texture requires legacy block-compressed DDS pixel metadata"
     );
+    let encoding = match &data[84..88] {
+        b"DXT5" => AlphaEncoding::Bc3,
+        b"DXT3" if formats == OpaqueAlphaFormats::Bc2OrBc3 => AlphaEncoding::Bc2,
+        _ => anyhow::bail!("unsupported DDS format for opaque coverage validation"),
+    };
     ensure!(
         word(24) == 0 && [word(112), word(116), word(120)] == [0; 3],
-        "opaque BC3 texture requires a 2D BC3 texture"
+        "opaque coverage texture requires a 2D DDS texture"
     );
     let (width, height) = (word(16), word(12));
     let max = crate::static_scene::MAX_TEXTURE_DIMENSION;
@@ -52,7 +73,7 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
             && height <= max
             && width.is_multiple_of(4)
             && height.is_multiple_of(4),
-        "opaque BC3 texture dimensions must be bounded nonzero multiples of four"
+        "opaque coverage texture dimensions must be bounded nonzero multiples of four"
     );
     let full_levels = width.max(height).ilog2() + 1;
     let levels = match (word(8), word(28), word(108)) {
@@ -61,16 +82,17 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
         _ => {
             if allow_complete_chain {
                 anyhow::bail!(
-                    "opaque BC3 texture requires one 2D BC3 level or a complete mip chain"
+                    "opaque coverage texture requires one 2D level or a complete mip chain"
                 );
             }
-            anyhow::bail!("opaque BC3 texture requires one 2D BC3 level");
+            anyhow::bail!("opaque coverage texture requires one 2D level");
         }
     };
     let layout = CoverageLayout {
         width,
         height,
         levels,
+        encoding,
     };
     let bytes: usize = layout
         .dimensions()
@@ -79,50 +101,64 @@ fn layout(data: &[u8], allow_complete_chain: bool) -> Result<CoverageLayout> {
     ensure!(
         word(20) as usize == CoverageLayout::block_bytes(width as usize, height as usize)
             && data.len() - HEADER_LEN == bytes,
-        "opaque BC3 texture payload length does not match the declared BC3 levels"
+        "opaque coverage texture payload length does not match the declared DDS levels"
     );
     Ok(layout)
 }
 
 /// Retain the binary EQG preview's single-level profile.
 pub(super) fn single_level_shape(data: &[u8]) -> Result<(u32, u32)> {
-    let coverage = layout(data, false)?;
+    let coverage = layout(data, false, OpaqueAlphaFormats::Bc3Only)?;
     Ok((coverage.width, coverage.height))
 }
 
-/// Prove opacity of every addressable BC3 texel, including the stored mip tail.
-pub(crate) fn validate_opaque_bc3_alpha(
+/// Prove opacity of every logical texel, including the stored mip tail.
+pub(in crate::eqg) fn validate_opaque_block_alpha(
     data: &[u8],
+    formats: OpaqueAlphaFormats,
     charge_alpha_samples: impl FnOnce(usize) -> Result<()>,
 ) -> Result<()> {
-    let coverage = layout(data, true)?;
+    let coverage = layout(data, true, formats)?;
     charge_alpha_samples(coverage.dimensions().map(|(w, h)| w * h).sum())?;
     let mut payload = &data[HEADER_LEN..];
     for (level, (width, height)) in coverage.dimensions().enumerate() {
         let (blocks, remainder) = payload.split_at(CoverageLayout::block_bytes(width, height));
-        validate_level(blocks, width, height)
-            .with_context(|| format!("opaque BC3 texture mip level {level}"))?;
+        validate_level(blocks, width, height, coverage.encoding)
+            .with_context(|| format!("opaque coverage texture mip level {level}"))?;
         payload = remainder;
     }
     Ok(())
 }
 
-fn validate_level(blocks: &[u8], width: usize, height: usize) -> Result<()> {
+fn validate_level(
+    blocks: &[u8],
+    width: usize,
+    height: usize,
+    encoding: AlphaEncoding,
+) -> Result<()> {
     let blocks_across = width.div_ceil(4);
     for (index, block) in blocks.chunks_exact(16).enumerate() {
-        let a = block[0];
-        let b = block[1];
-        // The interpolated entries are exactly one only when both
-        // endpoints are one. Code 7 can also select literal one.
-        let both = a == 255 && b == 255;
-        let opaque = [a == 255, b == 255, both, both, both, both, false, a <= b];
-        let selectors = u64::from_le_bytes(block[..8].try_into().unwrap()) >> 16;
+        let alpha = u64::from_le_bytes(block[..8].try_into().unwrap());
+        let opaque: [bool; 16] = match encoding {
+            // BC2 stores one four-bit alpha per texel, least significant first.
+            AlphaEncoding::Bc2 => std::array::from_fn(|i| (alpha >> (4 * i)) & 15 == 15),
+            AlphaEncoding::Bc3 => {
+                let [a, b] = [block[0], block[1]];
+                // Interpolated entries are exactly one only when both endpoints
+                // are one. Code 7 can also select literal one.
+                let both = a == 255 && b == 255;
+                let palette = [a == 255, b == 255, both, both, both, both, false, a <= b];
+                std::array::from_fn(|i| palette[((alpha >> (16 + 3 * i)) & 7) as usize])
+            }
+        };
         let x = index % blocks_across * 4;
         let y = index / blocks_across * 4;
         for row in 0..(height - y).min(4) {
             for col in 0..(width - x).min(4) {
-                let selector = (selectors >> (3 * (row * 4 + col))) & 7;
-                ensure!(opaque[selector as usize], "BC3 input requires opaque alpha");
+                ensure!(
+                    opaque[row * 4 + col],
+                    "coverage input requires opaque alpha"
+                );
             }
         }
     }

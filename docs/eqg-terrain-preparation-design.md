@@ -584,8 +584,9 @@ packed alpha and a MASK cutoff of 48/255. The bake requires alpha of
 at least 96 at each referenced vertex, finite scaled UVs, and opaque
 coverage alpha. Coverage may be a single legacy BC3 DDS level or a
 complete mip chain. Every logical texel in the stored chain must be
-opaque, including the levels smaller than one BC3 block. Coverage
-RGB, normal and fallback sampling stay unapplied.
+opaque, including the levels smaller than one block. The q32 direct
+profile also accepts legacy BC2 (DXT3) with the same opacity proof.
+Coverage RGB, normal and fallback sampling stay unapplied.
 
 `Opaque_MPLBasic.fx` uses editable neutral PBR with a diffuse texture
 when its exact one-property form supplies one. `Opaque_MPLRB.fx`

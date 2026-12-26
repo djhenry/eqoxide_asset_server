@@ -8,7 +8,7 @@ use super::archive::{self, charge};
 mod bump_coverage;
 mod inventory;
 mod lod_lighting;
-pub(super) use bump_coverage::validate_opaque_bc3_alpha;
+pub(super) use bump_coverage::{validate_opaque_block_alpha, OpaqueAlphaFormats};
 mod materials;
 pub(super) use materials::TiledRigidMaterialProfile;
 mod report;
