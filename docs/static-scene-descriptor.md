@@ -48,7 +48,9 @@ The hashes and sizes above illustrate the schema; generate actual values from th
 
 Both role records are mandatory. Visual availability is `not-extracted`, `unsupported` or `available`. Collision adds `available-empty`. Unavailable records contain only `availability`; stray file, scope, requirements or policy fields refuse. Known-empty collision references a real positive-size GLB and describes only the declared static triangle candidate scope. It says nothing about the world being empty, dynamic objects, regions or query results. Both roles may be unavailable; that package contains only `scene.json` and requires only the package capability. Missing roles or a `missing` availability literal are malformed.
 
-Available visual requirements are exactly reader `2`, `static-visual-v1`, and optionally `vertex-rgba-v1`. Available collision requirements are exactly reader `2`, mandatory `static-collision-triangles-v1`, and optionally `eqoxide-source-query-frames-preserved-v1`. The optional capability explicitly declares preserved supplied source collision query frames under the [collision contract](static-collision-contract.md); it is an eqoxide assertion, not universal EQ/RoF2 units, game identity, importer provenance verification, implemented query support or native query agreement. Unknown source frames stay unspecified. Available-empty collision carries the same declaration rules. Collision declarations cannot occur on visual or unavailable roles. Component capability order is set-like, with duplicates refused. Its declared policy is `inspection-segment-front-v1` or `inspection-segment-both-v1`. Recognizing either policy does not implement segment queries. Root capabilities must be the sorted unique union, and `requiredOperations` must be present and empty. Unknown fields, duplicate decoded keys (including escaped equivalents), duplicate component/root capabilities, unsupported scopes/profiles, fractional integer tokens and unsupported versions refuse.
+An available visual requires reader `2` and `static-visual-v1`. It may declare vertex RGBA and the supported PBR material capabilities. Blend, emission and normal textures require the scalar PBR factors capability. An available or available-empty collision component requires reader `2` and `static-collision-triangles-v1`. It may declare local triangle validation and preservation of supplied source query frames under the [collision contract](static-collision-contract.md). Unknown source frames stay unspecified. Collision declarations belong on the collision component.
+
+Component capabilities are sets with duplicate entries refused. The declared collision policy is `inspection-segment-front-v1` or `inspection-segment-both-v1`. Both policies describe offline query intent. Root capabilities must be the sorted unique union, and `requiredOperations` must be present and empty. Unknown fields, duplicate decoded keys, unsupported scopes or profiles, fractional integer tokens and unsupported versions refuse.
 
 The zone follows the existing bounded lowercase token grammar: 1–128 ASCII characters, an initial lowercase letter or digit, and subsequent lowercase letters, digits, `.`, `_` or `-`. `set` must equal `zone/<zone>`. Referenced paths follow the existing manifest relative-path grammar, are distinct, and cannot be `scene.json`. Hashes are 64 lowercase hexadecimal BLAKE3 digits. Size is a positive unsigned integer within the component budget. These path checks are protocol checks, not filesystem or URL resolution guarantees.
 
@@ -72,3 +74,27 @@ Full activation remains a separate gate: verify actual component/CAS bytes, both
 For an authored producer example, run `cargo run --locked --example static_scene_descriptor_fixture -- OUTPUT_DIRECTORY`. It uses the real GLB writers, hashes their outputs, writes the descriptor and an explicit local CAS/manifest, then binds metadata and checks deliberately corrupted declarations. Its JSON summary distinguishes binding from component decoding, chunk-content verification, segment queries and runtime activation. It uses no native input and is not a real-zone or game acceptance test.
 
 The authored `static_scene_descriptor_fixture OUTPUT_DIRECTORY [--declare-preserved-source-query-frames]` tool binds actual generated components through the producer APIs. The selected declaration contributes to its bake revision; default mode remains unspecified. Its report keeps segment queries and runtime activation false. The retired `static-collision-query-unit-frames-v1` capability is refused on components and at the root even with matching references or hashes; `--canonical-query-units` is also refused. The example hashes its own source bytes, so the naming update intentionally changes default-mode bake revisions and generated component/package bytes, including its visual GLB. This is separate from the unchanged unspecified declaration behavior and geometry.
+
+
+## Packed q32 inspection package
+
+```sh
+cargo run --locked --example eqg_q32_scene_package -- \
+  --zone ZONE --descriptor-member MEMBER.zon --include-direct-models \
+  ARCHIVE.eqg LOCAL_INSPECTION_STORE
+```
+
+The offline command prepares one q32-v20 snapshot and bakes all visible
+terrain in batches. Direct placements are included in both components when
+requested, subject to their source collision flags. Visual terrain uses authored
+heights and collision candidates use the prepared working heights and quad flags.
+The texture side defaults to 48, which fits Arcstone within the aggregate texel
+budget. Larger sides can exceed that budget.
+
+The package uses the existing descriptor and manifest versions. Its bake
+revision binds the zone and the visual and collision bake inputs and policies.
+Both GLB headers and the descriptor carry this revision. The immutable
+manifest separately binds the serialized bytes and declared reader capabilities.
+The command reports the manifest revision and writes content into the supplied
+local manifest and CAS store. Use a dedicated offline store for this command.
+The package is intended for explicit client inspection of the paired components.

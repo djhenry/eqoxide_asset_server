@@ -736,12 +736,29 @@ fn preserved_source_query_frames_descriptor_union_and_refusals() {
 }
 
 #[test]
-fn pbr_factor_visual_capability_is_allowed_but_unknown_material_features_are_not() {
+fn standard_pbr_visual_capabilities_require_scalar_factors() {
     let mut v = visual();
+    let features = [
+        "pbr-metallic-roughness-blend-v1",
+        "pbr-emission-v1",
+        "pbr-normal-texture-v1",
+    ];
     if let VisualComponent::Available { requirements, .. } = &mut v {
         requirements
             .capabilities
-            .insert(0, "pbr-metallic-roughness-factors-v1".into());
+            .extend(features.map(str::to_owned));
+    }
+    assert!(SceneDescriptor::new(
+        "demo",
+        &"a".repeat(64),
+        v.clone(),
+        CollisionComponent::NotExtracted {}
+    )
+    .is_err());
+    if let VisualComponent::Available { requirements, .. } = &mut v {
+        requirements
+            .capabilities
+            .push("pbr-metallic-roughness-factors-v1".into());
     }
     let descriptor = SceneDescriptor::new(
         "demo",
@@ -753,7 +770,10 @@ fn pbr_factor_visual_capability_is_allowed_but_unknown_material_features_are_not
     assert_eq!(
         descriptor.requirements.capabilities,
         [
+            "pbr-emission-v1",
+            "pbr-metallic-roughness-blend-v1",
             "pbr-metallic-roughness-factors-v1",
+            "pbr-normal-texture-v1",
             "static-scene-package-v1",
             "static-visual-v1",
             "vertex-rgba-v1"

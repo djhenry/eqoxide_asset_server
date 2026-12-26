@@ -255,8 +255,21 @@ fn component_union(components: &SceneComponents, limits: &DescriptorLimits) -> R
                 "static-visual-v1",
                 "vertex-rgba-v1",
                 "pbr-metallic-roughness-factors-v1",
+                "pbr-metallic-roughness-blend-v1",
+                "pbr-emission-v1",
+                "pbr-normal-texture-v1",
             ],
         )?;
+        ensure!(
+            !requirements.capabilities.iter().any(|cap| matches!(
+                cap.as_str(),
+                "pbr-metallic-roughness-blend-v1" | "pbr-emission-v1" | "pbr-normal-texture-v1"
+            )) || requirements
+                .capabilities
+                .iter()
+                .any(|cap| cap == "pbr-metallic-roughness-factors-v1"),
+            "advanced PBR material capabilities require scalar PBR factors"
+        );
     }
     if let CollisionComponent::Available {
         scope,
@@ -279,6 +292,7 @@ fn component_union(components: &SceneComponents, limits: &DescriptorLimits) -> R
             &[
                 "static-collision-triangles-v1",
                 crate::static_collision::SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY,
+                crate::static_collision::LOCAL_TRIANGLES_CAPABILITY,
             ],
         )?;
     }
