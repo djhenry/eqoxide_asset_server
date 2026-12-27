@@ -1984,11 +1984,7 @@ fn q32_visual_preview_uses_direct_anchors_and_shares_placed_models() {
 #[test]
 fn q32_package_binds_both_components_from_the_same_bake() {
     use eqoxide_asset_server::{
-        cas::Cas,
-        eqg::terrain_source::bake_q32_archive_scene_package_53rz,
-        manifest::ManifestStore,
-        static_collision::LOCAL_TRIANGLES_CAPABILITY,
-        static_scene_descriptor::{bind_scene_descriptor_to_manifest, DescriptorLimits},
+        eqg::terrain_source::bake_q32_archive_scene_package_53rz, manifest::ManifestStore,
     };
 
     let mut raw = dat(&[([100_002, 99_998], 5., 0)]);
@@ -2025,7 +2021,27 @@ fn q32_package_binds_both_components_from_the_same_bake() {
         ),
         (1, 1)
     );
+    assert_bound_package(&store, &report);
     let manifests = ManifestStore::new(&store);
+    assert!(bake(16).is_err());
+    assert_eq!(
+        manifests.load_latest("zone/authored").unwrap().revision,
+        report.manifest_revision
+    );
+}
+
+fn assert_bound_package<T>(
+    store: &std::path::Path,
+    report: &eqoxide_asset_server::eqg::terrain_source::TerrainScenePackageReport<T>,
+) {
+    use eqoxide_asset_server::{
+        cas::Cas,
+        manifest::ManifestStore,
+        static_collision::LOCAL_TRIANGLES_CAPABILITY,
+        static_scene_descriptor::{bind_scene_descriptor_to_manifest, DescriptorLimits},
+    };
+
+    let manifests = ManifestStore::new(store);
     let manifest = manifests
         .load("zone/authored", &report.manifest_revision)
         .unwrap();
@@ -2035,7 +2051,7 @@ fn q32_package_binds_both_components_from_the_same_bake() {
         .capabilities
         .iter()
         .any(|cap| cap == LOCAL_TRIANGLES_CAPABILITY));
-    let cas = Cas::new(&store);
+    let cas = Cas::new(store);
     let assemble = |path: &str| {
         let file = manifest
             .files
@@ -2073,11 +2089,60 @@ fn q32_package_binds_both_components_from_the_same_bake() {
             report.bake_revision
         );
     }
-    assert!(bake(16).is_err());
-    assert_eq!(
-        manifests.load_latest("zone/authored").unwrap().revision,
-        report.manifest_revision
+}
+
+#[test]
+fn q16_packages_share_the_manifest_contract_and_keep_water_visual_only() {
+    use eqoxide_asset_server::eqg::terrain_source::{
+        bake_q16_archive_scene_package_53rz, Q16DatVersion, Q16PreviewOptions,
+    };
+
+    let tile = [100_000, 100_000];
+    let v21 = dat_v21_with_layers(&[(tile, None)], &["Ground"]);
+    let v20 = single_unmarked_q16_dat_v20(v21.clone());
+    let ground = ecosystem(&[("Ground", "cover.dds")]);
+    let catalog = format!(
+        "*BEGIN_WATERSHEETS *WATERSHEET Pond *MINX -4 *MAXX 38
+         *MINY 10 *MAXY 45 *ZHEIGHT 2 {WATER_SURFACE} *END_SHEET *END_WATERSHEETS"
     );
+    for (bytes, dat_version) in [(v20, Q16DatVersion::V20), (v21, Q16DatVersion::V21)] {
+        let (tmp, path) = archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &bytes),
+            ("Ground.eco", ground.as_bytes()),
+            ("cover.dds", &solid_bc1(0xffff)),
+            ("dust.dds", &solid_bc1(0xffff)),
+            ("wind.dds", &solid_bc1(0xffff)),
+            ("water.dat", catalog.as_bytes()),
+        ]);
+        let store = tmp.path().join("offline");
+        let bake = |include_named_water_sheets| {
+            bake_q16_archive_scene_package_53rz(
+                &path,
+                "Project.zon",
+                "authored",
+                17,
+                Q16PreviewOptions {
+                    dat_version,
+                    include_named_water_sheets,
+                    ..Default::default()
+                },
+                &store,
+            )
+            .unwrap()
+        };
+        let plain = bake(false);
+        let wet = bake(true);
+        assert_bound_package(&store, &wet);
+        let water = wet.visual.water_sheets.as_ref().unwrap();
+        assert_eq!((water.sheets, water.triangles), (1, 2));
+        assert_ne!(wet.bake_revision, plain.bake_revision);
+        assert_eq!(wet.collision.collision_tiles, 1);
+        assert_eq!(
+            wet.collision.collision_triangles,
+            plain.collision.collision_triangles
+        );
+    }
 }
 
 #[test]
