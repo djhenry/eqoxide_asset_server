@@ -2094,7 +2094,8 @@ fn assert_bound_package<T>(
 #[test]
 fn q16_packages_share_the_manifest_contract_and_keep_water_visual_only() {
     use eqoxide_asset_server::eqg::terrain_source::{
-        bake_q16_archive_scene_package_53rz, Q16DatVersion, Q16PreviewOptions,
+        bake_q16_archive_partitioned_scene_package_53rz, bake_q16_archive_scene_package_53rz,
+        Q16DatVersion, Q16PreviewOptions,
     };
 
     let tile = [100_000, 100_000];
@@ -2142,6 +2143,23 @@ fn q16_packages_share_the_manifest_contract_and_keep_water_visual_only() {
             wet.collision.collision_triangles,
             plain.collision.collision_triangles
         );
+        let partitioned = bake_q16_archive_partitioned_scene_package_53rz(
+            &path,
+            "Project.zon",
+            "authored",
+            17,
+            Q16PreviewOptions {
+                dat_version,
+                include_named_water_sheets: true,
+                ..Default::default()
+            },
+            &store,
+        )
+        .unwrap();
+        assert_bound_package(&store, &partitioned);
+        assert_ne!(partitioned.bake_revision, wet.bake_revision);
+        assert_eq!(partitioned.visual.terrain_batches.len(), 1);
+        assert_eq!(partitioned.visual.water_sheets.unwrap().sheets, 1);
     }
 }
 
@@ -4223,6 +4241,7 @@ fn tiled_model_textures_use_only_explicit_supplemental_members() {
 #[test]
 fn whole_q16_preview_uses_dat_bounds_and_preserves_region_budgets() {
     use eqoxide_asset_server::eqg::terrain_source::{
+        bake_q16_archive_partitioned_scene_package_53rz,
         build_q16_archive_visual_preview_for_selection_53rz,
         build_q16_archive_visual_preview_with_options_53rz, Q16PreviewOptions, Q16PreviewRegion,
         Q16PreviewSelection,
@@ -4283,7 +4302,27 @@ fn whole_q16_preview_uses_dat_bounds_and_preserves_region_budgets() {
     let err = whole(&path, 65).unwrap_err();
     assert!(format!("{err:#}").contains("terrain preview texel budget exceeded"));
     tiles.push(([100_016, 100_000], None));
-    let (_two, path) = fixture(&tiles);
+    let (temp, path) = fixture(&tiles);
     let err = whole(&path, 17).unwrap_err();
     assert!(format!("{err:#}").contains("terrain preview tile budget exceeded"));
+    let store = temp.path().join("offline");
+    let partitioned = |side| {
+        bake_q16_archive_partitioned_scene_package_53rz(
+            &path,
+            "Project.zon",
+            "authored",
+            side,
+            Q16PreviewOptions::default(),
+            &store,
+        )
+    };
+    let package = partitioned(17).unwrap();
+    assert_bound_package(&store, &package);
+    assert_eq!(package.visual.emitted_tiles, 129);
+    assert_eq!(package.collision.collision_tiles, 129);
+    assert_eq!(package.visual.terrain_batches.len(), 2);
+    assert!(partitioned(100)
+        .unwrap_err()
+        .to_string()
+        .contains("whole-project terrain texel budget exceeded"));
 }

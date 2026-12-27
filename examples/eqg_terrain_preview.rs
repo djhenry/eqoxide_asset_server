@@ -2,7 +2,9 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        bake_q16_archive_scene_package_53rz, build_q16_archive_visual_preview_for_selection_53rz,
+        bake_q16_archive_partitioned_scene_package_53rz, bake_q16_archive_scene_package_53rz,
+        build_q16_archive_partitioned_visual_preview_53rz,
+        build_q16_archive_visual_preview_for_selection_53rz,
         build_q32_archive_visual_preview_with_options_53rz,
         build_q32_archive_whole_visual_preview_53rz, Q16CoverMapAlias, Q16DatVersion,
         Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16WaterNormalOptions,
@@ -58,11 +60,11 @@ struct Arguments {
     /// Use the DAT's tile bounds and keep the same preview work limits.
     #[arg(long, conflicts_with_all = ["min_tile", "max_tile"])]
     whole_project: bool,
-    /// Bake q32-v20 terrain in bounded batches and export one GLB with per-tile textures.
+    /// Bake the entire project in bounded batches with per-tile textures.
     #[arg(long, conflicts_with_all = ["min_tile", "max_tile", "whole_project", "shared_tile_textures", "group_tile_textures"])]
     partition_whole_project: bool,
     /// Write a q16 whole-project inspection package to the output store for this zone.
-    #[arg(long, requires = "whole_project", conflicts_with_all = ["min_tile", "max_tile"])]
+    #[arg(long, conflicts_with_all = ["min_tile", "max_tile"])]
     package_zone: Option<String>,
     /// Texture side in texels, within the region's texel budget.
     #[arg(long, default_value_t = 64)]
@@ -163,10 +165,6 @@ fn main() -> Result<()> {
             }
         }
     }
-    ensure!(
-        !args.partition_whole_project || matches!(args.profile, Profile::Q32V20),
-        "partitioned whole-project terrain requires the q32-v20 profile"
-    );
     let selection = if args.whole_project || args.partition_whole_project {
         TerrainPreviewSelection::WholeProject
     } else {
@@ -238,7 +236,12 @@ fn main() -> Result<()> {
             normal_map_y: textures.normal_map_y,
         };
         if let Some(zone) = &args.package_zone {
-            let report = bake_q16_archive_scene_package_53rz(
+            let bake = if args.partition_whole_project {
+                bake_q16_archive_partitioned_scene_package_53rz
+            } else {
+                bake_q16_archive_scene_package_53rz
+            };
+            let report = bake(
                 &args.archive,
                 &args.descriptor_member,
                 zone,
@@ -251,13 +254,22 @@ fn main() -> Result<()> {
             writeln!(stdout)?;
             return Ok(());
         }
-        build_q16_archive_visual_preview_for_selection_53rz(
-            &args.archive,
-            &args.descriptor_member,
-            selection,
-            args.texture_side,
-            options,
-        )?
+        if args.partition_whole_project {
+            build_q16_archive_partitioned_visual_preview_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                args.texture_side,
+                options,
+            )?
+        } else {
+            build_q16_archive_visual_preview_for_selection_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                selection,
+                args.texture_side,
+                options,
+            )?
+        }
     };
     let max_glb_bytes = if args.partition_whole_project {
         WHOLE_PROJECT_MAX_GLB_BYTES
@@ -311,6 +323,9 @@ mod tests {
         ];
         let whole = Arguments::try_parse_from(args.into_iter().chain(["--whole-project"]));
         assert!(whole.is_ok());
+        let partitioned =
+            Arguments::try_parse_from(args.into_iter().chain(["--partition-whole-project"]));
+        assert!(partitioned.is_ok());
         let region = Arguments::try_parse_from(args.into_iter().chain([
             "--min-tile",
             "0,0",

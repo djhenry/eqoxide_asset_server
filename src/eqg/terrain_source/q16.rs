@@ -297,13 +297,49 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
     side: u32,
     options: Q16PreviewOptions<'_>,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
+    build_q16_preview(path, descriptor_member, selection, side, options, false)
+}
+
+/// Bake a whole q16 project in bounded batches into one per-tile-textured scene.
+pub fn build_q16_archive_partitioned_visual_preview_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    side: u32,
+    options: Q16PreviewOptions<'_>,
+) -> anyhow::Result<Q16TerrainVisualPreview> {
+    build_q16_preview(
+        path,
+        descriptor_member,
+        TerrainPreviewSelection::WholeProject,
+        side,
+        options,
+        true,
+    )
+}
+
+fn build_q16_preview(
+    path: &Path,
+    descriptor_member: &str,
+    selection: Q16PreviewSelection,
+    side: u32,
+    options: Q16PreviewOptions<'_>,
+    partitioned: bool,
+) -> anyhow::Result<Q16TerrainVisualPreview> {
     validate_q16_preview_options(&options)?;
     let (_, preview) = inspect_q16_by_version(
         path,
         descriptor_member,
         options.dat_version,
         |source, archive, limits| {
-            build_q16_source_preview(&source, archive, limits, selection, side, &options)
+            build_q16_source_preview(
+                &source,
+                archive,
+                limits,
+                selection,
+                side,
+                &options,
+                partitioned,
+            )
         },
     )?;
     Ok(preview)
@@ -336,6 +372,7 @@ pub(super) fn build_q16_source_preview(
     selection: Q16PreviewSelection,
     side: u32,
     options: &Q16PreviewOptions<'_>,
+    partitioned: bool,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
     let region = selection.resolve(source.prepared)?;
     let textures = TerrainTextureOptions {
@@ -344,19 +381,17 @@ pub(super) fn build_q16_source_preview(
         shared_tile_textures: options.shared_tile_textures,
         group_tile_textures: options.group_tile_textures,
     };
-    let (mut scene, mut stats, mut normal_textures) = build_preview_scene(
-        PreviewTerrain {
-            tiles: source.tiles,
-            prepared: source.prepared,
-            units: source.metadata.units.value,
-            authored_heights: false,
-        },
-        limits,
-        region,
-        side,
-        archive,
-        textures,
-    )?;
+    let terrain = PreviewTerrain {
+        tiles: source.tiles,
+        prepared: source.prepared,
+        units: source.metadata.units.value,
+        authored_heights: false,
+    };
+    let (mut scene, mut stats, mut normal_textures) = if partitioned {
+        super::partitioned_preview::bake(terrain, limits, region, side, archive, textures)?
+    } else {
+        build_preview_scene(terrain, limits, region, side, archive, textures)?
+    };
     let mut material_policy = if options.include_direct_models || options.include_object_groups {
         super::rigid_preview::append_models(
             source.tiles,
@@ -399,6 +434,9 @@ pub(super) fn build_q16_source_preview(
     revision.update(archive.snapshot.hash.as_bytes());
     revision.update(source.source_id);
     revision.update(&side.to_le_bytes());
+    if partitioned {
+        super::partitioned_preview::update_revision(&mut revision, &stats);
+    }
     textures.update_revision(&mut revision, &stats);
     if options.include_direct_models {
         revision.update(b"direct-rigid-models-v1\0");
