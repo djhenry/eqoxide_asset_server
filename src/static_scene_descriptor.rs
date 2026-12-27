@@ -5,7 +5,9 @@ use crate::{
     static_scene::publish_static,
 };
 use crate::{
-    compatibility::ReaderRequirements, manifest::Manifest, static_collision::InspectionQueryPolicy,
+    compatibility::ReaderRequirements,
+    manifest::{Manifest, ManifestStore},
+    static_collision::InspectionQueryPolicy,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,74 @@ use std::{
     collections::BTreeSet,
     io::{self, Write},
 };
+pub(crate) struct LocalCollisionArtifact {
+    pub bytes: Vec<u8>,
+    pub requirements: ReaderRequirements,
+    pub query_policy: InspectionQueryPolicy,
+    pub empty: bool,
+}
+
+/// Publish components that have already been written and bounded by the shared GLB writers.
+pub(crate) fn publish_local_scene_package(
+    store: &Path,
+    zone: &str,
+    bake_revision: &str,
+    visual_bytes: Vec<u8>,
+    visual_requirements: ReaderRequirements,
+    collision: Option<LocalCollisionArtifact>,
+) -> Result<Manifest> {
+    let limits = DescriptorLimits::default();
+    let collision_component = if let Some(collision) = &collision {
+        let scope = "declared-static-triangle-candidates-v1".into();
+        let file = SceneFile::from_bytes("collision.glb", &collision.bytes, &limits)?;
+        let requirements = collision.requirements.clone();
+        let query_policy = collision.query_policy;
+        if collision.empty {
+            CollisionComponent::AvailableEmpty {
+                scope,
+                file,
+                requirements,
+                query_policy,
+            }
+        } else {
+            CollisionComponent::Available {
+                scope,
+                file,
+                requirements,
+                query_policy,
+            }
+        }
+    } else {
+        CollisionComponent::NotExtracted {}
+    };
+    let descriptor = SceneDescriptor::new(
+        zone,
+        bake_revision,
+        VisualComponent::Available {
+            scope: "declared-static-visual-scene-v1".into(),
+            file: SceneFile::from_bytes("visual.glb", &visual_bytes, &limits)?,
+            requirements: visual_requirements,
+        },
+        collision_component,
+    )?;
+    let mut files = vec![
+        (
+            "scene.json".into(),
+            encode_scene_descriptor(&descriptor, &limits)?,
+        ),
+        ("visual.glb".into(), visual_bytes),
+    ];
+    if let Some(collision) = collision {
+        files.push(("collision.glb".into(), collision.bytes));
+    }
+    ManifestStore::new(store).build_and_write(
+        &Cas::new(store),
+        &descriptor.set,
+        &files,
+        descriptor.requirements,
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct DescriptorLimits {
     pub max_json_bytes: usize,

@@ -8,14 +8,11 @@ use super::{
     TerrainPreviewSelection, TerrainVisualPreview,
 };
 use crate::{
-    cas::Cas,
     compatibility::token,
-    manifest::ManifestStore,
     static_collision::{CollisionGeometryProfile, CollisionWriteLimits},
     static_scene::{write_bounded_static_visual_with_pbr_bindings, StaticPbrBindings},
     static_scene_descriptor::{
-        encode_scene_descriptor, CollisionComponent, DescriptorLimits, SceneDescriptor, SceneFile,
-        VisualComponent,
+        publish_local_scene_package, DescriptorLimits, LocalCollisionArtifact,
     },
 };
 use anyhow::{ensure, Result};
@@ -224,47 +221,18 @@ fn publish_package<T>(
         COLLISION_PROFILE,
         collision_limits,
     )?;
-    let visual_bytes = fs::read(visual_path)?;
-    let collision_bytes = fs::read(collision_path)?;
-    let file = SceneFile::from_bytes("collision.glb", &collision_bytes, &descriptor_limits)?;
-    let scope = "declared-static-triangle-candidates-v1".into();
-    let requirements = collision.requirements.clone();
-    let query_policy = collision.inspection_query_policy;
-    let collision_component = if collision_empty {
-        CollisionComponent::AvailableEmpty {
-            scope,
-            file,
-            requirements,
-            query_policy,
-        }
-    } else {
-        CollisionComponent::Available {
-            scope,
-            file,
-            requirements,
-            query_policy,
-        }
-    };
-    let descriptor = SceneDescriptor::new(
+    let manifest = publish_local_scene_package(
+        store,
         zone,
         &bake_revision,
-        VisualComponent::Available {
-            scope: "declared-static-visual-scene-v1".into(),
-            file: SceneFile::from_bytes("visual.glb", &visual_bytes, &descriptor_limits)?,
-            requirements: visual_report.requirements,
-        },
-        collision_component,
-    )?;
-    let descriptor_bytes = encode_scene_descriptor(&descriptor, &descriptor_limits)?;
-    let manifest = ManifestStore::new(store).build_and_write(
-        &Cas::new(store),
-        &descriptor.set,
-        &[
-            ("scene.json".into(), descriptor_bytes),
-            ("visual.glb".into(), visual_bytes),
-            ("collision.glb".into(), collision_bytes),
-        ],
-        descriptor.requirements,
+        fs::read(visual_path)?,
+        visual_report.requirements,
+        Some(LocalCollisionArtifact {
+            bytes: fs::read(collision_path)?,
+            requirements: collision.requirements.clone(),
+            query_policy: collision.inspection_query_policy,
+            empty: collision_empty,
+        }),
     )?;
     Ok(TerrainScenePackageReport {
         set: manifest.set,
