@@ -2,7 +2,7 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
-        build_q16_archive_visual_preview_for_selection_53rz,
+        bake_q16_archive_scene_package_53rz, build_q16_archive_visual_preview_for_selection_53rz,
         build_q32_archive_visual_preview_with_options_53rz,
         build_q32_archive_whole_visual_preview_53rz, Q16CoverMapAlias, Q16DatVersion,
         Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16WaterNormalOptions,
@@ -61,6 +61,9 @@ struct Arguments {
     /// Bake q32-v20 terrain in bounded batches and export one GLB with per-tile textures.
     #[arg(long, conflicts_with_all = ["min_tile", "max_tile", "whole_project", "shared_tile_textures", "group_tile_textures"])]
     partition_whole_project: bool,
+    /// Write a q16 whole-project inspection package to the output store for this zone.
+    #[arg(long, requires = "whole_project")]
+    package_zone: Option<String>,
     /// Texture side in texels, within the region's texel budget.
     #[arg(long, default_value_t = 64)]
     texture_side: u32,
@@ -180,6 +183,10 @@ fn main() -> Result<()> {
     };
     let preview = if matches!(args.profile, Profile::Q32V20) {
         ensure!(
+            args.package_zone.is_none(),
+            "use eqg_q32_scene_package for q32-v20 packages"
+        );
+        ensure!(
             !args.include_object_groups
                 && !args.include_water_sheets
                 && !args.include_named_water_sheets,
@@ -207,36 +214,49 @@ fn main() -> Result<()> {
             )?
         }
     } else {
+        let options = Q16PreviewOptions {
+            dat_version: match args.profile {
+                Profile::Q32V20 => unreachable!(),
+                Profile::Q16V20 => Q16DatVersion::V20,
+                Profile::Q16V21 => Q16DatVersion::V21,
+            },
+            cover_map_aliases: textures.cover_map_aliases,
+            shared_tile_textures: textures.shared_tile_textures,
+            group_tile_textures: textures.group_tile_textures,
+            include_direct_models: args.include_direct_models,
+            include_object_groups: args.include_object_groups,
+            include_water_sheets: args.include_water_sheets,
+            include_named_water_sheets: args.include_named_water_sheets,
+            water_normals: (!args.water_normal_map.is_empty()).then_some(Q16WaterNormalOptions {
+                sources: &args.water_normal_map,
+                normal_map_y: args
+                    .water_normal_map_y
+                    .unwrap_or(NormalMapY::DecreasingV)
+                    .into(),
+            }),
+            model_texture_provider: texture_provider.as_ref(),
+            normal_map_y: textures.normal_map_y,
+        };
+        if let Some(zone) = &args.package_zone {
+            let report = bake_q16_archive_scene_package_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                zone,
+                args.texture_side,
+                options,
+                &args.output,
+            )?;
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer(&mut stdout, &report)?;
+            writeln!(stdout)?;
+            return Ok(());
+        }
         build_q16_archive_visual_preview_for_selection_53rz(
             &args.archive,
             &args.descriptor_member,
             selection,
             args.texture_side,
-            Q16PreviewOptions {
-                dat_version: match args.profile {
-                    Profile::Q32V20 => unreachable!(),
-                    Profile::Q16V20 => Q16DatVersion::V20,
-                    Profile::Q16V21 => Q16DatVersion::V21,
-                },
-                cover_map_aliases: textures.cover_map_aliases,
-                shared_tile_textures: textures.shared_tile_textures,
-                group_tile_textures: textures.group_tile_textures,
-                include_direct_models: args.include_direct_models,
-                include_object_groups: args.include_object_groups,
-                include_water_sheets: args.include_water_sheets,
-                include_named_water_sheets: args.include_named_water_sheets,
-                water_normals: (!args.water_normal_map.is_empty()).then_some(
-                    Q16WaterNormalOptions {
-                        sources: &args.water_normal_map,
-                        normal_map_y: args
-                            .water_normal_map_y
-                            .unwrap_or(NormalMapY::DecreasingV)
-                            .into(),
-                    },
-                ),
-                model_texture_provider: texture_provider.as_ref(),
-                normal_map_y: textures.normal_map_y,
-            },
+            options,
         )?
     };
     let max_glb_bytes = if args.partition_whole_project {

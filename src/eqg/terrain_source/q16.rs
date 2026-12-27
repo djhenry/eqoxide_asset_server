@@ -297,6 +297,19 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
     side: u32,
     options: Q16PreviewOptions<'_>,
 ) -> anyhow::Result<Q16TerrainVisualPreview> {
+    validate_q16_preview_options(&options)?;
+    let (_, preview) = inspect_q16_by_version(
+        path,
+        descriptor_member,
+        options.dat_version,
+        |source, archive, limits| {
+            build_q16_source_preview(&source, archive, limits, selection, side, &options)
+        },
+    )?;
+    Ok(preview)
+}
+
+pub(super) fn validate_q16_preview_options(options: &Q16PreviewOptions<'_>) -> anyhow::Result<()> {
     anyhow::ensure!(
         options.model_texture_provider.is_none()
             || options.include_direct_models
@@ -313,111 +326,117 @@ pub fn build_q16_archive_visual_preview_for_selection_53rz(
         options.dat_version != Q16DatVersion::V20 || !options.include_water_sheets,
         "tiled water sheets require packed DAT v21"
     );
-    let bake = |source: Q16PreparedInput<'_>, archive: &mut Archive, limits: &ArchiveLimits| {
-        let region = selection.resolve(source.prepared)?;
-        let textures = TerrainTextureOptions {
-            cover_map_aliases: options.cover_map_aliases,
-            normal_map_y: options.normal_map_y,
-            shared_tile_textures: options.shared_tile_textures,
-            group_tile_textures: options.group_tile_textures,
-        };
-        let (mut scene, mut stats, mut normal_textures) = build_preview_scene(
-            PreviewTerrain {
-                tiles: source.tiles,
-                prepared: source.prepared,
-                units: source.metadata.units.value,
-                authored_heights: false,
-            },
-            limits,
-            region,
-            side,
-            archive,
-            textures,
-        )?;
-        let mut material_policy = if options.include_direct_models || options.include_object_groups
-        {
-            super::rigid_preview::append_models(
-                source.tiles,
-                source.metadata.tile_width,
-                archive,
-                limits,
-                super::rigid_preview::RigidPreviewOptions {
-                    direct: options.include_direct_models,
-                    groups: options.include_object_groups,
-                    material_profile: if options.include_object_groups {
-                        TiledRigidMaterialProfile::Q16Groups
-                    } else {
-                        TiledRigidMaterialProfile::Q16Direct
-                    },
-                    texture_provider: options.model_texture_provider,
-                },
-                &mut scene,
-                &mut stats,
-            )?
-        } else {
-            StaticMaterialPolicy::default()
-        };
-        if options.include_water_sheets || options.include_named_water_sheets {
-            stats.water_sheets = Some(super::water_preview::append(
-                &source,
-                archive,
-                region,
-                &mut scene,
-                &mut material_policy,
-                &mut normal_textures,
-                &options,
-            )?);
-        }
-        let material_profile = preview_material_profile(&scene);
-        let mut revision = blake3::Hasher::new();
-        revision.update(match options.dat_version {
-            Q16DatVersion::V20 => b"eqoxide/q16-v20-terrain-diffuse-preview/v1\0",
-            Q16DatVersion::V21 => b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0",
-        });
-        revision.update(archive.snapshot.hash.as_bytes());
-        revision.update(source.source_id);
-        revision.update(&side.to_le_bytes());
-        textures.update_revision(&mut revision, &stats);
-        if options.include_direct_models {
-            revision.update(b"direct-rigid-models-v1\0");
-        }
-        if options.include_object_groups {
-            revision.update(b"tog-rigid-models-v1\0");
-        }
-        if options.include_water_sheets {
-            revision.update(b"tiled-water-pbr-v1\0");
-        }
-        if options.include_named_water_sheets {
-            revision.update(b"named-water-pbr-v1\0");
-        }
-        if let Some(normals) = stats
-            .water_sheets
-            .as_ref()
-            .and_then(|water| water.normals.as_ref())
-        {
-            revision.update(b"tiled-water-rgb-normals-v1\0");
-            revision.update(match normals.normal_map_y {
-                Q16NormalMapY::DecreasingV => b"decreasing-v",
-                Q16NormalMapY::IncreasingV => b"increasing-v",
-            });
-            for texture in &normals.textures {
-                revision.update(&(texture.reference.len() as u32).to_le_bytes());
-                revision.update(texture.reference.as_bytes());
-                revision.update(texture.blake3.as_bytes());
-            }
-        }
-        update_model_texture_revision(&mut revision, &stats);
-        Ok(Q16TerrainVisualPreview {
-            scene,
-            material_policy,
-            material_profile,
-            bake_revision: revision.finalize().to_hex().to_string(),
-            stats,
-            normal_textures,
-        })
+    Ok(())
+}
+
+pub(super) fn build_q16_source_preview(
+    source: &Q16PreparedInput<'_>,
+    archive: &mut Archive,
+    limits: &ArchiveLimits,
+    selection: Q16PreviewSelection,
+    side: u32,
+    options: &Q16PreviewOptions<'_>,
+) -> anyhow::Result<Q16TerrainVisualPreview> {
+    let region = selection.resolve(source.prepared)?;
+    let textures = TerrainTextureOptions {
+        cover_map_aliases: options.cover_map_aliases,
+        normal_map_y: options.normal_map_y,
+        shared_tile_textures: options.shared_tile_textures,
+        group_tile_textures: options.group_tile_textures,
     };
-    let (_, preview) = inspect_q16_by_version(path, descriptor_member, options.dat_version, bake)?;
-    Ok(preview)
+    let (mut scene, mut stats, mut normal_textures) = build_preview_scene(
+        PreviewTerrain {
+            tiles: source.tiles,
+            prepared: source.prepared,
+            units: source.metadata.units.value,
+            authored_heights: false,
+        },
+        limits,
+        region,
+        side,
+        archive,
+        textures,
+    )?;
+    let mut material_policy = if options.include_direct_models || options.include_object_groups {
+        super::rigid_preview::append_models(
+            source.tiles,
+            source.metadata.tile_width,
+            archive,
+            limits,
+            super::rigid_preview::RigidPreviewOptions {
+                direct: options.include_direct_models,
+                groups: options.include_object_groups,
+                material_profile: if options.include_object_groups {
+                    TiledRigidMaterialProfile::Q16Groups
+                } else {
+                    TiledRigidMaterialProfile::Q16Direct
+                },
+                texture_provider: options.model_texture_provider,
+            },
+            &mut scene,
+            &mut stats,
+        )?
+    } else {
+        StaticMaterialPolicy::default()
+    };
+    if options.include_water_sheets || options.include_named_water_sheets {
+        stats.water_sheets = Some(super::water_preview::append(
+            source,
+            archive,
+            region,
+            &mut scene,
+            &mut material_policy,
+            &mut normal_textures,
+            options,
+        )?);
+    }
+    let material_profile = preview_material_profile(&scene);
+    let mut revision = blake3::Hasher::new();
+    revision.update(match options.dat_version {
+        Q16DatVersion::V20 => b"eqoxide/q16-v20-terrain-diffuse-preview/v1\0",
+        Q16DatVersion::V21 => b"eqoxide/q16-v21-terrain-diffuse-preview/v2\0",
+    });
+    revision.update(archive.snapshot.hash.as_bytes());
+    revision.update(source.source_id);
+    revision.update(&side.to_le_bytes());
+    textures.update_revision(&mut revision, &stats);
+    if options.include_direct_models {
+        revision.update(b"direct-rigid-models-v1\0");
+    }
+    if options.include_object_groups {
+        revision.update(b"tog-rigid-models-v1\0");
+    }
+    if options.include_water_sheets {
+        revision.update(b"tiled-water-pbr-v1\0");
+    }
+    if options.include_named_water_sheets {
+        revision.update(b"named-water-pbr-v1\0");
+    }
+    if let Some(normals) = stats
+        .water_sheets
+        .as_ref()
+        .and_then(|water| water.normals.as_ref())
+    {
+        revision.update(b"tiled-water-rgb-normals-v1\0");
+        revision.update(match normals.normal_map_y {
+            Q16NormalMapY::DecreasingV => b"decreasing-v",
+            Q16NormalMapY::IncreasingV => b"increasing-v",
+        });
+        for texture in &normals.textures {
+            revision.update(&(texture.reference.len() as u32).to_le_bytes());
+            revision.update(texture.reference.as_bytes());
+            revision.update(texture.blake3.as_bytes());
+        }
+    }
+    update_model_texture_revision(&mut revision, &stats);
+    Ok(Q16TerrainVisualPreview {
+        scene,
+        material_policy,
+        material_profile,
+        bake_revision: revision.finalize().to_hex().to_string(),
+        stats,
+        normal_textures,
+    })
 }
 
 pub(super) fn preview_material_profile(scene: &StaticScene) -> StaticMaterialProfile {

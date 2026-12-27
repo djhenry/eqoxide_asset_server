@@ -98,3 +98,23 @@ manifest separately binds the serialized bytes and declared reader capabilities.
 The command reports the manifest revision and writes content into the supplied
 local manifest and CAS store. Use a dedicated offline store for this command.
 The package is intended for explicit client inspection of the paired components.
+
+## Packed q16 inspection package
+
+```sh
+cargo run --locked --example eqg_terrain_preview -- \
+  --profile q16-v21 --descriptor-member MEMBER.zon --whole-project \
+  --package-zone ZONE --include-direct-models --include-object-groups \
+  ARCHIVE.eqg LOCAL_INSPECTION_STORE
+```
+
+Use `q16-v20` for packed DAT version 20. In package mode the output argument
+names a local store. The bake uses the whole project and the existing q16
+preview budgets. Visual and collision preparation share the same archive
+snapshot and direct and group placement selections. The collision writer
+retains the source collision flags. Water sheets and supplemental model
+textures, when selected, contribute to the visual component.
+
+Both q16 profiles use the same versioned descriptor, GLBs, manifest and store
+layout as q32. A bake that exceeds the whole-project preview budget fails
+before it changes the store.
