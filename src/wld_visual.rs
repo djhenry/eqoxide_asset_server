@@ -888,17 +888,31 @@ pub fn load_wld_visual_with_mode(
     limits: &WldVisualLimits,
     mode: WldVisualMode,
 ) -> Result<ResolvedWldVisual> {
+    let (visual, ()) =
+        load_wld_visual_with_terrain(main_archive, object_archive, limits, mode, |_, _| Ok(()))?;
+    Ok(visual)
+}
+
+/// Process the exact terrain document and member identity used by the visual importer.
+pub(crate) fn load_wld_visual_with_terrain<T>(
+    main_archive: &Path,
+    object_archive: Option<&Path>,
+    limits: &WldVisualLimits,
+    mode: WldVisualMode,
+    process_terrain: impl FnOnce(&WldDoc, &WldVisualSource) -> Result<T>,
+) -> Result<(ResolvedWldVisual, T)> {
     catch_unwind(AssertUnwindSafe(|| {
-        load_inner(main_archive, object_archive, limits, mode)
+        load_inner(main_archive, object_archive, limits, mode, process_terrain)
     }))
     .map_err(|_| anyhow::anyhow!("WLD visual source parser panicked"))?
 }
-fn load_inner(
+fn load_inner<T>(
     main_archive: &Path,
     object_archive: Option<&Path>,
     l: &WldVisualLimits,
     mode: WldVisualMode,
-) -> Result<ResolvedWldVisual> {
+    process_terrain: impl FnOnce(&WldDoc, &WldVisualSource) -> Result<T>,
+) -> Result<(ResolvedWldVisual, T)> {
     let hard = WldVisualLimits::default();
     for (actual, maximum) in [
         (l.max_archive_bytes, hard.max_archive_bytes),
@@ -967,6 +981,7 @@ fn load_inner(
             .collect(),
     };
     let mut sources = vec![source(&main, terrain_name, &terrain_bytes)];
+    let terrain_output = process_terrain(&terrain, &sources[0])?;
     if let (Some(a), Some(n), Some(b)) = (&objects, &object_name, &object_bytes) {
         sources.push(source(a, n.clone(), b));
     }
@@ -1192,11 +1207,14 @@ fn load_inner(
         }
     }
     b.report.conversion_revision = revision.finalize().to_hex().to_string();
-    Ok(ResolvedWldVisual {
-        recommended_material_policy: b.policy,
-        scene: b.scene,
-        report: b.report,
-    })
+    Ok((
+        ResolvedWldVisual {
+            recommended_material_policy: b.policy,
+            scene: b.scene,
+            report: b.report,
+        },
+        terrain_output,
+    ))
 }
 #[cfg(test)]
 mod tests;

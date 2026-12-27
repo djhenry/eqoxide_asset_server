@@ -42,3 +42,4 @@ mod tests {
 }
 
 pub mod wld_visual;
+pub mod wld_scene_package;

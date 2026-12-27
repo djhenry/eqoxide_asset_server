@@ -152,6 +152,78 @@ fn fixture(mode: u32, bad_group: bool, scale: f32) -> (tempfile::TempDir, PathBu
     );
     (d, a, o)
 }
+
+#[test]
+fn local_wld_package_binds_only_explicit_terrain_from_the_visual_document() {
+    use crate::{
+        manifest::ManifestStore,
+        wld_scene_package::{
+            bake_wld_scene_package, WldPackageRegionOwner, WldPackageTerrainBindings,
+        },
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("sample.s3d");
+    let mut wld = model(false, 0x80000001, false);
+    wld[8..12].copy_from_slice(&7u32.to_le_bytes());
+    wld[12..16].copy_from_slice(&1u32.to_le_bytes());
+    let mut region = [0; 17];
+    region[1] = 0x181;
+    region[16] = 6; // Positive, one-based reference to the visual terrain mesh.
+    let region = words(&region);
+    wld.extend(words(&[region.len() as u32, 0x22]));
+    wld.extend(region);
+    let digest = blake3::hash(&wld).to_hex().to_string();
+    archive(
+        &input,
+        vec![("sample.wld", wld), ("tex.png", png([255, 0, 0, 255]))],
+    );
+    let store = dir.path().join("inspection");
+    let manifest = ManifestStore::new(&store);
+    let bake = |bindings| {
+        bake_wld_scene_package(
+            &input,
+            None,
+            "authored",
+            WldVisualMode::StrictStatic,
+            bindings,
+            &store,
+        )
+    };
+    let visual = bake(None).unwrap();
+    assert!(visual.collision.is_none());
+    assert_eq!(
+        manifest.load_latest("zone/authored").unwrap().files.len(),
+        2
+    );
+
+    let bindings = |wld_blake3| WldPackageTerrainBindings {
+        wld_blake3,
+        bindings: vec![WldPackageRegionOwner {
+            region_slot: 6,
+            owner_id: "terrain-0".into(),
+        }],
+    };
+    let wrong = bindings("0".repeat(64));
+    let error = bake(Some(&wrong)).unwrap_err();
+    assert!(format!("{error:#}").contains("do not identify the selected WLD"));
+    assert_eq!(
+        manifest.load_latest("zone/authored").unwrap().revision,
+        visual.manifest_revision
+    );
+    let correct = bindings(digest);
+    let paired = bake(Some(&correct)).unwrap();
+    let collision = paired.collision.unwrap();
+    assert_eq!(
+        (collision.associated_regions, collision.retained_triangles),
+        (1, 1)
+    );
+    assert_ne!(paired.bake_revision, visual.bake_revision);
+    let latest = manifest.load_latest("zone/authored").unwrap();
+    assert_eq!(latest.files.len(), 3);
+    assert_eq!(latest.revision, paired.manifest_revision);
+}
+
 #[test]
 fn resolves_real_pfs_wld_materials_and_repeated_objects() {
     let (_d, a, o) = fixture(0x80000001, false, 2.);
