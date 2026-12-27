@@ -22,6 +22,7 @@ mod direct_placements;
 mod materials;
 mod model_texture_provider;
 mod normal_sources;
+mod partitioned_preview;
 mod placement_sources;
 mod q16;
 mod q32;
@@ -63,7 +64,8 @@ pub use placement_sources::{
     TogFileSource,
 };
 pub use q16::{
-    build_q16_archive_visual_preview_53rz, build_q16_archive_visual_preview_for_selection_53rz,
+    build_q16_archive_partitioned_visual_preview_53rz, build_q16_archive_visual_preview_53rz,
+    build_q16_archive_visual_preview_for_selection_53rz,
     build_q16_archive_visual_preview_with_cover_aliases_53rz,
     build_q16_archive_visual_preview_with_options_53rz, inspect_q16_archive_base_coverage_53rz,
     inspect_q16_archive_diffuse_boundary_53rz, inspect_q16_archive_filtered_diffuse_boundary_53rz,
@@ -89,8 +91,9 @@ pub use rigid_collision::{
 };
 pub use rigid_preview::{DirectModelBakeStats, GroupModelBakeStats};
 pub use tiled_package::{
-    bake_q16_archive_scene_package_53rz, bake_q32_archive_scene_package_53rz,
-    Q16ScenePackageReport, Q32ScenePackageReport, TerrainScenePackageReport,
+    bake_q16_archive_partitioned_scene_package_53rz, bake_q16_archive_scene_package_53rz,
+    bake_q32_archive_scene_package_53rz, Q16ScenePackageReport, Q32ScenePackageReport,
+    TerrainScenePackageReport,
 };
 pub use tog_placements::{
     inspect_archive_group_placements_53rz, inspect_q16_archive_group_placements_53rz,

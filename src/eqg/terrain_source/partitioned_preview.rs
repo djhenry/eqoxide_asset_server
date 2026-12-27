@@ -1,4 +1,4 @@
-use super::super::{
+use super::{
     coverage::{build_preview_scene, PreviewTerrain, MAX_PREVIEW_TEXELS, MAX_PREVIEW_TILES},
     PreviewBakeStats, TerrainPreviewRegion, TerrainTextureOptions,
 };
@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 const MAX_WHOLE_TILES: usize = 512;
 const MAX_WHOLE_TEXELS: usize = 1024 * 1024;
 
-pub(super) fn bake<const NODES: usize>(
-    source: PreviewTerrain<'_, 32, 33, NODES>,
+pub(super) fn bake<const Q: usize, const SIDE: usize, const NODES: usize>(
+    source: PreviewTerrain<'_, Q, SIDE, NODES>,
     limits: &ArchiveLimits,
     region: TerrainPreviewRegion,
     side: u32,
@@ -99,6 +99,16 @@ pub(super) fn bake<const NODES: usize>(
     stats.cover_map_aliases.sort();
     stats.cover_map_aliases.dedup();
     Ok((scene, stats, normal_textures))
+}
+
+/// Bind the selected batch layout to a partitioned artifact's bake identity.
+pub(super) fn update_revision(revision: &mut blake3::Hasher, stats: &PreviewBakeStats) {
+    revision.update(b"whole-project-terrain-batches-v1\0");
+    for batch in &stats.terrain_batches {
+        for coordinate in batch.min.into_iter().chain(batch.max) {
+            revision.update(&coordinate.to_le_bytes());
+        }
+    }
 }
 
 fn split(tiles: &[[i32; 2]], tile_limit: usize, batches: &mut Vec<TerrainPreviewRegion>) {

@@ -1,6 +1,6 @@
 use super::{
     coverage::{build_preview_scene, PreviewTerrain},
-    inspect_q32,
+    inspect_q32, partitioned_preview,
     q16::{preview_material_profile, source_xy_bounds, update_model_texture_revision, PackedTiles},
     rigid_preview::{append_models, RigidPreviewOptions},
     Archive, ArchiveLimits, Q16ModelTextureProvider, SourceDiagnostic, TerrainPreviewSelection,
@@ -9,8 +9,6 @@ use super::{
 use crate::{eqg::pbr_visual::TiledRigidMaterialProfile, static_scene::StaticMaterialPolicy};
 use anyhow::ensure;
 use std::path::Path;
-
-mod partition;
 
 /// Explicit options for a bounded q32/v20 visual preview.
 #[derive(Default)]
@@ -115,7 +113,7 @@ pub(super) fn build_source_preview(
         authored_heights: true,
     };
     let (mut scene, mut stats, normal_textures) = if partitioned {
-        partition::bake(terrain, limits, region, side, archive, options.textures)?
+        partitioned_preview::bake(terrain, limits, region, side, archive, options.textures)?
     } else {
         build_preview_scene(terrain, limits, region, side, archive, options.textures)?
     };
@@ -144,12 +142,7 @@ pub(super) fn build_source_preview(
     revision.update(&source.source_id);
     revision.update(&side.to_le_bytes());
     if partitioned {
-        revision.update(b"whole-project-terrain-batches-v1\0");
-        for batch in &stats.terrain_batches {
-            for coordinate in batch.min.into_iter().chain(batch.max) {
-                revision.update(&coordinate.to_le_bytes());
-            }
-        }
+        partitioned_preview::update_revision(&mut revision, &stats);
     }
     options.textures.update_revision(&mut revision, &stats);
     if options.include_direct_models {

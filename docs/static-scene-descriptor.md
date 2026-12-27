@@ -118,3 +118,10 @@ textures, when selected, contribute to the visual component.
 Both q16 profiles use the same versioned descriptor, GLBs, manifest and store
 layout as q32. A bake that exceeds the whole-project preview budget fails
 before it changes the store.
+
+For larger q16 zones, use `--partition-whole-project` in place of
+`--whole-project`. The partitioned mode uses per-tile textures and the shared
+limits of 512 visible tiles and 1,048,576 terrain texture sample sites.
+Feerrott2 fits at `--texture-side 48`. Placements and water use the full
+project bounds and the collision component covers the same project in one
+GLB.

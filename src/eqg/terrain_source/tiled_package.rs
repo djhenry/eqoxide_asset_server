@@ -99,6 +99,30 @@ pub fn bake_q16_archive_scene_package_53rz(
     options: Q16PreviewOptions<'_>,
     store: &Path,
 ) -> Result<Q16ScenePackageReport> {
+    bake_q16_package(path, descriptor_member, zone, side, options, store, false)
+}
+
+/// Bake a bounded, partitioned q16 project using per-tile visual textures.
+pub fn bake_q16_archive_partitioned_scene_package_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    zone: &str,
+    side: u32,
+    options: Q16PreviewOptions<'_>,
+    store: &Path,
+) -> Result<Q16ScenePackageReport> {
+    bake_q16_package(path, descriptor_member, zone, side, options, store, true)
+}
+
+fn bake_q16_package(
+    path: &Path,
+    descriptor_member: &str,
+    zone: &str,
+    side: u32,
+    options: Q16PreviewOptions<'_>,
+    store: &Path,
+    partitioned: bool,
+) -> Result<Q16ScenePackageReport> {
     ensure!(token(zone), "invalid descriptor zone");
     validate_q16_preview_options(&options)?;
     let collision_limits = package_collision_limits();
@@ -120,6 +144,7 @@ pub fn bake_q16_archive_scene_package_53rz(
                 TerrainPreviewSelection::WholeProject,
                 side,
                 &options,
+                partitioned,
             )?;
             let collision = build_q16_collision(
                 &source,

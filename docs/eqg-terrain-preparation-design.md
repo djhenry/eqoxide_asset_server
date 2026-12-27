@@ -99,12 +99,13 @@ The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.
 
-For larger q32-v20 projects, use `--partition-whole-project` to export one
+For larger q16-v20, q16-v21 and q32-v20 projects, use
+`--partition-whole-project` to export one
 editable GLB. The bake uses disjoint terrain batches with a one-tile
 neighbor halo to preserve the same boundary samples as a regional bake.
-Direct placements, when requested, use the full DAT bounds and share meshes
-and textures across batches. This uses the same GLB material and geometry
-contract as the regional preview.
+Direct and group placements, when requested, use the full DAT bounds and
+share meshes and textures across batches. Water sheets also use those bounds.
+This uses the same GLB material and geometry contract as the regional preview.
 
 ```sh
 cargo run --locked --example eqg_terrain_preview -- \
@@ -115,7 +116,7 @@ cargo run --locked --example eqg_terrain_preview -- \
 
 This mode uses per-tile textures, with a total budget of 512 visible tiles
 and 1,048,576 texture sample sites, plus the regional work limits for each
-batch. Arcstone fits at texture side 48 and exceeds the aggregate texel
+batch. Arcstone and Feerrott2 fit at texture side 48 and exceed the aggregate texel
 budget at the default side of 64. If the sample budget is exceeded,
 choose a smaller texture side.
 The exporter checks the 128 MiB GLB size limit before replacing the
