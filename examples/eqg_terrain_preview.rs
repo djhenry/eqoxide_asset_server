@@ -62,7 +62,7 @@ struct Arguments {
     #[arg(long, conflicts_with_all = ["min_tile", "max_tile", "whole_project", "shared_tile_textures", "group_tile_textures"])]
     partition_whole_project: bool,
     /// Write a q16 whole-project inspection package to the output store for this zone.
-    #[arg(long, requires = "whole_project")]
+    #[arg(long, requires = "whole_project", conflicts_with_all = ["min_tile", "max_tile"])]
     package_zone: Option<String>,
     /// Texture side in texels, within the region's texel budget.
     #[arg(long, default_value_t = 64)]
@@ -292,4 +292,34 @@ fn main() -> Result<()> {
     )?;
     writeln!(stdout)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_zone_accepts_whole_projects_and_refuses_explicit_tile_bounds() {
+        let args = [
+            "eqg_terrain_preview",
+            "--descriptor-member",
+            "zone.zon",
+            "--package-zone",
+            "zone",
+            "archive.eqg",
+            "store",
+        ];
+        let whole = Arguments::try_parse_from(args.into_iter().chain(["--whole-project"]));
+        assert!(whole.is_ok());
+        let region = Arguments::try_parse_from(args.into_iter().chain([
+            "--min-tile",
+            "0,0",
+            "--max-tile",
+            "0,0",
+        ]));
+        assert_eq!(
+            region.unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
 }
