@@ -231,8 +231,8 @@ impl Builder<'_> {
         Ok(())
     }
 }
-/// Derived straight-alpha texels approximate additive-unlit color over black only.
-pub(super) fn derive_fire(
+/// Derive straight-alpha texels for the shared lit and unlit additive snapshots.
+pub(super) fn derive_additive_texture(
     mut texture: static_scene::StaticTexture,
 ) -> Result<static_scene::StaticTexture> {
     let image = crate::convert::decode_texture_rgba(
@@ -249,7 +249,7 @@ pub(super) fn derive_fire(
     texture.png_bytes = crate::convert::encode_texture_rgba_png(&rgba, &texture.name)?;
     ensure!(
         texture.png_bytes.len() <= static_scene::MAX_TEXTURE_BYTES,
-        "derived fire encoded byte limit exceeded"
+        "derived additive texture encoded byte limit exceeded"
     );
     Ok(texture)
 }

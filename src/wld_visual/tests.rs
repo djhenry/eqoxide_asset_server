@@ -1162,8 +1162,45 @@ fn snapshot_fire_black_is_transparent_and_sixteen_bit_samples_survive() {
     );
 }
 #[test]
+fn snapshot_lit_additive_uses_standard_pbr_blend_with_derived_coverage() {
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("sample.s3d");
+    archive(
+        &a,
+        vec![
+            ("sample.wld", model(false, 0x80000017, false)),
+            ("tex.png", png([128, 64, 0, 128])),
+        ],
+    );
+    let r = snapshot(&a, None).unwrap();
+    assert_eq!(
+        r.scene.materials[0].alpha_mode,
+        static_scene::StaticAlphaMode::Blend
+    );
+    assert_eq!(
+        r.report.materials[0].coverage,
+        "snapshot-additive-lit-alpha-approximation"
+    );
+    assert!(matches!(
+        r.recommended_material_policy.default,
+        static_scene::StaticSurfaceModel::Pbr { .. }
+    ));
+    assert!(r.recommended_material_policy.overrides.is_empty());
+    let rgba = image::load_from_memory(&r.scene.textures[0].png_bytes)
+        .unwrap()
+        .into_rgba16();
+    let pixel = rgba.get_pixel(0, 0).0;
+    assert_eq!(pixel[0], 65535);
+    assert_eq!(pixel[2], 0);
+    // The largest source RGB channel is 128, with 128/255 source opacity.
+    let expected_alpha =
+        (((128. / 255. + 0.055_f64) / 1.055).powf(2.4) * (128. / 255.) * 65535.).round() as i32;
+    assert!((i32::from(pixel[3]) - expected_alpha).abs() <= 1);
+}
+
+#[test]
 fn snapshot_refuses_other_additive_families_and_mode_changes_conversion_identity() {
-    let (_d, a, _) = fixture(0x80000017, false, 2.);
+    let (_d, a, _) = fixture(0x80000010, false, 2.);
     assert!(snapshot(&a, None).is_err());
     let (_d, a, o) = fixture(0x80000001, false, 2.);
     assert_ne!(
