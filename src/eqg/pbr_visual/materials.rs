@@ -6,6 +6,7 @@ use crate::static_scene::{StaticAlphaMode, StaticMaterial, StaticSurfaceModel};
 pub(super) const ALPHA_MPL_BASIC_A: &str = "Alpha_MPLBasicA.fx";
 pub(super) const ALPHA_MPL_BASIC_AT: &str = "Alpha_MPLBasicAT.fx";
 pub(super) const OPAQUE_MPL_BASIC: &str = "Opaque_MPLBasic.fx";
+const MPL_BUMP: &str = "Opaque_MPLBump.fx";
 pub(super) const MPL_BUMP_2UV: &str = "Opaque_MPLBump2UV.fx";
 const D: (&str, u32) = ("e_TextureDiffuse0", 2);
 const N: (&str, u32) = ("e_TextureNormal0", 2);
@@ -25,6 +26,7 @@ const ENVIRONMENT: &str = "e_TextureEnvironment";
 const CE1_ALPHA_REFERENCE: u8 = 16;
 pub(super) const CHROMA_MPL_BASIC_A: &str = "Chroma_MPLBasicA.fx";
 pub(super) const CHROMA_MPL_BASIC_AT: &str = "Chroma_MPLBasicAT.fx";
+pub(super) const CHROMA_MPL_BUMP_A: &str = "Chroma_MPLBumpA.fx";
 pub(super) const CHROMA_MPL_BUMP_AT: &str = "Chroma_MPLBumpAT.fx";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,7 +61,7 @@ pub(super) const GLOW: &str = "e_TextureGlow0";
 fn schema(shader: &str, property_count: usize) -> Result<&'static [(&'static str, u32)]> {
     Ok(match shader {
         "Opaque_MPLFull2UV.fx" => &[C, D, N, S],
-        "Opaque_MPLBump.fx" => &[C, D, N, CS],
+        MPL_BUMP => &[C, D, N, CS],
         MPL_BUMP_2UV | "Opaque_MPLGB2UV.fx" => &[C, D, N],
         OPAQUE_MPL_BASIC if property_count == 0 => &[],
         OPAQUE_MPL_BASIC | "Opaque_MaxC1.fx" | "Chroma_MaxC1.fx" | ALPHA_MPL_BASIC_A => &[D],
@@ -141,7 +143,7 @@ pub(super) fn tiled_schema(
                 ]);
             }
             (MPL_BUMP_2UV, 4) => return Ok(&[C, D, N, S]),
-            ("Opaque_MPLBump.fx", 5) => return Ok(&[C, D, N, CS, S]),
+            (MPL_BUMP, 5) => return Ok(&[C, D, N, CS, S]),
             (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),
             (ALPHA_MPL_BASIC_A, 3) => return Ok(&[D, F, S]),
             (CHROMA_MPL_BUMP_AT, 5) => return Ok(&[C, D, N, CS, S]),
@@ -149,10 +151,22 @@ pub(super) fn tiled_schema(
             _ => {}
         }
     }
+    // The packed q16 path uses the same UV0 diffuse reduction for these
+    // exact opaque forms. Model normal and coverage sampling stay unapplied.
+    if profile != TiledRigidMaterialProfile::Q32Direct {
+        match shader {
+            MPL_BUMP if property_count == 3 => return Ok(&[C, D, CS]),
+            "Opaque_MaxCB1.fx" | "Opaque_MaxCBS1.fx" => return schema(shader, property_count),
+            _ => {}
+        }
+    }
     let extended_materials = profile != TiledRigidMaterialProfile::Q16Direct;
     Ok(match shader {
+        CHROMA_MPL_BUMP_A if profile == TiledRigidMaterialProfile::Q16Groups => {
+            schema(CHROMA_MPL_BUMP_AT, property_count)?
+        }
         MPL_BUMP_2UV if extended_materials && property_count == 2 => &[D, N],
-        "Opaque_MPLBump.fx" | MPL_BUMP_2UV | CHROMA_MPL_BASIC_AT => schema(shader, property_count)?,
+        MPL_BUMP | MPL_BUMP_2UV | CHROMA_MPL_BASIC_AT => schema(shader, property_count)?,
         OPAQUE_MPL_BASIC | "Opaque_MPLSB.fx" | WATERFALL | ALPHA_MPL_BASIC_A
         | CHROMA_MPL_BUMP_AT
             if extended_materials =>
@@ -218,7 +232,7 @@ pub(super) fn material(name: String, shader: &str, texture_index: Option<usize>)
         CHROMA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT => StaticAlphaMode::Mask {
             cutoff: 96.0 / 255.0,
         },
-        CHROMA_MPL_BUMP_AT => StaticAlphaMode::Mask {
+        CHROMA_MPL_BUMP_A | CHROMA_MPL_BUMP_AT => StaticAlphaMode::Mask {
             cutoff: 48.0 / 255.0,
         },
         _ => StaticAlphaMode::Opaque,

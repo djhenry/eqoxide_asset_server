@@ -561,8 +561,13 @@ the same glTF world axes and editable lighting as the terrain.
 The q16 direct-only profile handles unskinned EQGM v3 with the
 `Opaque_MPLBump.fx`, `Opaque_MPLBump2UV.fx` and `Chroma_MPLBasicAT.fx`
 material schemas. It uses UV0 diffuse RGBA and packed vertex alpha for
-the cutout material. Coverage and normal-map operands resolve locally
-but are left unapplied on models. This direct-placement option handles
+the cutout material. The q16 profiles also accept the exact
+`Opaque_MPLBump.fx` form with diffuse, coverage and coverage scale but no
+normal property. They accept `Opaque_MaxCB1.fx` with diffuse and normal,
+and `Opaque_MaxCBS1.fx` with those textures and finite shininess. These
+opaque variants use the same rough nonmetal UV0 material. Coverage and
+normal-map operands resolve locally but are left unapplied on models.
+This direct-placement option handles
 section A models. Animation, effects and collision are outside its
 scope. Missing required
 models and unsupported material or transform data fail the bake. The
@@ -606,7 +611,9 @@ texture and vertex alpha. The standard material omits the native
 doubling and clamp.
 
 The group profile reuses the binary EQG `Chroma_MPLBumpAT.fx`
-reduction. The output is UV0 diffuse with white vertex color carrying
+reduction. The exact `Chroma_MPLBumpA.fx` variant uses the same native
+chroma pass and validation in q16 group previews. The output is UV0
+diffuse with white vertex color carrying
 packed alpha and a MASK cutoff of 48/255. The bake requires alpha of
 at least 96 at each referenced vertex, finite scaled UVs, and opaque
 coverage alpha. Coverage may be a single legacy BC3 DDS level or a
