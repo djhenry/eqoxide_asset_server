@@ -237,14 +237,17 @@ pub(super) fn resolve_tiled_rigid_material(
             "static lava preview requires identical diffuse members"
         );
     }
-    let bump_cutout = shader == materials::CHROMA_MPL_BUMP_AT;
+    let bump_cutout = matches!(
+        shader,
+        materials::CHROMA_MPL_BUMP_A | materials::CHROMA_MPL_BUMP_AT
+    );
     if bump_cutout {
         let scale = properties
             .iter()
             .find(|property| property.name == "e_fCoverageScale0")
-            .context("missing MPLBumpAT coverage scale")?;
+            .with_context(|| format!("missing {shader} coverage scale"))?;
         let scale = f32::from_bits(scale.value_word);
-        ensure!(scale.is_finite(), "nonfinite MPLBumpAT coverage scale");
+        ensure!(scale.is_finite(), "nonfinite {shader} coverage scale");
         validate_bump_vertices(&mesh.vertices, indices, scale)?;
     }
     let mut diffuse = None;
@@ -279,14 +282,14 @@ pub(super) fn resolve_tiled_rigid_material(
     }
     Ok(TiledRigidMaterial {
         material: materials::material(name.to_owned(), shader, diffuse),
-        mesh_vertex_alpha: matches!(
-            shader,
-            materials::CHROMA_MPL_BUMP_AT
-                | materials::CHROMA_MPL_BASIC_A
-                | materials::CHROMA_MPL_BASIC_AT
-                | materials::ALPHA_MPL_BASIC_A
-                | materials::ALPHA_MPL_BASIC_AT
-        ),
+        mesh_vertex_alpha: bump_cutout
+            || matches!(
+                shader,
+                materials::CHROMA_MPL_BASIC_A
+                    | materials::CHROMA_MPL_BASIC_AT
+                    | materials::ALPHA_MPL_BASIC_A
+                    | materials::ALPHA_MPL_BASIC_AT
+            ),
         surface: materials::surface(shader, &properties)?,
         static_lava,
     })

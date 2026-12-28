@@ -1522,6 +1522,19 @@ fn selected_source_assembly_checks_identity_caps_before_member_reads() {
 
 mod environment_cube;
 
+fn tiled_model_with_finite_scalars(shader: &str, props: &[(&str, u32)]) -> Vec<u8> {
+    let mut bytes = model(shader, props, false);
+    let strings = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let value_offset = 28 + strings + 16 + 8;
+    for (ordinal, &(_, kind)) in props.iter().enumerate() {
+        if kind == 0 {
+            let begin = value_offset + ordinal * 12;
+            bytes[begin..begin + 4].copy_from_slice(&12.0f32.to_le_bytes());
+        }
+    }
+    bytes
+}
+
 #[test]
 fn tiled_groups_accept_exact_mpl_materials() {
     const D: (&str, u32) = ("e_TextureDiffuse0", 2);
@@ -1546,21 +1559,9 @@ fn tiled_groups_accept_exact_mpl_materials() {
         ("Alpha_MPLBasicAT.fx", &[D], StaticAlphaMode::Blend),
     ];
     let limits = EqgPbrLimits::default();
-    let source_bytes = |shader, props: &[(&str, u32)]| {
-        let mut bytes = model(shader, props, false);
-        let strings = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-        let value_offset = 28 + strings + 16 + 8;
-        for (ordinal, &(_, kind)) in props.iter().enumerate() {
-            if kind == 0 {
-                let begin = value_offset + ordinal * 12;
-                bytes[begin..begin + 4].copy_from_slice(&12.0f32.to_le_bytes());
-            }
-        }
-        bytes
-    };
 
     for &(shader, props, alpha) in cases {
-        let bytes = source_bytes(shader, props);
+        let bytes = tiled_model_with_finite_scalars(shader, props);
         let source = libeq_eqg::mesh::parse(&bytes).unwrap();
         let mut roles = Vec::new();
         let resolved = resolve_tiled_rigid_material(
@@ -1612,7 +1613,7 @@ fn tiled_groups_accept_exact_mpl_materials() {
 
         let mut wrong = props.to_vec();
         wrong[0] = ("e_TextureUnused0", 2);
-        let bytes = source_bytes(shader, &wrong);
+        let bytes = tiled_model_with_finite_scalars(shader, &wrong);
         let source = libeq_eqg::mesh::parse(&bytes).unwrap();
         assert!(resolve_tiled_rigid_material(
             &source,
@@ -1621,6 +1622,73 @@ fn tiled_groups_accept_exact_mpl_materials() {
             &limits,
             TiledRigidMaterialProfile::Q16Groups,
             |_, _, _| { panic!("invalid properties must not load a texture") }
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn tiled_q16_accepts_exact_opaque_model_variants() {
+    let diffuse = ("e_TextureDiffuse0", 2);
+    let normal = ("e_TextureNormal0", 2);
+    let coverage = ("e_TextureCoverage0", 2);
+    let coverage_scale = ("e_fCoverageScale0", 0);
+    let shininess = ("e_fShininess0", 0);
+    let cases: &[(&str, &[(&str, u32)], &[TextureRole])] = &[
+        (
+            "Opaque_MPLBump.fx",
+            &[coverage, diffuse, coverage_scale],
+            &[TextureRole::Coverage, TextureRole::Diffuse],
+        ),
+        (
+            "Opaque_MaxCB1.fx",
+            &[diffuse, normal],
+            &[TextureRole::Diffuse, TextureRole::Normal],
+        ),
+        (
+            "Opaque_MaxCBS1.fx",
+            &[diffuse, normal, shininess],
+            &[TextureRole::Diffuse, TextureRole::Normal],
+        ),
+    ];
+    let limits = EqgPbrLimits::default();
+    for &(shader, properties, expected_roles) in cases {
+        let bytes = tiled_model_with_finite_scalars(shader, properties);
+        let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+        for profile in [
+            TiledRigidMaterialProfile::Q16Direct,
+            TiledRigidMaterialProfile::Q16Groups,
+        ] {
+            let mut roles = Vec::new();
+            let resolved = resolve_tiled_rigid_material(
+                &source,
+                0,
+                &[0, 1, 2],
+                &limits,
+                profile,
+                |role, _, opaque| {
+                    assert!(!opaque);
+                    roles.push(role);
+                    Ok((role == TextureRole::Diffuse).then_some(7))
+                },
+            )
+            .unwrap();
+            assert_eq!(roles, expected_roles);
+            assert_eq!(resolved.material.alpha_mode, StaticAlphaMode::Opaque);
+            assert_eq!(resolved.material.texture_index, Some(7));
+            assert!(!resolved.mesh_vertex_alpha);
+        }
+        let mut altered = properties.to_vec();
+        altered[0].0 = "e_TextureUnexpected0";
+        let bytes = tiled_model_with_finite_scalars(shader, &altered);
+        let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+        assert!(resolve_tiled_rigid_material(
+            &source,
+            0,
+            &[0, 1, 2],
+            &limits,
+            TiledRigidMaterialProfile::Q16Groups,
+            |_, _, _| panic!("incorrect property set must fail before binding resources"),
         )
         .is_err());
     }
