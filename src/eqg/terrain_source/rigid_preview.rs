@@ -8,6 +8,7 @@ use super::{
     tog_placements, PlacementName, PreviewBakeStats,
 };
 use crate::{
+    convert::{decode_texture_rgba, TextureDecodeProfile},
     eqg::{
         archive::{charge, Archive, ArchiveLimits},
         pbr_visual::{
@@ -17,13 +18,18 @@ use crate::{
         static_scene::exact_face_cross,
         surface::{self, RenderReference},
     },
-    source_material::{decode_static_texture_checked, TextureDecodePolicy},
+    source_material::{
+        decode_static_texture_checked, encode_static_texture, linear_to_srgb, srgb_to_linear,
+        TextureDecodePolicy,
+    },
     static_scene::{
-        StaticInstance, StaticMaterialPolicy, StaticMesh, StaticPrimitive, StaticScene,
+        StaticEmission, StaticInstance, StaticMaterialPolicy, StaticMesh, StaticPrimitive,
+        StaticScene, MAX_TEXTURE_BYTES,
     },
 };
 use anyhow::{bail, ensure, Context, Result};
 use glam::DVec3;
+use image::DynamicImage;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,7 +86,7 @@ pub(super) fn append_models(
     options: RigidPreviewOptions<'_>,
     scene: &mut StaticScene,
     preview_stats: &mut PreviewBakeStats,
-) -> Result<StaticMaterialPolicy> {
+) -> Result<(StaticMaterialPolicy, BTreeMap<usize, StaticEmission>)> {
     let limits = EqgPbrLimits::default();
     let world_vertices = scene
         .instances
@@ -99,6 +105,8 @@ pub(super) fn append_models(
         budget: Budget::default(),
         stats: DirectModelBakeStats::default(),
         textures: BTreeMap::new(),
+        emissive_textures: BTreeMap::new(),
+        emission: BTreeMap::new(),
         opaque_alpha: BTreeMap::new(),
         models: BTreeMap::new(),
         material_policy: StaticMaterialPolicy::default(),
@@ -121,7 +129,7 @@ pub(super) fn append_models(
     if let Some(provider) = bake.texture_provider {
         preview_stats.model_texture_provider = provider.finish()?;
     }
-    Ok(bake.material_policy)
+    Ok((bake.material_policy, bake.emission))
 }
 
 struct RigidBake<'a> {
@@ -132,6 +140,8 @@ struct RigidBake<'a> {
     budget: Budget,
     stats: DirectModelBakeStats,
     textures: BTreeMap<String, usize>,
+    emissive_textures: BTreeMap<(usize, String), usize>,
+    emission: BTreeMap<usize, StaticEmission>,
     opaque_alpha: BTreeMap<OpaqueAlphaFormats, BTreeSet<String>>,
     models: BTreeMap<String, (usize, usize)>,
     material_policy: StaticMaterialPolicy,
@@ -360,6 +370,24 @@ impl RigidBake<'_> {
                     .overrides
                     .insert(material_index, resolved.surface);
             }
+            if let Some(glow) = resolved.glow {
+                let diffuse_index = resolved
+                    .material
+                    .texture_index
+                    .context("missing glow diffuse texture")?;
+                let texture_index = self
+                    .resolve_emissive_texture(diffuse_index, glow)
+                    .with_context(|| {
+                        format!("model material ordinal {ordinal} emissive texture")
+                    })?;
+                self.emission.insert(
+                    material_index,
+                    StaticEmission {
+                        factor: [1.; 3],
+                        texture_index: Some(texture_index),
+                    },
+                );
+            }
             self.scene.materials.push(resolved.material);
             if resolved.static_lava {
                 *self.stats.static_lava_materials.get_or_insert(0) += 1;
@@ -401,12 +429,12 @@ impl RigidBake<'_> {
         name: &str,
         require_opaque_alpha: bool,
     ) -> Result<Option<usize>> {
-        let (archive, exact) = if let Some(provider) = &mut self.texture_provider {
-            provider.resolve(self.archive, name, self.limits.max_name_bytes)?
-        } else {
-            let (exact, _) = self.archive.exact(name, self.limits.max_name_bytes)?;
-            (&mut *self.archive, exact)
-        };
+        let (archive, exact) = texture_source(
+            &mut self.texture_provider,
+            self.archive,
+            name,
+            self.limits.max_name_bytes,
+        )?;
         if require_opaque_alpha {
             let formats = if self.material_profile == TiledRigidMaterialProfile::Q32Direct
                 && role == TextureRole::Coverage
@@ -445,17 +473,7 @@ impl RigidBake<'_> {
             &exact,
             &bytes,
             TextureDecodePolicy::PreserveRgba,
-            |image| {
-                charge(
-                    &mut self.budget.decoded_pixel_bytes,
-                    (image.width() as usize)
-                        .checked_mul(image.height() as usize)
-                        .and_then(|pixels| pixels.checked_mul(8))
-                        .context("rigid model pixel work overflow")?,
-                    self.limits.max_decoded_pixel_bytes,
-                    "rigid model decoded pixel work",
-                )
-            },
+            |image| charge_image_work(&mut self.budget, image, 1, self.limits),
         )?;
         charge(
             &mut self.budget.png_bytes,
@@ -468,4 +486,104 @@ impl RigidBake<'_> {
         self.textures.insert(exact, index);
         Ok(Some(index))
     }
+
+    fn resolve_emissive_texture(&mut self, diffuse_index: usize, name: &str) -> Result<usize> {
+        let (archive, exact) = texture_source(
+            &mut self.texture_provider,
+            self.archive,
+            name,
+            self.limits.max_name_bytes,
+        )?;
+        let key = (diffuse_index, exact);
+        if let Some(&index) = self.emissive_textures.get(&key) {
+            return Ok(index);
+        }
+
+        let glow = decode_texture_rgba(
+            &archive.read(&key.1, self.limits.max_member_bytes)?,
+            TextureDecodePolicy::PreserveRgba,
+            &key.1,
+            TextureDecodeProfile::Static,
+        )?;
+        charge_image_work(&mut self.budget, &glow, 1, self.limits)?;
+        let diffuse_texture = &self.scene.textures[diffuse_index];
+        let diffuse = decode_texture_rgba(
+            &diffuse_texture.png_bytes,
+            TextureDecodePolicy::PreserveRgba,
+            &diffuse_texture.name,
+            TextureDecodeProfile::Static,
+        )?;
+        // Charge the diffuse decode and derived image work separately.
+        charge_image_work(&mut self.budget, &diffuse, 2, self.limits)?;
+        let emission = bake_glow(diffuse, glow)?;
+        let texture = encode_static_texture(
+            format!("{} + {} emission", diffuse_texture.name, key.1),
+            &emission,
+        )?;
+        charge(
+            &mut self.budget.png_bytes,
+            texture.png_bytes.len(),
+            self.limits.max_normalized_png_bytes,
+            "rigid model PNG byte",
+        )?;
+        let index = self.scene.textures.len();
+        self.scene.textures.push(texture);
+        self.emissive_textures.insert(key, index);
+        Ok(index)
+    }
+}
+
+fn texture_source<'a>(
+    provider: &'a mut Option<ModelTextureProvider>,
+    archive: &'a mut Archive,
+    name: &str,
+    max_name_bytes: usize,
+) -> Result<(&'a mut Archive, String)> {
+    if let Some(provider) = provider {
+        provider.resolve(archive, name, max_name_bytes)
+    } else {
+        let (exact, _) = archive.exact(name, max_name_bytes)?;
+        Ok((archive, exact))
+    }
+}
+
+fn charge_image_work(
+    budget: &mut Budget,
+    image: &DynamicImage,
+    image_count: usize,
+    limits: &EqgPbrLimits,
+) -> Result<()> {
+    charge(
+        &mut budget.decoded_pixel_bytes,
+        (image.width() as usize)
+            .checked_mul(image.height() as usize)
+            .and_then(|pixels| pixels.checked_mul(8 * image_count))
+            .context("rigid model pixel work overflow")?,
+        limits.max_decoded_pixel_bytes,
+        "rigid model decoded pixel work",
+    )
+}
+
+/// Approximate the source glow term with a base-level RGB product on shared UV0.
+/// Core glTF samples emission as sRGB and ignores its alpha.
+fn bake_glow(diffuse: DynamicImage, glow: DynamicImage) -> Result<DynamicImage> {
+    ensure!(
+        diffuse.width() == glow.width() && diffuse.height() == glow.height(),
+        "tiled glow requires diffuse and glow images of the same dimensions"
+    );
+    ensure!(
+        u64::from(diffuse.width()) * u64::from(diffuse.height()) * 8 <= MAX_TEXTURE_BYTES as u64,
+        "tiled glow decoded allocation exceeds static limit"
+    );
+    let mut emission = diffuse.into_rgba16();
+    let glow = glow.into_rgba16();
+    let linear = |sample| srgb_to_linear(f64::from(sample) / f64::from(u16::MAX));
+    for (color, glow) in emission.pixels_mut().zip(glow.pixels()) {
+        for (color, glow) in color.0[..3].iter_mut().zip(glow.0[..3].iter().copied()) {
+            *color = (linear_to_srgb(linear(*color) * linear(glow)) * f64::from(u16::MAX)).round()
+                as u16;
+        }
+        color.0[3] = u16::MAX;
+    }
+    Ok(DynamicImage::ImageRgba16(emission))
 }

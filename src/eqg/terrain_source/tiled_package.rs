@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use serde::Serialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{fs, path::Path};
 
 #[derive(Debug, Serialize)]
 pub struct TerrainScenePackageReport<T> {
@@ -203,7 +203,7 @@ fn publish_package<T>(
         &visual.material_policy,
         visual.material_profile,
         StaticPbrBindings {
-            emission: &BTreeMap::new(),
+            emission: &visual.emission,
             normal_textures: &visual.normal_textures,
         },
         &bake_revision,

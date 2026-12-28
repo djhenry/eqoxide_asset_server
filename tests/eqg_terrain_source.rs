@@ -3455,28 +3455,39 @@ fn dat_v21_with_preview_placements(tile: [i32; 2], names: &[&str], group: &[u8])
 }
 
 fn authored_preview_cutout() -> Vec<u8> {
-    let mut strings = Vec::new();
-    let offsets: Vec<_> = [
+    authored_preview_model(
         "Test cutout",
         "Chroma_MPLBasicAT.fx",
-        "e_TextureDiffuse0",
-        "paint.dds",
-    ]
-    .iter()
-    .map(|value| {
+        &[("e_TextureDiffuse0", "paint.dds")],
+    )
+}
+
+fn authored_preview_model(name: &str, shader: &str, textures: &[(&str, &str)]) -> Vec<u8> {
+    let mut strings = Vec::new();
+    let mut push_string = |value: &str| {
         let offset = strings.len() as u32;
         strings.extend(value.as_bytes());
         strings.push(0);
         offset
-    })
-    .collect();
+    };
+    let name = push_string(name);
+    let shader = push_string(shader);
+    let texture_offsets: Vec<_> = textures
+        .iter()
+        .map(|(property, member)| (push_string(property), push_string(member)))
+        .collect();
     let mut model = b"EQGM".to_vec();
     for value in [3, strings.len() as u32, 1, 3, 3, 0] {
         model.extend(value.to_le_bytes());
     }
     model.extend(strings);
-    for value in [73, offsets[0], offsets[1], 1, offsets[2], 2, offsets[3]] {
+    for value in [73, name, shader, textures.len() as u32] {
         model.extend(value.to_le_bytes());
+    }
+    for (property, member) in texture_offsets {
+        for value in [property, 2, member] {
+            model.extend(value.to_le_bytes());
+        }
     }
     for (point, color, uv) in [
         ([1.0f32, 2., 3.], 0x80313233u32, [0.25f32, 0.5]),
@@ -3497,6 +3508,132 @@ fn authored_preview_cutout() -> Vec<u8> {
         }
     }
     model
+}
+
+#[test]
+fn q16_packages_bake_a_shared_editable_glow_texture() {
+    use eqoxide_asset_server::{
+        cas::Cas,
+        eqg::terrain_source::{bake_q16_archive_scene_package_53rz, Q16PreviewOptions},
+        manifest::ManifestStore,
+    };
+
+    let tile = [100_000, 100_000];
+    let dat = dat_v21_with_preview_placements(tile, &["Lantern", "Beacon"], b"NoGroup");
+    let ground = ecosystem(&[("Ground", "cover.dds")]);
+    let diffuse = [[128, 255, 64, 0], [128, 17, 255, 93]];
+    let paint = rgba32_dds(2, 1, &diffuse);
+    let glow = rgba32_dds(2, 1, &[[128, 0, 255, 255], [255, 128, 64, 0]]);
+    let model = authored_preview_model(
+        "Test glow",
+        "Opaque_MaxCG1.fx",
+        &[
+            ("e_TextureGlow0", "glow.dds"),
+            ("e_TextureDiffuse0", "paint.dds"),
+        ],
+    );
+    let cover = solid_bc1(0xffff);
+    let fixture = |glow: &[u8]| {
+        archive(&[
+            ("Project.zon", PROJECT_Q16),
+            ("Custom.dat", &dat),
+            ("Ground.eco", ground.as_bytes()),
+            ("cover.dds", &cover),
+            ("dust.dds", &cover),
+            ("wind.dds", b"bound terrain normal"),
+            ("Lantern.mod", &model),
+            ("Beacon.mod", &model),
+            ("paint.dds", &paint),
+            ("Glow.dds", glow),
+        ])
+    };
+    let (temp, path) = fixture(&glow);
+    let store = temp.path().join("offline");
+    let bake = |path: &std::path::Path| {
+        bake_q16_archive_scene_package_53rz(
+            path,
+            "Project.zon",
+            "authored",
+            17,
+            Q16PreviewOptions {
+                include_direct_models: true,
+                ..Default::default()
+            },
+            &store,
+        )
+    };
+    let report = bake(&path).unwrap();
+    assert_bound_package(&store, &report);
+    let manifests = ManifestStore::new(&store);
+    let manifest = manifests.load_latest("zone/authored").unwrap();
+    assert!(manifest
+        .requirements
+        .capabilities
+        .iter()
+        .any(|cap| cap == "pbr-emission-v1"));
+    let file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "visual.glb")
+        .unwrap();
+    let cas = Cas::new(&store);
+    let bytes: Vec<_> = file
+        .chunks
+        .iter()
+        .flat_map(|hash| cas.get(hash).unwrap())
+        .collect();
+    let (scene, buffers, _) = gltf::import_slice(&bytes).unwrap();
+    let materials: Vec<_> = scene
+        .materials()
+        .filter(|row| row.name() == Some("Test glow"))
+        .collect();
+    assert_eq!(materials.len(), 2);
+    let mut derived = None;
+    for material in materials {
+        assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Opaque);
+        assert_eq!(material.emissive_factor(), [1.; 3]);
+        let base = material
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .unwrap();
+        let emissive = material.emissive_texture().unwrap();
+        assert_eq!(base.tex_coord(), 0);
+        assert_eq!(emissive.tex_coord(), 0);
+        assert_ne!(base.texture().index(), emissive.texture().index());
+        let index = emissive.texture().index();
+        assert_eq!(*derived.get_or_insert(index), index);
+        let decode = |texture: gltf::Texture<'_>| {
+            let gltf::image::Source::View { view, .. } = texture.source().source() else {
+                panic!("expected embedded PNG");
+            };
+            let data =
+                &buffers[view.buffer().index()].0[view.offset()..view.offset() + view.length()];
+            image::load_from_memory(data).unwrap()
+        };
+        assert_eq!(
+            decode(base.texture())
+                .into_rgba8()
+                .pixels()
+                .map(|pixel| pixel.0)
+                .collect::<Vec<_>>(),
+            diffuse
+        );
+        let image::DynamicImage::ImageRgba16(emitted) = decode(emissive.texture()) else {
+            panic!("expected 16-bit emissive PNG");
+        };
+        assert_eq!(
+            emitted.pixels().map(|pixel| pixel.0).collect::<Vec<_>>(),
+            [[15665, 0, 16448, 65535], [32896, 1025, 16448, 65535]]
+        );
+    }
+
+    let (_temp, mismatched) = fixture(&rgba32_dds(1, 1, &[[255; 4]]));
+    let error = bake(&mismatched).unwrap_err();
+    assert!(format!("{error:#}").contains("diffuse and glow images of the same dimensions"));
+    assert_eq!(
+        manifests.load_latest("zone/authored").unwrap().revision,
+        report.manifest_revision
+    );
 }
 
 #[test]

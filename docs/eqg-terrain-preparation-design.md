@@ -118,8 +118,8 @@ This mode uses per-tile textures with a total budget of 1,024 visible
 q16 tiles or 512 visible q32 tiles. Both profiles allow up to 1,048,576
 texture sample sites across the project and apply the regional work
 limits to each batch. Arcstone and Feerrott2 fit at texture side 48.
-Steppes terrain fits at side 32. If the sample budget is exceeded,
-choose a smaller texture side.
+Steppes fits at side 32 with direct models, group children and named
+water. If the sample budget is exceeded, choose a smaller texture side.
 The exporter checks the 128 MiB GLB size limit before replacing the
 output. The JSON report lists the batch bounds, and its boundary
 counters sum the per-batch diagnostics. A boundary shared by batches
@@ -567,13 +567,21 @@ normal property. They accept `Opaque_MaxCB1.fx` with diffuse and normal,
 and `Opaque_MaxCBS1.fx` with those textures and finite shininess. These
 opaque variants use the same rough nonmetal UV0 material. Coverage and
 normal-map operands resolve locally but are left unapplied on models.
-This direct-placement option handles
-section A models. Animation, effects and collision are outside its
-scope. Missing required
-models and unsupported material or transform data fail the bake. The
-report counts unique and instanced triangles separately and records
-omitted sentinel and exact zero-area faces. Without the option, the
-command emits the terrain preview alone. The q32 direct profile uses
+This static preview includes section A models. The package command
+can also include collision candidates.
+
+The q16 `Opaque_MaxCG1.fx` profile accepts diffuse and glow images with
+the same dimensions. The original diffuse is the editable base color.
+The bake multiplies their decoded RGB in linear color space and encodes
+the product as a 16-bit sRGB emissive texture on UV0. Glow alpha is
+unused by the opaque material. The viewer filters the baked product of
+the base-level texels, which approximates the source's separately
+filtered inputs. Both texture bindings are core glTF. The GLB declares
+the existing `pbr-emission-v1` reader capability.
+
+Missing required models and unsupported material or transform data fail
+the bake. The report counts unique and instanced triangles separately and
+records omitted sentinel and exact zero-area faces. The q32 direct profile uses
 the extended material schemas described below for the group profile,
 plus the exact shininess and optional fallback variants found in
 Arcstone's bump, cutout and blended materials. These variants use the

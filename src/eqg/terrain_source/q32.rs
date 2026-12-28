@@ -6,7 +6,7 @@ use super::{
     Archive, ArchiveLimits, Q16ModelTextureProvider, SourceDiagnostic, TerrainPreviewSelection,
     TerrainTextureOptions, TerrainVisualPreview,
 };
-use crate::{eqg::pbr_visual::TiledRigidMaterialProfile, static_scene::StaticMaterialPolicy};
+use crate::eqg::pbr_visual::TiledRigidMaterialProfile;
 use anyhow::ensure;
 use std::path::Path;
 
@@ -117,7 +117,7 @@ pub(super) fn build_source_preview(
     } else {
         build_preview_scene(terrain, limits, region, side, archive, options.textures)?
     };
-    let material_policy = if options.include_direct_models {
+    let (material_policy, emission) = if options.include_direct_models {
         append_models(
             tiles,
             source.metadata.tile_width,
@@ -133,7 +133,7 @@ pub(super) fn build_source_preview(
             &mut stats,
         )?
     } else {
-        StaticMaterialPolicy::default()
+        Default::default()
     };
     let material_profile = preview_material_profile(&scene);
     let mut revision = blake3::Hasher::new();
@@ -161,6 +161,7 @@ pub(super) fn build_source_preview(
         material_profile,
         bake_revision: revision.finalize().to_hex().to_string(),
         stats,
+        emission,
         normal_textures,
     })
 }
