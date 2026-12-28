@@ -120,9 +120,11 @@ layout as q32. A bake that exceeds the whole-project preview budget fails
 before it changes the store.
 
 For larger q16 zones, use `--partition-whole-project` in place of
-`--whole-project`. The partitioned mode uses per-tile textures and the shared
-limits of 512 visible tiles and 1,048,576 terrain texture sample sites.
-Feerrott2 fits at `--texture-side 48`. Placements and water use the full
+`--whole-project`. The partitioned mode uses per-tile textures and allows
+up to 1,024 visible q16 tiles and 1,048,576 terrain texture sample sites.
+Feerrott2 fits at `--texture-side 48`. Steppes terrain and named water fit at
+side 32 with `--include-named-water-sheets`. Steppes model placements need
+additional material support. Selected placements and water use the full
 project bounds and the collision component covers the same project in one
 GLB.
 

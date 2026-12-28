@@ -4325,4 +4325,22 @@ fn whole_q16_preview_uses_dat_bounds_and_preserves_region_budgets() {
         .unwrap_err()
         .to_string()
         .contains("whole-project terrain texel budget exceeded"));
+
+    let larger_tiles: Vec<_> = (0..513)
+        .map(|i| ([100_000 + i / 24, 100_000 + i % 24], None))
+        .collect();
+    let (temp, path) = fixture(&larger_tiles);
+    let store = temp.path().join("offline");
+    let package = bake_q16_archive_partitioned_scene_package_53rz(
+        &path,
+        "Project.zon",
+        "authored",
+        17,
+        Q16PreviewOptions::default(),
+        &store,
+    )
+    .unwrap();
+    assert_bound_package(&store, &package);
+    assert_eq!(package.visual.emitted_tiles, 513);
+    assert_eq!(package.collision.collision_tiles, 513);
 }

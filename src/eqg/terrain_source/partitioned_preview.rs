@@ -9,7 +9,8 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
 
-const MAX_WHOLE_TILES: usize = 512;
+const MAX_WHOLE_Q16_TILES: usize = 1024;
+const MAX_WHOLE_Q32_TILES: usize = 512;
 const MAX_WHOLE_TEXELS: usize = 1024 * 1024;
 
 pub(super) fn bake<const Q: usize, const SIDE: usize, const NODES: usize>(
@@ -33,6 +34,13 @@ pub(super) fn bake<const Q: usize, const SIDE: usize, const NODES: usize>(
         "terrain preview grid side must be in 17..=512"
     );
     let texels_per_tile = (side as usize).pow(2);
+    // A q16 tile has 289 lattice vertices, and a q32 tile has 1,089.
+    // Doubling the q16 tile limit stays below the q32 geometry budget.
+    let whole_tile_limit = if Q == 16 {
+        MAX_WHOLE_Q16_TILES
+    } else {
+        MAX_WHOLE_Q32_TILES
+    };
     let mut visible = Vec::new();
     for tile in source
         .prepared
@@ -40,7 +48,7 @@ pub(super) fn bake<const Q: usize, const SIDE: usize, const NODES: usize>(
         .filter(|tile| !tile.triangles().is_empty())
     {
         ensure!(
-            visible.len() < MAX_WHOLE_TILES,
+            visible.len() < whole_tile_limit,
             "whole-project terrain tile budget exceeded"
         );
         ensure!(
