@@ -11,10 +11,14 @@ use crate::{
         publish_local_scene_package, DescriptorLimits, LocalCollisionArtifact,
     },
     wld_associated_terrain::{
-        normalize_associated_wld_terrain, WldAssociatedTerrainInput, WldAssociatedTerrainLimits,
-        WldRegionOwnerBinding,
+        normalize_associated_wld_terrain, validate_association_profile, WldAssociatedTerrainInput,
+        WldAssociatedTerrainLimits, WldRegionOwnerBinding,
     },
-    wld_visual::{load_wld_visual_with_terrain, WldVisualLimits, WldVisualMode, WldVisualReport},
+    wld_association::{inspect_wld_terrain_associations, AssociationStatus},
+    wld_visual::{
+        inspect_main_wld, load_wld_visual_with_terrain, WldVisualLimits, WldVisualMode,
+        WldVisualReport,
+    },
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -35,6 +39,43 @@ pub struct WldPackageTerrainBindings {
 pub struct WldPackageRegionOwner {
     pub region_slot: usize,
     pub owner_id: String,
+}
+
+/// Create editable bindings using caller-chosen owner names scoped to one WLD member digest.
+pub fn inspect_wld_package_terrain_bindings(
+    archive: &Path,
+    owner_prefix: &str,
+) -> Result<WldPackageTerrainBindings> {
+    ensure!(token(owner_prefix), "invalid terrain owner prefix");
+    let limits = WldAssociatedTerrainLimits::default();
+    inspect_main_wld(archive, |document, wld_blake3| {
+        let report = inspect_wld_terrain_associations(document, limits.inspection, None)?;
+        let required = validate_association_profile(&report, || Ok(()))?;
+        ensure!(
+            required <= limits.binding.bindings,
+            "terrain binding count exceeds limit"
+        );
+        let required = usize::try_from(required)?;
+        let mut bindings = Vec::new();
+        bindings
+            .try_reserve_exact(required)
+            .context("reserve terrain bindings")?;
+        for region in report.regions {
+            if matches!(region.association, AssociationStatus::ResolvedModern { .. }) {
+                let owner_id = format!("{owner_prefix}-{}", region.slot);
+                ensure!(token(&owner_id), "terrain owner ID exceeds token limit");
+                bindings.push(WldPackageRegionOwner {
+                    region_slot: usize::try_from(region.slot)?,
+                    owner_id,
+                });
+            }
+        }
+        ensure!(bindings.len() == required, "terrain binding count mismatch");
+        Ok(WldPackageTerrainBindings {
+            wld_blake3,
+            bindings,
+        })
+    })
 }
 
 #[derive(Debug, Serialize)]

@@ -129,6 +129,9 @@ GLB.
 ## WLD inspection package
 
 ```sh
+cargo run --locked --example wld_terrain_bindings -- \
+  --owner-prefix ZONE-terrain MAIN.s3d > OWNERS.json
+
 cargo run --locked --example wld_scene_package -- \
   --zone ZONE --objects-archive OBJECTS.s3d \
   --terrain-bindings OWNERS.json MAIN.s3d LOCAL_INSPECTION_STORE
@@ -139,13 +142,12 @@ The optional object archive supplies the visual placement definitions. Use
 `--preview-snapshot` for the explicit static approximations supported by
 `wld_pbr_zone`.
 
-For a paired package, the bindings file identifies the exact main terrain WLD
-member by its lowercase BLAKE3 digest. Find that digest in
-`conversion.sources[0].wld_blake3` from `wld_pbr_zone --inspect`.
-The `bindings` array contains `region_slot` and `owner_id` for each resolved
-modern Region association, in document order. Region slots are zero-based
-document positions. Owner IDs are explicit lowercase tokens chosen by the
-caller.
+The bindings command inspects only the main terrain WLD member and applies
+the same Region association checks as the package baker. It writes the member's
+BLAKE3 digest and one `region_slot` and `owner_id` pair per resolved modern
+Region, in document order. Owner IDs use the caller's prefix and the zero-based
+Region slot. They identify terrain within this source-bound package. You can
+edit the owner IDs before baking and keep the slots and digest as generated.
 
 The collision component contains candidates from the bound Region terrain.
 Actor collision and source query-frame declarations are outside this
