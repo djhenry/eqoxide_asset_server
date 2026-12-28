@@ -215,48 +215,8 @@ pub fn normalize_associated_wld_terrain(
     budget.charge(B::WorkUnits, 1)?;
     let association_report =
         inspect_wld_terrain_associations(input.document, limits.inspection, None)?;
-    let header = association_report.header;
-    if header.stored_region_count_gate != StoredRegionCountGate::Nonzero
-        || header.region_count_agreement != CountAgreement::Equal
-    {
-        return Err(WldAssociatedTerrainError::HeaderProfileRefused {
-            gate: header.stored_region_count_gate,
-            agreement: header.region_count_agreement,
-        });
-    }
-    for region in &association_report.regions {
-        budget.charge(B::WorkUnits, 1)?;
-        if region.body != BodyStatus::Typed
-            || !matches!(
-                region.layout,
-                LayoutStatus::AcceptedByteVisibility | LayoutStatus::AcceptedWordVisibility
-            )
-            || region.legacy_coverage != LegacyCoverage::NoLegacyOrInlineObserved
-            || !matches!(
-                region.association,
-                AssociationStatus::ResolvedModern { .. } | AssociationStatus::NoModernField
-            )
-        {
-            return Err(WldAssociatedTerrainError::RegionProfileRefused {
-                slot: region.slot,
-                body: region.body,
-                layout: region.layout,
-                legacy_coverage: region.legacy_coverage,
-                association: region.association,
-            });
-        }
-    }
-    budget.charge(B::WorkUnits, 1)?;
-    let required = association_report.resolved_association_count;
-    if required != association_report.distinct_resolved_modern_target_count {
-        return Err(WldAssociatedTerrainError::AliasedTargets {
-            resolved_associations: required,
-            distinct_targets: association_report.distinct_resolved_modern_target_count,
-        });
-    }
-    if required == 0 {
-        return Err(WldAssociatedTerrainError::EmptyAssociationSelection);
-    }
+    let required =
+        validate_association_profile(&association_report, || budget.charge(B::WorkUnits, 1))?;
     if supplied < required {
         return Err(WldAssociatedTerrainError::MissingBindings {
             expected: required,
@@ -303,6 +263,56 @@ pub fn normalize_associated_wld_terrain(
         binding_usage: budget.usage,
     })
 }
+/// Check the strict Region profile shared by binding generation and normalization.
+pub(crate) fn validate_association_profile(
+    association_report: &WldAssociationReport,
+    mut charge_work: impl FnMut() -> Result<(), WldAssociatedTerrainError>,
+) -> Result<u64, WldAssociatedTerrainError> {
+    let header = association_report.header;
+    if header.stored_region_count_gate != StoredRegionCountGate::Nonzero
+        || header.region_count_agreement != CountAgreement::Equal
+    {
+        return Err(WldAssociatedTerrainError::HeaderProfileRefused {
+            gate: header.stored_region_count_gate,
+            agreement: header.region_count_agreement,
+        });
+    }
+    for region in &association_report.regions {
+        charge_work()?;
+        if region.body != BodyStatus::Typed
+            || !matches!(
+                region.layout,
+                LayoutStatus::AcceptedByteVisibility | LayoutStatus::AcceptedWordVisibility
+            )
+            || region.legacy_coverage != LegacyCoverage::NoLegacyOrInlineObserved
+            || !matches!(
+                region.association,
+                AssociationStatus::ResolvedModern { .. } | AssociationStatus::NoModernField
+            )
+        {
+            return Err(WldAssociatedTerrainError::RegionProfileRefused {
+                slot: region.slot,
+                body: region.body,
+                layout: region.layout,
+                legacy_coverage: region.legacy_coverage,
+                association: region.association,
+            });
+        }
+    }
+    charge_work()?;
+    let required = association_report.resolved_association_count;
+    if required != association_report.distinct_resolved_modern_target_count {
+        return Err(WldAssociatedTerrainError::AliasedTargets {
+            resolved_associations: required,
+            distinct_targets: association_report.distinct_resolved_modern_target_count,
+        });
+    }
+    if required == 0 {
+        return Err(WldAssociatedTerrainError::EmptyAssociationSelection);
+    }
+    Ok(required)
+}
+
 // The public caller passes an empty Vec already reserved for every binding.
 // Checked binding access bounds pushes to that precharged capacity.
 fn append_selections<'a>(

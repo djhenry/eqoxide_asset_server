@@ -893,6 +893,37 @@ pub fn load_wld_visual_with_mode(
     Ok(visual)
 }
 
+fn archive_wld_member(path: &Path) -> Result<String> {
+    Ok(format!(
+        "{}.wld",
+        path.file_stem()
+            .and_then(|value| value.to_str())
+            .context("archive basename is not UTF-8")?
+    ))
+}
+
+/// Inspect the same bounded main WLD input as the visual importer, without loading visuals.
+pub(crate) fn inspect_main_wld<T>(
+    path: &Path,
+    inspect: impl FnOnce(&WldDoc, String) -> Result<T>,
+) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(|| {
+        ensure!(
+            std::fs::metadata(path)?.is_file(),
+            "main archive must be a regular file"
+        );
+        let limits = WldVisualLimits::default();
+        let mut archive = Archive::open(path, "main", &limits)?;
+        let member = archive_wld_member(path)?;
+        let mut input_bytes = 0;
+        let mut fragments = 0;
+        let data = archive.read(&member, &mut input_bytes, &limits)?;
+        let terrain = parse_document(&data, &mut fragments, &limits)?;
+        inspect(&terrain, blake3::hash(&data).to_hex().to_string())
+    }))
+    .map_err(|_| anyhow::anyhow!("main WLD inspection panicked"))?
+}
+
 /// Process the exact terrain document and member identity used by the visual importer.
 pub(crate) fn load_wld_visual_with_terrain<T>(
     main_archive: &Path,
@@ -933,20 +964,12 @@ fn load_inner<T>(
     let mut objects = object_archive
         .map(|p| Archive::open(p, "objects", l))
         .transpose()?;
-    let member = |p: &Path| -> Result<String> {
-        Ok(format!(
-            "{}.wld",
-            p.file_stem()
-                .and_then(|v| v.to_str())
-                .context("archive basename is not UTF-8")?
-        ))
-    };
-    let terrain_name = member(main_archive)?;
+    let terrain_name = archive_wld_member(main_archive)?;
     let mut bytes = 0;
     let mut fragments = 0;
     let terrain_bytes = main.read(&terrain_name, &mut bytes, l)?;
     let terrain = parse_document(&terrain_bytes, &mut fragments, l)?;
-    let object_name = object_archive.map(member).transpose()?;
+    let object_name = object_archive.map(archive_wld_member).transpose()?;
     let object_bytes = match (&mut objects, &object_name) {
         (Some(a), Some(n)) => Some(a.read(n, &mut bytes, l)?),
         _ => None,
