@@ -189,22 +189,23 @@ only zero-valued alignment padding is accepted, preventing parser-discarded data
 from concealing extra frames. Frame metadata shares the resource budget; frame-value visits and instance
 transform visits share the existing traversal budget.
 
-Only `TransparentAdditiveUnlit (0x0b)` receives the documented fire approximation.
-Source RGBA remains untouched in the archive. For each selected texel, let `c` be
+Snapshot mode derives coverage for `TransparentAdditiveUnlit (0x0b)` and
+`TransparentAdditive (0x17)`. Source RGBA remains in the archive.
+For each selected texel, let `c` be
 sRGB-decoded linear RGB and `m = max(c)`. Derived straight RGB is `c/m` for positive
 `m` (zero for black), encoded back to sRGB; alpha is `source_alpha * m`. A separate
 RGBA16 PNG retains normalized color and coverage precision, including 16-bit
-source samples. Black becomes transparent. Opaque and fire uses of the same
-source have distinct treatment caches and PNG identities. Opacity factors occur
-once; no source prelighting is baked into vertex colors or albedo.
+source samples. Black becomes transparent. Opaque and additive uses of the same
+source have distinct treatment caches and PNG identities. Source opacity is
+applied once and source lighting stays outside the derived texture.
 
-The derived standard `KHR_materials_unlit` BLEND approximates additive-unlit
-`c * source_alpha` per texel over black. Over nonblack backgrounds it attenuates
-the background instead of adding. Bilinear filtering of normalized RGB/coverage
-can differ from filtering the original additive texels; animation is frozen and
-transparent sorting retains the common renderer's limitations. This is neither
-native parity nor emissive, order-independent transparency or source-animation
-reproduction. Shared HDR reference lighting/display mapping remains authoritative.
+Type `0x0b` uses standard `KHR_materials_unlit` BLEND and approximates
+`c * source_alpha` per texel over black. Type `0x17` uses standard
+metallic-roughness PBR BLEND under shared reference lighting. Both attenuate
+nonblack backgrounds through alpha compositing. Normalized RGB and coverage
+can filter differently from the original additive texels. Texture animation
+uses the selected snapshot frame, and transparent drawing uses the shared
+renderer's sort order.
 
 Successful snapshot conversion is an offline geometry preview milestone. It does
 not certify native visibility, production packaging, collision, navigation,

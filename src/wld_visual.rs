@@ -407,7 +407,16 @@ impl Builder<'_> {
             mat.pair.is_none_or(|(a, b)| a == 0 && b == 0.),
             "unsupported material UV motion"
         );
-        let fire = self.mode == WldVisualMode::PreviewSnapshotV1
+        let name = doc.get_string(mat.name_reference).unwrap_or("");
+        let additive_snapshot = self.mode == WldVisualMode::PreviewSnapshotV1
+            && matches!(
+                mat.render_method,
+                RenderMethod::UserDefined {
+                    material_type: MaterialType::TransparentAdditiveUnlit
+                        | MaterialType::TransparentAdditive
+                }
+            );
+        let unlit_snapshot = additive_snapshot
             && matches!(
                 mat.render_method,
                 RenderMethod::UserDefined {
@@ -416,11 +425,16 @@ impl Builder<'_> {
             );
         let (alpha, keyed, coverage, textured) = match mat.render_method {
             RenderMethod::UserDefined {
-                material_type: MaterialType::TransparentAdditiveUnlit,
-            } if fire => (
+                material_type:
+                    MaterialType::TransparentAdditiveUnlit | MaterialType::TransparentAdditive,
+            } if additive_snapshot => (
                 AlphaMode::Blend(1000),
                 false,
-                "snapshot-additive-unlit-alpha-approximation",
+                if unlit_snapshot {
+                    "snapshot-additive-unlit-alpha-approximation"
+                } else {
+                    "snapshot-additive-lit-alpha-approximation"
+                },
                 true,
             ),
             RenderMethod::UserDefined {
@@ -469,7 +483,10 @@ impl Builder<'_> {
                 unknown_bits: 0,
                 ..
             } => (AlphaMode::Opaque, false, "opaque", true),
-            _ => bail!("unsupported WLD material coverage {:?}", mat.render_method),
+            _ => bail!(
+                "unsupported WLD material coverage {:?} in {role}:{name}",
+                mat.render_method
+            ),
         };
         let mut texture_index = None;
         let mut flip = false;
@@ -490,7 +507,7 @@ impl Builder<'_> {
             let selected = &frames[0];
             let provider_role = selected.provider;
             let requested = selected.member.clone();
-            let texture_key = (provider_role, requested.clone(), keyed, fire);
+            let texture_key = (provider_role, requested.clone(), keyed, additive_snapshot);
             let (ti, orientation, raw_hash, png_hash) =
                 if let Some(v) = self.texture_cache.get(&texture_key) {
                     v.clone()
@@ -506,8 +523,8 @@ impl Builder<'_> {
                             TextureDecodePolicy::PreserveRgba
                         },
                     )?;
-                    if fire {
-                        image = snapshot::derive_fire(image)?;
+                    if additive_snapshot {
+                        image = snapshot::derive_additive_texture(image)?;
                     }
                     charge(
                         &mut self.report.output_payload_bytes,
@@ -544,7 +561,6 @@ impl Builder<'_> {
             "output resources",
         )?;
         let mi = self.scene.materials.len();
-        let name = doc.get_string(mat.name_reference).unwrap_or("").to_string();
         self.scene
             .materials
             .push(normalize_material(&SourceMaterial {
@@ -555,18 +571,22 @@ impl Builder<'_> {
                 double_sided: mat.flags.is_two_sided(),
                 texture_sequence: None,
             })?);
-        if fire {
+        if unlit_snapshot {
             self.policy
                 .overrides
                 .insert(mi, static_scene::StaticSurfaceModel::Unlit);
         }
         self.report.materials.push(WldVisualMaterial {
             texture_frames, texture_animation,
-            approximation: fire.then_some("Linear normalized RGB with alpha=max(RGB)*source alpha; alpha-over approximates addition only over black, filtering differs"),
+            approximation: additive_snapshot.then_some(if unlit_snapshot {
+                "Linear normalized RGB with alpha=max(RGB)*source alpha; alpha-over approximates addition only over black, filtering differs"
+            } else {
+                "Linear normalized RGB with alpha=max(RGB)*source alpha under standard PBR lighting; alpha-over attenuates the background and differs from additive filtering"
+            }),
             material_index: mi,
             document_role: role,
             palette_reference: format!("{:02x?}", r.to_bytes()),
-            source_name: name,
+            source_name: name.to_owned(),
             texture_member,
             texture_provider,
             source_texture_blake3,
