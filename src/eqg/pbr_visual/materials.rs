@@ -151,12 +151,13 @@ pub(super) fn tiled_schema(
             _ => {}
         }
     }
-    // The packed q16 path uses the same UV0 diffuse reduction for these
-    // exact opaque forms. Model normal and coverage sampling stay unapplied.
+    // Accept the exact opaque property sets observed in packed q16 models.
     if profile != TiledRigidMaterialProfile::Q32Direct {
         match shader {
             MPL_BUMP if property_count == 3 => return Ok(&[C, D, CS]),
-            "Opaque_MaxCB1.fx" | "Opaque_MaxCBS1.fx" => return schema(shader, property_count),
+            "Opaque_MaxCB1.fx" | "Opaque_MaxCBS1.fx" | OPAQUE_MAX_CG1 => {
+                return schema(shader, property_count);
+            }
             _ => {}
         }
     }

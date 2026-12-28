@@ -19,7 +19,8 @@ use crate::eqg::terrain_initial_load::{
     prepare_q16_initial_load_53rz, PreparedTile, Q16PreparedTile,
 };
 use crate::static_scene::{
-    StaticAlphaMode, StaticMaterialPolicy, StaticMaterialProfile, StaticNormalTexture, StaticScene,
+    StaticAlphaMode, StaticEmission, StaticMaterialPolicy, StaticMaterialProfile,
+    StaticNormalTexture, StaticScene,
 };
 use anyhow::Context;
 use libeq_eqg::{terrain_dat, terrain_project};
@@ -114,6 +115,7 @@ pub struct TerrainVisualPreview {
     pub scene: StaticScene,
     pub bake_revision: String,
     pub stats: PreviewBakeStats,
+    pub emission: BTreeMap<usize, StaticEmission>,
     pub normal_textures: BTreeMap<usize, StaticNormalTexture>,
     pub material_policy: StaticMaterialPolicy,
     pub material_profile: StaticMaterialProfile,
@@ -392,28 +394,29 @@ pub(super) fn build_q16_source_preview(
     } else {
         build_preview_scene(terrain, limits, region, side, archive, textures)?
     };
-    let mut material_policy = if options.include_direct_models || options.include_object_groups {
-        super::rigid_preview::append_models(
-            source.tiles,
-            source.metadata.tile_width,
-            archive,
-            limits,
-            super::rigid_preview::RigidPreviewOptions {
-                direct: options.include_direct_models,
-                groups: options.include_object_groups,
-                material_profile: if options.include_object_groups {
-                    TiledRigidMaterialProfile::Q16Groups
-                } else {
-                    TiledRigidMaterialProfile::Q16Direct
+    let (mut material_policy, emission) =
+        if options.include_direct_models || options.include_object_groups {
+            super::rigid_preview::append_models(
+                source.tiles,
+                source.metadata.tile_width,
+                archive,
+                limits,
+                super::rigid_preview::RigidPreviewOptions {
+                    direct: options.include_direct_models,
+                    groups: options.include_object_groups,
+                    material_profile: if options.include_object_groups {
+                        TiledRigidMaterialProfile::Q16Groups
+                    } else {
+                        TiledRigidMaterialProfile::Q16Direct
+                    },
+                    texture_provider: options.model_texture_provider,
                 },
-                texture_provider: options.model_texture_provider,
-            },
-            &mut scene,
-            &mut stats,
-        )?
-    } else {
-        StaticMaterialPolicy::default()
-    };
+                &mut scene,
+                &mut stats,
+            )?
+        } else {
+            Default::default()
+        };
     if options.include_water_sheets || options.include_named_water_sheets {
         stats.water_sheets = Some(super::water_preview::append(
             source,
@@ -466,6 +469,9 @@ pub(super) fn build_q16_source_preview(
             revision.update(texture.blake3.as_bytes());
         }
     }
+    if !emission.is_empty() {
+        revision.update(b"tiled-diffuse-glow-rgb16-v1\0");
+    }
     update_model_texture_revision(&mut revision, &stats);
     Ok(Q16TerrainVisualPreview {
         scene,
@@ -473,6 +479,7 @@ pub(super) fn build_q16_source_preview(
         material_profile,
         bake_revision: revision.finalize().to_hex().to_string(),
         stats,
+        emission,
         normal_textures,
     })
 }

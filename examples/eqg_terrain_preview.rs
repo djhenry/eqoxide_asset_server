@@ -13,7 +13,7 @@ use eqoxide_asset_server::{
     },
     static_scene::{write_bounded_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
-use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use std::{io::Write, path::PathBuf};
 
 // The client's static visual loader accepts GLBs up to 128 MiB.
 const WHOLE_PROJECT_MAX_GLB_BYTES: u64 = 128 * 1024 * 1024;
@@ -281,7 +281,7 @@ fn main() -> Result<()> {
         &preview.material_policy,
         preview.material_profile,
         StaticPbrBindings {
-            emission: &BTreeMap::new(),
+            emission: &preview.emission,
             normal_textures: &preview.normal_textures,
         },
         &preview.bake_revision,

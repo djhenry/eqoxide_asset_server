@@ -183,21 +183,22 @@ const NORMAL_ABSENCE_DECISION: &str =
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
-pub(super) struct TiledRigidMaterial {
+pub(super) struct TiledRigidMaterial<'a> {
     pub material: crate::static_scene::StaticMaterial,
     pub mesh_vertex_alpha: bool,
     pub surface: crate::static_scene::StaticSurfaceModel,
     pub static_lava: bool,
+    pub glow: Option<&'a str>,
 }
 
-pub(super) fn resolve_tiled_rigid_material(
-    mesh: &libeq_eqg::mesh::Mesh<'_>,
+pub(super) fn resolve_tiled_rigid_material<'a>(
+    mesh: &libeq_eqg::mesh::Mesh<'a>,
     ordinal: usize,
     indices: &[u32],
     limits: &EqgPbrLimits,
     profile: TiledRigidMaterialProfile,
     mut bind_texture: impl FnMut(TextureRole, &str, bool) -> Result<Option<usize>>,
-) -> Result<TiledRigidMaterial> {
+) -> Result<TiledRigidMaterial<'a>> {
     let row = &mesh.materials[ordinal];
     let get = |offset| text_ref(mesh.string_table, offset, limits);
     let name = get(row.name_offset)?;
@@ -251,6 +252,7 @@ pub(super) fn resolve_tiled_rigid_material(
         validate_bump_vertices(&mesh.vertices, indices, scale)?;
     }
     let mut diffuse = None;
+    let mut glow = None;
     for property in &properties {
         if property.kind == 2 {
             if static_lava && property.name == materials::DIFFUSE_1 {
@@ -258,6 +260,10 @@ pub(super) fn resolve_tiled_rigid_material(
             }
             let role = materials::role(shader, &property.name)?;
             let requested = get(property.value_word)?;
+            if role == TextureRole::Glow {
+                glow = Some(requested);
+                continue;
+            }
             if role != TextureRole::Normal || requested != "None" {
                 let index = bind_texture(
                     role,
@@ -292,6 +298,7 @@ pub(super) fn resolve_tiled_rigid_material(
             ),
         surface: materials::surface(shader, &properties)?,
         static_lava,
+        glow,
     })
 }
 
