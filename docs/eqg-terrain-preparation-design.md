@@ -114,10 +114,11 @@ cargo run --locked --example eqg_terrain_preview -- \
   ARCHIVE.eqg OUTPUT.glb
 ```
 
-This mode uses per-tile textures, with a total budget of 512 visible tiles
-and 1,048,576 texture sample sites, plus the regional work limits for each
-batch. Arcstone and Feerrott2 fit at texture side 48 and exceed the aggregate texel
-budget at the default side of 64. If the sample budget is exceeded,
+This mode uses per-tile textures with a total budget of 1,024 visible
+q16 tiles or 512 visible q32 tiles. Both profiles allow up to 1,048,576
+texture sample sites across the project and apply the regional work
+limits to each batch. Arcstone and Feerrott2 fit at texture side 48.
+Steppes terrain fits at side 32. If the sample budget is exceeded,
 choose a smaller texture side.
 The exporter checks the 128 MiB GLB size limit before replacing the
 output. The JSON report lists the batch bounds, and its boundary
