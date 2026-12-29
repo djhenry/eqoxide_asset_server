@@ -76,12 +76,15 @@ profile. The report records readiness as unevaluated. World placement,
 rendering, collision and native-client equivalence require separate validation.
 
 The default profile, `q32-v20`, pairs a 32-quad project with a packed DAT
-version 20. For 16-quad projects with authored project version 4, select
+version 20. It admits project version 1 and project version 4. Version 4
+requires finite, ordered authored extents containing the horizontal tile
+envelopes. For 16-quad projects with project version 4, select
 `--profile q16-v20` or `--profile q16-v21` according to the packed DAT
-version. The reader checks both version fields. The q16-v20 inspection
-reports the prepared terrain geometry and source identity.
+version. The reader checks the project and DAT versions separately. The
+q16-v20 inspection reports the prepared terrain geometry and source
+identity.
 
-The q16 profile requires finite, ordered authored extents. Its source-world
+The q16 source-world
 XY report covers every tile envelope, including holes and gaps. Tile width,
 the biased integer tile lattice and the horizontal extents are checked before
 reporting integer coordinates. The report has a distinct schema and source
