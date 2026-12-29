@@ -1724,6 +1724,76 @@ fn q32_tiled_bump2uv_accepts_the_authored_shininess_variant() {
 }
 
 #[test]
+fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
+    let diffuse = ("e_TextureDiffuse0", 2);
+    let coverage = ("e_TextureCoverage0", 2);
+    let scale = ("e_fCoverageScale0", 0);
+    let shininess = ("e_fShininess0", 0);
+    let fallback = ("e_TextureFallback0", 2);
+    let cases: &[(&str, &[(&str, u32)], StaticAlphaMode)] = &[
+        (
+            "Opaque_MPLBump.fx",
+            &[coverage, diffuse, scale],
+            StaticAlphaMode::Opaque,
+        ),
+        (
+            "Opaque_MPLBump.fx",
+            &[coverage, diffuse, scale, shininess],
+            StaticAlphaMode::Opaque,
+        ),
+        (
+            materials::CHROMA_MPL_BASIC_AT,
+            &[diffuse, fallback, shininess],
+            StaticAlphaMode::Mask { cutoff: 96. / 255. },
+        ),
+    ];
+    let limits = EqgPbrLimits::default();
+    for &(shader, properties, alpha) in cases {
+        let source_bytes = tiled_model_with_finite_scalars(shader, properties);
+        let source = libeq_eqg::mesh::parse(&source_bytes).unwrap();
+        let mut roles = Vec::new();
+        let resolved = resolve_tiled_rigid_material(
+            &source,
+            0,
+            &[0, 1, 2],
+            &limits,
+            TiledRigidMaterialProfile::Q32Direct,
+            |role, _, opaque| {
+                assert!(!opaque);
+                roles.push(role);
+                Ok((role == TextureRole::Diffuse).then_some(7))
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved.material.alpha_mode, alpha);
+        assert_eq!(resolved.material.texture_index, Some(7));
+        assert_eq!(resolved.mesh_vertex_alpha, alpha != StaticAlphaMode::Opaque);
+        assert_eq!(
+            roles,
+            if alpha == StaticAlphaMode::Opaque {
+                vec![TextureRole::Coverage, TextureRole::Diffuse]
+            } else {
+                vec![TextureRole::Diffuse, TextureRole::Fallback]
+            }
+        );
+
+        let mut wrong = properties.to_vec();
+        wrong[0].0 = "e_TextureUnexpected0";
+        let source_bytes = tiled_model_with_finite_scalars(shader, &wrong);
+        let source = libeq_eqg::mesh::parse(&source_bytes).unwrap();
+        assert!(resolve_tiled_rigid_material(
+            &source,
+            0,
+            &[0, 1, 2],
+            &limits,
+            TiledRigidMaterialProfile::Q32Direct,
+            |_, _, _| panic!("wrong property set must refuse before loading textures"),
+        )
+        .is_err());
+    }
+}
+
+#[test]
 fn q32_static_lava_requires_one_opaque_diffuse_provider() {
     let properties = [
         ("e_TextureDiffuse0", 2),

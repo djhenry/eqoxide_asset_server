@@ -222,7 +222,7 @@ pub(super) fn resolve_tiled_rigid_material<'a>(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    materials::validate_properties(shader, &properties, schema)?;
+    materials::validate_tiled_properties(shader, &properties, schema, profile)?;
     let static_lava = shader == materials::MAX_LAVA;
     if static_lava {
         let diffuse_name = |property_name| {
@@ -242,14 +242,15 @@ pub(super) fn resolve_tiled_rigid_material<'a>(
         shader,
         materials::CHROMA_MPL_BUMP_A | materials::CHROMA_MPL_BUMP_AT
     );
-    if bump_cutout {
+    let bump_blend = shader == materials::ALPHA_MPL_BUMP_AT;
+    if bump_cutout || bump_blend {
         let scale = properties
             .iter()
             .find(|property| property.name == "e_fCoverageScale0")
             .with_context(|| format!("missing {shader} coverage scale"))?;
         let scale = f32::from_bits(scale.value_word);
         ensure!(scale.is_finite(), "nonfinite {shader} coverage scale");
-        validate_bump_vertices(&mesh.vertices, indices, scale)?;
+        validate_bump_vertices(&mesh.vertices, indices, scale, bump_cutout)?;
     }
     let mut diffuse = None;
     let mut glow = None;
@@ -268,7 +269,7 @@ pub(super) fn resolve_tiled_rigid_material<'a>(
                 let index = bind_texture(
                     role,
                     requested,
-                    (bump_cutout && role == TextureRole::Coverage)
+                    ((bump_cutout || bump_blend) && role == TextureRole::Coverage)
                         || (static_lava && role == TextureRole::Diffuse),
                 )?;
                 if role == TextureRole::Diffuse {
@@ -289,6 +290,7 @@ pub(super) fn resolve_tiled_rigid_material<'a>(
     Ok(TiledRigidMaterial {
         material: materials::material(name.to_owned(), shader, diffuse),
         mesh_vertex_alpha: bump_cutout
+            || bump_blend
             || matches!(
                 shader,
                 materials::CHROMA_MPL_BASIC_A
@@ -492,7 +494,7 @@ fn used_materials(
                             }
                         }
                         if let Some(&scale) = bump_scales.get(&ordinal) {
-                            validate_bump_vertices(&m.vertices, &t.vertex_indices, scale)
+                            validate_bump_vertices(&m.vertices, &t.vertex_indices, scale, true)
                                 .with_context(|| {
                                     format!("mesh {mi} material table ordinal {ordinal}")
                                 })?;
@@ -542,13 +544,17 @@ fn validate_bump_vertices(
     vertices: &[libeq_eqg::mesh::Vertex],
     indices: &[u32],
     scale: f32,
+    cutout: bool,
 ) -> Result<()> {
     for &index in indices {
         let vertex = vertices
             .get(index as usize)
             .context("MPLBumpAT triangle vertex index out of range")?;
         let alpha = vertex.color.context("missing MPLBumpAT vertex alpha")? >> 24;
-        ensure!(alpha >= 96, "MPLBumpAT requires vertex alpha at least 96");
+        ensure!(
+            !cutout || alpha >= 96,
+            "MPLBumpAT requires vertex alpha at least 96"
+        );
         ensure!(
             vertex.uv0.iter().all(|uv| (uv * scale).is_finite()),
             "MPLBumpAT coverage scale yields nonfinite UV0"

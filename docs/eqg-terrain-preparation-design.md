@@ -585,10 +585,17 @@ the existing `pbr-emission-v1` reader capability.
 Missing required models and unsupported material or transform data fail
 the bake. The report counts unique and instanced triangles separately and
 records omitted sentinel and exact zero-area faces. The q32 direct profile uses
-the extended material schemas described below for the group profile,
-plus the exact shininess and optional fallback variants found in
-Arcstone's bump, cutout and blended materials. These variants use the
-same UV0 PBR reductions.
+the extended material schemas described below for the group profile.
+The exact Arcstone and Nektulos variants use the same UV0 PBR. This
+includes opaque bump materials with authored coverage and no normal,
+plus basic and bump cutouts with the declared fallback and shininess
+fields accepted by their respective schemas.
+
+The q32 `Alpha_MPLBumpAT.fx` variant uses editable, single-sided glTF
+BLEND. The bake validates scaled UVs and requires opaque coverage alpha
+across stored mips. Diffuse RGBA and packed vertex alpha supply the
+standard opacity product. This approximates native alpha doubling with
+ordinary blending and uses the shared PBR lighting policy.
 
 The q32 static `Opaque_MaxLava.fx` profile requires both diffuse
 operands to name the same archive texture. It verifies opaque alpha
