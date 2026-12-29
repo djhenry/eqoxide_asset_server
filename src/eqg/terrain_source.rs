@@ -39,7 +39,8 @@ pub use collision::{
     bake_q16_archive_collision_53rz, bake_q16_archive_collision_with_dat_version_53rz,
     bake_q16_archive_collision_with_profile_53rz, bake_q16_archive_terrain_collision_53rz,
     bake_q32_archive_collision_53rz, bake_q32_archive_terrain_collision_53rz,
-    Q16CollisionSelection, Q16TerrainCollisionReport, TerrainCollisionReport,
+    bake_q32_v21_archive_terrain_collision_53rz, Q16CollisionSelection, Q16TerrainCollisionReport,
+    TerrainCollisionReport,
 };
 pub use coverage::{
     BaseLayerCoverage, BaseTerrainCoverage, BoundaryDifferences, BoundaryReconciliation,
@@ -82,7 +83,8 @@ pub use q16::{
 };
 pub use q32::{
     build_q32_archive_visual_preview_53rz, build_q32_archive_visual_preview_with_options_53rz,
-    build_q32_archive_whole_visual_preview_53rz, Q32PreviewOptions,
+    build_q32_archive_whole_visual_preview_53rz, build_q32_v21_archive_terrain_preview_53rz,
+    Q32PreviewOptions,
 };
 pub use rigid_collision::{
     Q16GroupCollisionReport, Q16RigidCollisionModel,
@@ -324,6 +326,7 @@ fn bind_explicit<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Q32V20,
+    Q32V21,
     Q16V20,
     Q16V21,
 }
@@ -412,19 +415,29 @@ fn prepare_bound_project_53rz<'a>(
         bound.project.metadata.quads.value,
         &dat_limits(limits),
     )?;
-    validate_dat_end(dat.trailing_data())?;
-    let input = decode_tiles(dat.tiles().iter())?;
-    let prepared =
-        super::terrain_initial_load::prepare_initial_load_53rz(&input, &limits.preparation)?;
-    if let Some(extents) = bound.project.extents {
-        q16::source_xy_bounds(&prepared, bound.project.metadata.tile_width, Some(extents))?;
-    }
+    let prepared = prepare_q32_tiles(&bound, dat.tiles().iter(), dat.trailing_data(), limits)?;
     finish_source(
         bound,
         dat,
         prepared,
         b"eqoxide/terrain-q32-initial-load/53rz/v1\0",
     )
+}
+
+fn prepare_q32_tiles<'a>(
+    bound: &BoundProject<'_>,
+    tiles: impl ExactSizeIterator<Item = &'a terrain_dat::Tile<'a>>,
+    trailing: &[u8],
+    limits: &SourceLimits,
+) -> Result<Vec<Q32PreparedTile>, SourceError> {
+    validate_dat_end(trailing)?;
+    let input = decode_tiles(tiles)?;
+    let prepared =
+        super::terrain_initial_load::prepare_initial_load_53rz(&input, &limits.preparation)?;
+    if let Some(extents) = bound.project.extents {
+        q16::source_xy_bounds(&prepared, bound.project.metadata.tile_width, Some(extents))?;
+    }
+    Ok(prepared)
 }
 
 fn finish_source<'a, Dat, Tile>(
@@ -495,6 +508,56 @@ fn inspect_q32<T>(
     )
 }
 
+/// Summarize an archived q32 project with packed DAT version 21.
+pub fn inspect_q32_v21_archive_terrain_53rz(
+    path: &Path,
+    descriptor_member: &str,
+) -> anyhow::Result<TerrainArchiveReport> {
+    let (report, ()) = inspect_q32_v21(path, descriptor_member, |_, _, _| Ok(()))?;
+    Ok(report)
+}
+
+fn inspect_q32_v21<T>(
+    path: &Path,
+    descriptor_member: &str,
+    inspect: impl FnOnce(
+        &TerrainSource<'_, terrain_dat::PackedV21<'_>, Q32PreparedTile>,
+        &mut Archive,
+        &ArchiveLimits,
+    ) -> anyhow::Result<T>,
+) -> anyhow::Result<(TerrainArchiveReport, T)> {
+    inspect_archive(
+        path,
+        descriptor_member,
+        Profile::Q32V21,
+        |bound, limits, archive, archive_limits| {
+            let dat = terrain_dat::parse_packed_v21_with_limits(
+                bound.selected.bytes,
+                bound.project.metadata.quads.value,
+                &dat_limits(limits),
+            )?;
+            let prepared = prepare_q32_tiles(
+                &bound,
+                dat.tiles().iter().map(|tile| &tile.common),
+                dat.trailing_data(),
+                limits,
+            )?;
+            let source = finish_source(
+                bound,
+                dat,
+                prepared,
+                b"eqoxide/terrain-q32-v21-initial-load/53rz/v1\0",
+            )?;
+            let summary = summarize(
+                &source,
+                source.dat.tiles().len(),
+                b"eqoxide/q32-v21-prepared-geometry/53rz/v1\0",
+            );
+            Ok((summary, inspect(&source, archive, archive_limits)?))
+        },
+    )
+}
+
 fn inspect_archive<T>(
     path: &Path,
     descriptor_member: &str,
@@ -543,6 +606,7 @@ fn inspect_archive<T>(
         TerrainArchiveReport {
             schema: match profile {
                 Profile::Q32V20 => "eqg-terrain-archive-inspection-v1",
+                Profile::Q32V21 => "eqg-terrain-q32-v21-archive-inspection-v1",
                 Profile::Q16V20 => "eqg-terrain-q16-v20-archive-inspection-v1",
                 Profile::Q16V21 => "eqg-terrain-q16-v21-archive-inspection-v1",
             },
@@ -862,6 +926,11 @@ fn metadata<'a>(
             32,
             "only q32 is admitted",
             "only effective project versions 1 and 4 are admitted",
+        ),
+        Profile::Q32V21 => (
+            32,
+            "only q32 is admitted",
+            "only project version 4 is admitted",
         ),
         Profile::Q16V20 | Profile::Q16V21 => (
             16,

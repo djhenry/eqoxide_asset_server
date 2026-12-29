@@ -1,7 +1,7 @@
 //! Geometry candidates for prepared terrain quad collision surfaces.
 
 use super::{
-    inspect_q32,
+    inspect_q32, inspect_q32_v21,
     q16::{
         inspect_q16_by_version, source_xy_bounds, tile_world_origin, PackedTiles, Q16PreparedInput,
     },
@@ -107,6 +107,30 @@ pub fn bake_q32_archive_collision_53rz(
             )
         },
     )?;
+    let bake_revision = bake.revision(&terrain, profile);
+    bake.write(terrain, bake_revision, output, profile, &limits)
+}
+
+/// Bake the prepared terrain of a q32 DAT v21 project for collision inspection.
+pub fn bake_q32_v21_archive_terrain_collision_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    output: &Path,
+    profile: CollisionGeometryProfile,
+) -> Result<TerrainCollisionReport<TerrainArchiveReport>> {
+    ensure_distinct_output(path, output)?;
+    let limits = CollisionWriteLimits::default();
+    let (terrain, bake) = inspect_q32_v21(path, descriptor_member, |source, _, _| {
+        let (scene, stats) =
+            build_candidate(&source.prepared, source.metadata.units.value, &limits)?;
+        Ok(TerrainCandidateBake {
+            scene,
+            stats,
+            rigid: RigidCollisionReports::default(),
+            revision_domain: b"eqoxide/q32-v21-terrain-quad-collision/53rz/v1\0",
+            schema: "eqg-terrain-q32-v21-collision-inspection-v1",
+        })
+    })?;
     let bake_revision = bake.revision(&terrain, profile);
     bake.write(terrain, bake_revision, output, profile, &limits)
 }
