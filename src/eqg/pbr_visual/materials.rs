@@ -148,6 +148,7 @@ pub(super) fn tiled_schema(
             (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),
             (ALPHA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT, 3) => return Ok(&[D, F, S]),
             (ALPHA_MPL_BUMP_AT, _) => return schema(CHROMA_MPL_BUMP_AT, property_count),
+            (CHROMA_MPL_BUMP_AT, 4) => return Ok(&[C, D, N, CS]),
             (CHROMA_MPL_BUMP_AT, 5) => return Ok(&[C, D, N, CS, S]),
             (CHROMA_MPL_BUMP_AT, 6) => return Ok(&[C, D, F, N, CS, S]),
             _ => {}

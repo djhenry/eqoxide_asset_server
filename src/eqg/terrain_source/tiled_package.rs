@@ -1,14 +1,17 @@
 use super::{
-    collision::{build_q16_collision, build_q32_collision, TerrainCandidateBake},
-    inspect_q32,
-    q16::{build_q16_source_preview, inspect_q16_by_version, validate_q16_preview_options},
-    q32::build_source_preview,
-    PreviewBakeStats, Q16CollisionSelection, Q16DatVersion, Q16PreviewOptions,
-    Q16TerrainArchiveReport, Q32PreviewOptions, TerrainArchiveReport, TerrainCollisionReport,
-    TerrainPreviewSelection, TerrainVisualPreview,
+    collision::{build_q16_collision, build_q32_collision_from_tiles, TerrainCandidateBake},
+    inspect_q32, inspect_q32_v21,
+    q16::{
+        build_q16_source_preview, inspect_q16_by_version, validate_q16_preview_options, PackedTiles,
+    },
+    q32::build_preview_from_tiles,
+    Archive, ArchiveLimits, PreviewBakeStats, Q16CollisionSelection, Q16DatVersion,
+    Q16PreviewOptions, Q16TerrainArchiveReport, Q32PreviewOptions, TerrainArchiveReport,
+    TerrainCollisionReport, TerrainPreviewSelection, TerrainSource, TerrainVisualPreview,
 };
 use crate::{
     compatibility::token,
+    eqg::terrain_initial_load::Q32PreparedTile,
     static_collision::{CollisionGeometryProfile, CollisionWriteLimits},
     static_scene::{write_bounded_static_visual_with_pbr_bindings, StaticPbrBindings},
     static_scene_descriptor::{
@@ -50,27 +53,85 @@ pub fn bake_q32_archive_scene_package_53rz(
     options: Q32PreviewOptions<'_>,
     store: &Path,
 ) -> Result<Q32ScenePackageReport> {
+    bake_q32_package(
+        path,
+        descriptor_member,
+        zone,
+        side,
+        options,
+        store,
+        Q32DatVersion::V20,
+    )
+}
+
+/// Bake one q32/v21 snapshot into the same offline visual and collision format.
+pub fn bake_q32_v21_archive_scene_package_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    zone: &str,
+    side: u32,
+    options: Q32PreviewOptions<'_>,
+    store: &Path,
+) -> Result<Q32ScenePackageReport> {
+    bake_q32_package(
+        path,
+        descriptor_member,
+        zone,
+        side,
+        options,
+        store,
+        Q32DatVersion::V21,
+    )
+}
+
+enum Q32DatVersion {
+    V20,
+    V21,
+}
+
+fn bake_q32_package(
+    path: &Path,
+    descriptor_member: &str,
+    zone: &str,
+    side: u32,
+    options: Q32PreviewOptions<'_>,
+    store: &Path,
+    version: Q32DatVersion,
+) -> Result<Q32ScenePackageReport> {
     ensure!(token(zone), "invalid descriptor zone");
     let collision_limits = package_collision_limits();
-    let (terrain, (visual, collision)) =
-        inspect_q32(path, descriptor_member, |source, archive, limits| {
-            let models = options.include_direct_models;
-            let visual = build_source_preview(
+    let (terrain, (visual, collision)) = match version {
+        Q32DatVersion::V20 => inspect_q32(path, descriptor_member, |source, archive, limits| {
+            build_q32_components(
                 source,
-                archive,
-                limits,
-                TerrainPreviewSelection::WholeProject,
+                PackedTiles::V20(source.dat.tiles()),
                 side,
                 options,
-                true,
-            )?;
-            let collision =
-                build_q32_collision(source, archive, limits, &collision_limits, models)?;
-            Ok((visual, collision))
-        })?;
-
+                archive,
+                limits,
+                &collision_limits,
+            )
+        }),
+        Q32DatVersion::V21 => {
+            inspect_q32_v21(path, descriptor_member, |source, archive, limits| {
+                build_q32_components(
+                    source,
+                    PackedTiles::V21(source.dat.tiles()),
+                    side,
+                    options,
+                    archive,
+                    limits,
+                    &collision_limits,
+                )
+            })
+        }
+    }?;
+    let domain = match version {
+        Q32DatVersion::V20 => b"eqoxide/q32-v20-static-scene-package/v1\0",
+        Q32DatVersion::V21 => b"eqoxide/q32-v21-static-scene-package/v1\0",
+    };
     let bake_revision = package_revision(
-        b"eqoxide/q32-v20-static-scene-package/v1\0",
+        domain,
         zone,
         &visual.bake_revision,
         &collision.revision(&terrain, COLLISION_PROFILE),
@@ -84,6 +145,31 @@ pub fn bake_q32_archive_scene_package_53rz(
         collision,
         &collision_limits,
     )
+}
+
+fn build_q32_components<Dat>(
+    source: &TerrainSource<'_, Dat, Q32PreparedTile>,
+    tiles: PackedTiles<'_>,
+    side: u32,
+    options: Q32PreviewOptions<'_>,
+    archive: &mut Archive,
+    limits: &ArchiveLimits,
+    collision_limits: &CollisionWriteLimits,
+) -> Result<(TerrainVisualPreview, TerrainCandidateBake)> {
+    let models = options.include_direct_models;
+    let visual = build_preview_from_tiles(
+        source,
+        tiles,
+        archive,
+        limits,
+        TerrainPreviewSelection::WholeProject,
+        side,
+        options,
+        true,
+    )?;
+    let collision =
+        build_q32_collision_from_tiles(source, tiles, archive, limits, collision_limits, models)?;
+    Ok((visual, collision))
 }
 
 /// Bake one complete, bounded q16/v20 or q16/v21 project for offline inspection.

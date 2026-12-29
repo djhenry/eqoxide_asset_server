@@ -94,8 +94,8 @@ pub use rigid_collision::{
 pub use rigid_preview::{DirectModelBakeStats, GroupModelBakeStats};
 pub use tiled_package::{
     bake_q16_archive_partitioned_scene_package_53rz, bake_q16_archive_scene_package_53rz,
-    bake_q32_archive_scene_package_53rz, Q16ScenePackageReport, Q32ScenePackageReport,
-    TerrainScenePackageReport,
+    bake_q32_archive_scene_package_53rz, bake_q32_v21_archive_scene_package_53rz,
+    Q16ScenePackageReport, Q32ScenePackageReport, TerrainScenePackageReport,
 };
 pub use tog_placements::{
     inspect_archive_group_placements_53rz, inspect_q16_archive_group_placements_53rz,

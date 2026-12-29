@@ -10,11 +10,11 @@ use super::{
         RigidCollisionReports,
     },
     Archive, ArchiveLimits, Q16DatVersion, Q16TerrainArchiveReport, SourceDiagnostic,
-    TerrainArchiveReport,
+    TerrainArchiveReport, TerrainSource,
 };
 use crate::{
     compatibility::ReaderRequirements,
-    eqg::terrain_initial_load::PreparedTile,
+    eqg::terrain_initial_load::{PreparedTile, Q32PreparedTile},
     static_collision::{
         write_static_collision_with_profile, CollisionGeometryProfile, CollisionWriteLimits,
         InspectionQueryPolicy, QueryUnitFrames, StaticCollisionInstance, StaticCollisionMesh,
@@ -120,17 +120,20 @@ pub fn bake_q32_v21_archive_terrain_collision_53rz(
 ) -> Result<TerrainCollisionReport<TerrainArchiveReport>> {
     ensure_distinct_output(path, output)?;
     let limits = CollisionWriteLimits::default();
-    let (terrain, bake) = inspect_q32_v21(path, descriptor_member, |source, _, _| {
-        let (scene, stats) =
-            build_candidate(&source.prepared, source.metadata.units.value, &limits)?;
-        Ok(TerrainCandidateBake {
-            scene,
-            stats,
-            rigid: RigidCollisionReports::default(),
-            revision_domain: b"eqoxide/q32-v21-terrain-quad-collision/53rz/v1\0",
-            schema: "eqg-terrain-q32-v21-collision-inspection-v1",
-        })
-    })?;
+    let (terrain, bake) = inspect_q32_v21(
+        path,
+        descriptor_member,
+        |source, archive, archive_limits| {
+            build_q32_collision_from_tiles(
+                source,
+                PackedTiles::V21(source.dat.tiles()),
+                archive,
+                archive_limits,
+                &limits,
+                false,
+            )
+        },
+    )?;
     let bake_revision = bake.revision(&terrain, profile);
     bake.write(terrain, bake_revision, output, profile, &limits)
 }
@@ -150,12 +153,30 @@ pub(super) fn build_q32_collision(
     limits: &CollisionWriteLimits,
     include_direct_models: bool,
 ) -> Result<TerrainCandidateBake> {
+    build_q32_collision_from_tiles(
+        source,
+        PackedTiles::V20(source.dat.tiles()),
+        archive,
+        archive_limits,
+        limits,
+        include_direct_models,
+    )
+}
+
+pub(super) fn build_q32_collision_from_tiles<Dat>(
+    source: &TerrainSource<'_, Dat, Q32PreparedTile>,
+    tiles: PackedTiles<'_>,
+    archive: &mut Archive,
+    archive_limits: &ArchiveLimits,
+    limits: &CollisionWriteLimits,
+    include_direct_models: bool,
+) -> Result<TerrainCandidateBake> {
     source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
     let (scene, stats) = build_candidate(&source.prepared, source.metadata.units.value, limits)?;
     let (scene, rigid) = if include_direct_models {
         append_rigid_models(
             scene,
-            PackedTiles::V20(source.dat.tiles()),
+            tiles,
             source.metadata.tile_width,
             archive,
             archive_limits,
@@ -165,12 +186,22 @@ pub(super) fn build_q32_collision(
     } else {
         (scene, RigidCollisionReports::default())
     };
+    let (revision_domain, schema) = match tiles {
+        PackedTiles::V20(_) => (
+            b"eqoxide/q32-v20-terrain-quad-collision/53rz/v1\0",
+            "eqg-terrain-q32-v20-collision-inspection-v1",
+        ),
+        PackedTiles::V21(_) => (
+            b"eqoxide/q32-v21-terrain-quad-collision/53rz/v1\0",
+            "eqg-terrain-q32-v21-collision-inspection-v1",
+        ),
+    };
     Ok(TerrainCandidateBake {
         scene,
         stats,
         rigid,
-        revision_domain: b"eqoxide/q32-v20-terrain-quad-collision/53rz/v1\0",
-        schema: "eqg-terrain-q32-v20-collision-inspection-v1",
+        revision_domain,
+        schema,
     })
 }
 

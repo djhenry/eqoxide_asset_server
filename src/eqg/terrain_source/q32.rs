@@ -137,7 +137,7 @@ pub(super) fn build_source_preview(
     )
 }
 
-fn build_preview_from_tiles<Dat>(
+pub(super) fn build_preview_from_tiles<Dat>(
     source: &TerrainSource<'_, Dat, Q32PreparedTile>,
     tiles: PackedTiles<'_>,
     archive: &mut Archive,
