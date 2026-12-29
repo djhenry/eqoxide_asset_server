@@ -1789,10 +1789,11 @@ fn packed_v20_profiles_bind_the_same_material_sources_as_q16_v21() {
 fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
     use eqoxide_asset_server::{
         eqg::terrain_source::{
-            bake_q32_archive_terrain_collision_53rz, bake_q32_v21_archive_terrain_collision_53rz,
-            build_q32_archive_visual_preview_53rz, build_q32_v21_archive_terrain_preview_53rz,
-            inspect_archive_terrain_53rz, inspect_q32_v21_archive_terrain_53rz,
-            TerrainPreviewRegion, TerrainPreviewSelection,
+            bake_q32_archive_terrain_collision_53rz, bake_q32_v21_archive_scene_package_53rz,
+            bake_q32_v21_archive_terrain_collision_53rz, build_q32_archive_visual_preview_53rz,
+            build_q32_v21_archive_terrain_preview_53rz, inspect_archive_terrain_53rz,
+            inspect_q32_v21_archive_terrain_53rz, Q32PreviewOptions, TerrainPreviewRegion,
+            TerrainPreviewSelection,
         },
         static_collision::CollisionGeometryProfile,
     };
@@ -1808,6 +1809,18 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
         layer_count..layer_count + 4,
         b"\x01\0\0\0Ground\0".iter().copied(),
     );
+    v20.truncate(v20.len() - 4 * 4);
+    v20.extend(2u32.to_le_bytes());
+    for offset_x in [5.0f32, 15.0] {
+        v20.extend(b"Ledger\0\0");
+        v20.extend(100_000u32.to_le_bytes());
+        v20.extend(100_000u32.to_le_bytes());
+        for value in [offset_x, 5., 2., 0., 0., 0., 1., 1., 1.] {
+            v20.extend(value.to_le_bytes());
+        }
+        v20.push(0);
+    }
+    v20.extend([0; 3 * 4]);
     let mut v21 = v20.clone();
     v21[..4].copy_from_slice(&21u32.to_le_bytes());
     let mut extension = 91u32.to_le_bytes().to_vec();
@@ -1819,6 +1832,7 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
     v21.splice(extension_start..extension_start, extension);
     let eco = ecosystem(&[("Ground", "cover.dds")]);
     let cover = solid_bc1(0xffff);
+    let model = authored_preview_cutout();
     let pack = |descriptor: &[u8], bytes: &[u8]| {
         archive(&[
             ("Entry.zon", descriptor),
@@ -1827,6 +1841,8 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
             ("cover.dds", &cover),
             ("dust.dds", &cover),
             ("wind.dds", b"bound terrain normal"),
+            ("Ledger.mod", &model),
+            ("paint.dds", &cover),
         ])
     };
     let (_temp_v20, old) = pack(project, &v20);
@@ -1888,6 +1904,29 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
     let (_, output_buffers, _) = gltf::import(&collision).unwrap();
     let (_, control_buffers, _) = gltf::import(&old_collision).unwrap();
     assert_eq!(output_buffers[0].0, control_buffers[0].0);
+
+    let store = temp.path().join("offline");
+    let package = bake_q32_v21_archive_scene_package_53rz(
+        &new,
+        "Entry.zon",
+        "authored",
+        33,
+        Q32PreviewOptions {
+            include_direct_models: true,
+            ..Default::default()
+        },
+        &store,
+    )
+    .unwrap();
+    assert_bound_package(&store, &package);
+    assert_eq!(package.visual.emitted_tiles, 1);
+    let direct = package.visual.direct_models.unwrap();
+    assert_eq!((direct.models, direct.instances), (1, 2));
+    assert_eq!(
+        package.collision.collision_triangles,
+        report.collision_triangles
+    );
+    assert_eq!(package.collision.direct_models.unwrap().instances, 2);
 }
 
 #[test]

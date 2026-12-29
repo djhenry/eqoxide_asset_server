@@ -505,15 +505,26 @@ fn q32_bc2_coverage_checks_alpha_in_logical_mip_texels() {
 fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
     let limits = EqgPbrLimits::default();
     let coverage = coverage_chain();
-    for (shader, profile) in [
-        (SHADER, TiledRigidMaterialProfile::Q16Groups),
+    let no_fallback: Vec<_> = PROPERTIES
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != FALLBACK)
+        .collect();
+    for (shader, profile, properties) in [
+        (SHADER, TiledRigidMaterialProfile::Q16Groups, PROPERTIES),
         (
             materials::CHROMA_MPL_BUMP_A,
             TiledRigidMaterialProfile::Q16Groups,
+            PROPERTIES,
         ),
-        (SHADER, TiledRigidMaterialProfile::Q32Direct),
+        (SHADER, TiledRigidMaterialProfile::Q32Direct, PROPERTIES),
+        (
+            SHADER,
+            TiledRigidMaterialProfile::Q32Direct,
+            no_fallback.as_slice(),
+        ),
     ] {
-        let bytes = object(shader, PROPERTIES, 0.05, "Asymmetric.PNG", "coverage.dds");
+        let bytes = object(shader, properties, 0.05, "Asymmetric.PNG", "coverage.dds");
         let model = libeq_eqg::mesh::parse(&bytes).unwrap();
         let mut inspects_alpha = false;
         let material = resolve_tiled_rigid_material(

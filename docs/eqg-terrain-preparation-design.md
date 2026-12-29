@@ -104,7 +104,9 @@ preserves holes and accepts the same region, texture and normal-map
 options. The q32 preview also accepts direct placements. Object-group
 and water-sheet flags require a q16 profile.
 The `q32-v21` preview exports terrain for explicit tile bounds, using
-authored heights and the prepared triangle stream.
+authored heights and the prepared triangle stream. The
+`eqg_q32_scene_package --profile q32-v21` command pairs whole-project
+visuals and collision, with optional direct placements.
 The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.
@@ -124,10 +126,9 @@ cargo run --locked --example eqg_terrain_preview -- \
   ARCHIVE.eqg OUTPUT.glb
 ```
 
-This mode uses per-tile textures with a total budget of 1,024 visible
-q16 tiles or 512 visible q32 tiles. Both profiles allow up to 1,048,576
-texture sample sites across the project and apply the regional work
-limits to each batch. Arcstone and Feerrott2 fit at texture side 48.
+This mode uses per-tile textures. The aggregate limits are 1,024 visible
+tiles and 1,048,576 texture sample sites. The regional work limits apply
+to each batch. Arcstone and Feerrott2 fit at texture side 48.
 Steppes fits at side 32 with direct models, group children and named
 water. If the sample budget is exceeded, choose a smaller texture side.
 The exporter checks the 128 MiB GLB size limit before replacing the

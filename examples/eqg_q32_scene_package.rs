@@ -1,17 +1,27 @@
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::eqg::terrain_source::{
-    bake_q32_archive_scene_package_53rz, Q32PreviewOptions,
+    bake_q32_archive_scene_package_53rz, bake_q32_v21_archive_scene_package_53rz, Q32PreviewOptions,
 };
 use std::{io::Write, path::PathBuf};
 
-/// Bake one q32-v20 archive into a local visual and collision inspection package.
+#[derive(Clone, Copy, ValueEnum)]
+enum Profile {
+    #[value(name = "q32-v20")]
+    V20,
+    #[value(name = "q32-v21")]
+    V21,
+}
+
+/// Bake one q32 archive into a local visual and collision inspection package.
 #[derive(Parser)]
 struct Arguments {
     #[arg(long)]
     zone: String,
     #[arg(long)]
     descriptor_member: String,
+    #[arg(long, value_enum, default_value = "q32-v20")]
+    profile: Profile,
     /// Terrain texture side in texels.
     #[arg(long, default_value_t = 48)]
     texture_side: u32,
@@ -25,7 +35,11 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    let report = bake_q32_archive_scene_package_53rz(
+    let bake = match args.profile {
+        Profile::V20 => bake_q32_archive_scene_package_53rz,
+        Profile::V21 => bake_q32_v21_archive_scene_package_53rz,
+    };
+    let report = bake(
         &args.archive,
         &args.descriptor_member,
         &args.zone,

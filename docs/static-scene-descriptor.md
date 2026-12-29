@@ -84,13 +84,16 @@ cargo run --locked --example eqg_q32_scene_package -- \
   ARCHIVE.eqg LOCAL_INSPECTION_STORE
 ```
 
-The offline command prepares one q32-v20 snapshot and bakes all visible
-terrain in batches. It accepts q32 project versions 1 and 4 with packed
-DAT version 20. Direct placements are included in both components when
+The offline command prepares one q32 snapshot and bakes all visible terrain
+in batches. The default profile is `q32-v20`, which accepts project
+versions 1 and 4. Use `--profile q32-v21` with project version 4 and packed
+DAT v21. Direct placements are included in both components when
 requested, subject to their source collision flags. Visual terrain uses authored
 heights and collision candidates use the prepared working heights and quad flags.
 The texture side defaults to 48, which fits Arcstone within the aggregate texel
-budget. Larger sides can exceed that budget.
+budget. Both q32 profiles allow up to 1,024 visible tiles, 1,048,576 terrain
+texture sample sites and 128 MiB per GLB. Old Kithicor fits at
+`--texture-side 36` with `--profile q32-v21 --include-direct-models`.
 
 The package uses the existing descriptor and manifest versions. Its bake
 revision binds the zone and the visual and collision bake inputs and policies.
