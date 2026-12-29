@@ -4,6 +4,7 @@ use crate::static_scene::{StaticAlphaMode, StaticMaterial, StaticSurfaceModel};
 
 // Coverage is an explicit exact-name policy. No shader prefix is interpreted.
 pub(super) const ALPHA_MPL_BASIC_A: &str = "Alpha_MPLBasicA.fx";
+pub(super) const ALPHA_MPL_BUMP_AT: &str = "Alpha_MPLBumpAT.fx";
 pub(super) const ALPHA_MPL_BASIC_AT: &str = "Alpha_MPLBasicAT.fx";
 pub(super) const OPAQUE_MPL_BASIC: &str = "Opaque_MPLBasic.fx";
 const MPL_BUMP: &str = "Opaque_MPLBump.fx";
@@ -129,7 +130,7 @@ pub(super) fn tiled_schema(
     profile: TiledRigidMaterialProfile,
 ) -> Result<&'static [(&'static str, u32)]> {
     if profile == TiledRigidMaterialProfile::Q32Direct {
-        // These exact Arcstone property sets use the same material reductions.
+        // Exact property sets observed in q32 direct-placement models.
         match (shader, property_count) {
             (MAX_LAVA, _) => {
                 return Ok(&[
@@ -145,7 +146,8 @@ pub(super) fn tiled_schema(
             (MPL_BUMP_2UV, 4) => return Ok(&[C, D, N, S]),
             (MPL_BUMP, 5) => return Ok(&[C, D, N, CS, S]),
             (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),
-            (ALPHA_MPL_BASIC_A, 3) => return Ok(&[D, F, S]),
+            (ALPHA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT, 3) => return Ok(&[D, F, S]),
+            (ALPHA_MPL_BUMP_AT, _) => return schema(CHROMA_MPL_BUMP_AT, property_count),
             (CHROMA_MPL_BUMP_AT, 5) => return Ok(&[C, D, N, CS, S]),
             (CHROMA_MPL_BUMP_AT, 6) => return Ok(&[C, D, F, N, CS, S]),
             _ => {}
@@ -154,7 +156,6 @@ pub(super) fn tiled_schema(
     // Accept the exact opaque property sets observed in packed q16 models.
     if profile != TiledRigidMaterialProfile::Q32Direct {
         match shader {
-            MPL_BUMP if property_count == 3 => return Ok(&[C, D, CS]),
             "Opaque_MaxCB1.fx" | "Opaque_MaxCBS1.fx" | OPAQUE_MAX_CG1 => {
                 return schema(shader, property_count);
             }
@@ -166,6 +167,7 @@ pub(super) fn tiled_schema(
         CHROMA_MPL_BUMP_A if profile == TiledRigidMaterialProfile::Q16Groups => {
             schema(CHROMA_MPL_BUMP_AT, property_count)?
         }
+        MPL_BUMP if property_count == 3 => &[C, D, CS],
         MPL_BUMP_2UV if extended_materials && property_count == 2 => &[D, N],
         MPL_BUMP | MPL_BUMP_2UV | CHROMA_MPL_BASIC_AT => schema(shader, property_count)?,
         OPAQUE_MPL_BASIC | "Opaque_MPLSB.fx" | WATERFALL | ALPHA_MPL_BASIC_A
@@ -187,6 +189,24 @@ pub(super) fn tiled_schema(
         CHROMA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT if extended_materials => &[D],
         _ => bail!("unsupported tiled rigid model shader {shader:?}"),
     })
+}
+
+pub(super) fn validate_tiled_properties(
+    shader: &str,
+    props: &[report::PropertyReport],
+    schema: &[(&str, u32)],
+    profile: TiledRigidMaterialProfile,
+) -> Result<()> {
+    let has = |name| props.iter().any(|property| property.name == name);
+    let schema: &[(&str, u32)] = match (profile, shader, props.len()) {
+        // These authored sets have the same length as their original forms.
+        (TiledRigidMaterialProfile::Q32Direct, MPL_BUMP, 4) if has(S.0) => &[C, D, CS, S],
+        (TiledRigidMaterialProfile::Q32Direct, CHROMA_MPL_BUMP_AT, 5) if has(F.0) => {
+            &[C, D, F, N, CS]
+        }
+        _ => schema,
+    };
+    validate_properties(shader, props, schema)
 }
 
 pub(super) fn validate_properties(
@@ -225,7 +245,7 @@ pub(super) fn material(name: String, shader: &str, texture_index: Option<usize>)
     let water = shader == "Opaque_MaxWater.fx";
     let alpha_mode = match shader {
         "Opaque_MaxWater.fx" | WATERFALL | ALPHA_MPL_BASIC_A | ALPHA_MPL_BASIC_AT
-        | ADD_ALPHA_MAX_C1 | ALPHA_MAX_CE1 => StaticAlphaMode::Blend,
+        | ALPHA_MPL_BUMP_AT | ADD_ALPHA_MAX_C1 | ALPHA_MAX_CE1 => StaticAlphaMode::Blend,
         "Chroma_MaxC1.fx" | "Chroma_MaxCB1.fx" => StaticAlphaMode::Mask {
             cutoff: 192.0 / 255.0,
         },

@@ -505,7 +505,14 @@ fn q32_bc2_coverage_checks_alpha_in_logical_mip_texels() {
 fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
     let limits = EqgPbrLimits::default();
     let coverage = coverage_chain();
-    for shader in [SHADER, materials::CHROMA_MPL_BUMP_A] {
+    for (shader, profile) in [
+        (SHADER, TiledRigidMaterialProfile::Q16Groups),
+        (
+            materials::CHROMA_MPL_BUMP_A,
+            TiledRigidMaterialProfile::Q16Groups,
+        ),
+        (SHADER, TiledRigidMaterialProfile::Q32Direct),
+    ] {
         let bytes = object(shader, PROPERTIES, 0.05, "Asymmetric.PNG", "coverage.dds");
         let model = libeq_eqg::mesh::parse(&bytes).unwrap();
         let mut inspects_alpha = false;
@@ -514,7 +521,7 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
             0,
             &[0, 1, 2],
             &limits,
-            TiledRigidMaterialProfile::Q16Groups,
+            profile,
             |role, _, opaque| {
                 assert_eq!(opaque, role == TextureRole::Coverage);
                 if opaque {
@@ -535,16 +542,56 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
             StaticAlphaMode::Mask { cutoff: 48. / 255. }
         );
 
-        let err = resolve_tiled_rigid_material(
-            &model,
+        let err =
+            resolve_tiled_rigid_material(&model, 0, &[0, 1, 3], &limits, profile, |_, _, _| {
+                panic!("invalid vertex alpha must refuse before binding textures")
+            })
+            .err()
+            .expect("low referenced vertex alpha must fail");
+        assert!(err.to_string().contains("vertex alpha at least 96"));
+    }
+}
+
+#[test]
+fn q32_tiled_bump_blend_checks_coverage_keeps_low_vertex_alpha_and_uses_blend() {
+    let bytes = object(
+        materials::ALPHA_MPL_BUMP_AT,
+        PROPERTIES,
+        0.05,
+        "Asymmetric.PNG",
+        "coverage.dds",
+    );
+    let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+    let limits = EqgPbrLimits::default();
+    let coverage = coverage_chain();
+    let shade = |coverage: &[u8]| {
+        let mut checked_coverage = false;
+        let material = resolve_tiled_rigid_material(
+            &source,
             0,
             &[0, 1, 3],
             &limits,
-            TiledRigidMaterialProfile::Q16Groups,
-            |_, _, _| panic!("invalid vertex alpha must refuse before binding textures"),
-        )
-        .err()
-        .expect("low referenced vertex alpha must fail");
-        assert!(err.to_string().contains("vertex alpha at least 96"));
-    }
+            TiledRigidMaterialProfile::Q32Direct,
+            |role, _, opaque| {
+                assert_eq!(opaque, role == TextureRole::Coverage);
+                if opaque {
+                    validate_opaque_block_alpha(
+                        coverage,
+                        OpaqueAlphaFormats::Bc2OrBc3,
+                        |_| Ok(()),
+                    )?;
+                    checked_coverage = true;
+                }
+                Ok((role == TextureRole::Diffuse).then_some(7))
+            },
+        )?;
+        assert!(checked_coverage && material.mesh_vertex_alpha);
+        assert_eq!(material.material.alpha_mode, StaticAlphaMode::Blend);
+        assert_eq!(material.material.texture_index, Some(7));
+        Ok::<_, anyhow::Error>(())
+    };
+    shade(&coverage).unwrap();
+    let mut nonopaque = coverage;
+    nonopaque[128] = 64;
+    assert!(shade(&nonopaque).is_err());
 }
