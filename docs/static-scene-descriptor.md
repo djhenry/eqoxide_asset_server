@@ -85,7 +85,8 @@ cargo run --locked --example eqg_q32_scene_package -- \
 ```
 
 The offline command prepares one q32-v20 snapshot and bakes all visible
-terrain in batches. Direct placements are included in both components when
+terrain in batches. It accepts q32 project versions 1 and 4 with packed
+DAT version 20. Direct placements are included in both components when
 requested, subject to their source collision flags. Visual terrain uses authored
 heights and collision candidates use the prepared working heights and quad flags.
 The texture side defaults to 48, which fits Arcstone within the aggregate texel

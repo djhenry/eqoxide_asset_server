@@ -239,9 +239,10 @@ pub enum SourceError {
 /// Source names use byte equality, without case/path normalization or fallback.
 /// DAT header naming remains independent of the project NAME.
 ///
-/// Require explicit NAME, q32 and units; effective project VERSION must be 1,
-/// using the recorded default when absent. Keys are exact uppercase tokens;
-/// recognized arities consume key-looking values. Unknown top-level tokens are
+/// Require explicit NAME, q32 and units. Admit project VERSION 1 (the
+/// default) or 4 with finite authored extents containing the horizontal
+/// tile envelopes. Keys are exact uppercase tokens. Recognized arities
+/// consume key-looking values. Unknown top-level tokens are
 /// refused. Repeated semantic fields use the last assignment, while every
 /// assignment must have supported spelling. Other recognized fields only
 /// contribute consumed raw tokens, not interpreted scene/constructor behavior.
@@ -415,6 +416,9 @@ fn prepare_bound_project_53rz<'a>(
     let input = decode_tiles(dat.tiles().iter())?;
     let prepared =
         super::terrain_initial_load::prepare_initial_load_53rz(&input, &limits.preparation)?;
+    if let Some(extents) = bound.project.extents {
+        q16::source_xy_bounds(&prepared, bound.project.metadata.tile_width, Some(extents))?;
+    }
     finish_source(
         bound,
         dat,
@@ -780,6 +784,8 @@ fn metadata<'a>(
     };
     let mut unmodeled_values = 0;
     let (mut min_extents, mut max_extents) = (None, None);
+    let mut extent_values = 0;
+    let mut invalid_extent = None;
     while let Some(token) = tokens.next() {
         bounded_token(token, "directive")?;
         let (key, count) = match token.bytes {
@@ -834,11 +840,16 @@ fn metadata<'a>(
             "*QUADSPERTILE" => quads = Some(field(first, integer(first, key)?)),
             "*UNITSPERVERT" => unit = Some(field(first, units(first)?)),
             "*VERSION" => version = field(first, integer(first, key)?),
-            "*MIN_EXTENTS" if profile != Profile::Q32V20 => {
-                min_extents = Some(q16::extents(values, key)?)
-            }
-            "*MAX_EXTENTS" if profile != Profile::Q32V20 => {
-                max_extents = Some(q16::extents(values, key)?)
+            "*MIN_EXTENTS" | "*MAX_EXTENTS" => {
+                extent_values += count;
+                match q16::extents(values, key) {
+                    Ok(bounds) if key == "*MIN_EXTENTS" => min_extents = Some(bounds),
+                    Ok(bounds) => max_extents = Some(bounds),
+                    Err(error) if profile != Profile::Q32V20 => return Err(error),
+                    Err(error) => {
+                        invalid_extent.get_or_insert(error);
+                    }
+                }
             }
             _ => unmodeled_values += count,
         }
@@ -846,16 +857,14 @@ fn metadata<'a>(
     let name = name.ok_or(SourceError::MissingField("*NAME"))?;
     let quads = quads.ok_or(SourceError::MissingField("*QUADSPERTILE"))?;
     let units = unit.ok_or(SourceError::MissingField("*UNITSPERVERT"))?;
-    let (required_quads, required_version, quad_error, version_error) = match profile {
+    let (required_quads, quad_error, version_error) = match profile {
         Profile::Q32V20 => (
             32,
-            1,
             "only q32 is admitted",
-            "only effective project version 1 is admitted",
+            "only effective project versions 1 and 4 are admitted",
         ),
         Profile::Q16V20 | Profile::Q16V21 => (
             16,
-            4,
             "only q16 is admitted",
             "only project version 4 is admitted",
         ),
@@ -870,7 +879,7 @@ fn metadata<'a>(
             reason: quad_error,
         });
     }
-    if version.value != required_version {
+    if version.value != 4 && !(profile == Profile::Q32V20 && version.value == 1) {
         return Err(SourceError::Metadata {
             offset: match version.origin {
                 ValueOrigin::Token(o) => o,
@@ -880,7 +889,10 @@ fn metadata<'a>(
             reason: version_error,
         });
     }
-    let extents = if profile != Profile::Q32V20 {
+    let extents = if version.value == 4 {
+        if let Some(error) = invalid_extent {
+            return Err(error);
+        }
         let min = min_extents.ok_or(SourceError::MissingField("*MIN_EXTENTS"))?;
         let max = max_extents.ok_or(SourceError::MissingField("*MAX_EXTENTS"))?;
         if min.into_iter().zip(max).any(|(a, b)| a > b) {
@@ -890,6 +902,7 @@ fn metadata<'a>(
         }
         Some(ProjectExtents { min, max })
     } else {
+        unmodeled_values += extent_values;
         None
     };
     Ok((

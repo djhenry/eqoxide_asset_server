@@ -86,6 +86,54 @@ fn explicit_name_binding_defaults_direct_height_bits_and_opaque_auxiliary_grids(
 }
 
 #[test]
+fn q32_v20_validates_project_v4_extents_without_changing_prepared_geometry() {
+    let bytes = dat(&[([99_999, 100_000], 1., 0), ([100_000, 100_000], 2., 0)]);
+    let source = [provider(&bytes)];
+    let limits = SourceLimits::default();
+    let header = std::str::from_utf8(PROJECT).unwrap();
+    let v1 = prepare_explicit_project_53rz(descriptor(PROJECT), &source, &limits).unwrap();
+    let project = format!("{header}*MIN_EXTENTS -160 0 -4 *MAX_EXTENTS 160 160 8 *VERSION 4");
+    let v4 =
+        prepare_explicit_project_53rz(descriptor(project.as_bytes()), &source, &limits).unwrap();
+    assert_eq!(v4.metadata.version.value, 4);
+    assert_eq!(v4.metadata.unmodeled_values, 0);
+    assert_ne!(v1.source_id, v4.source_id);
+    assert_eq!(v1.dat_hash, v4.dat_hash);
+    assert_eq!(v1.prepared.len(), v4.prepared.len());
+    for (old, new) in v1.prepared.iter().zip(&v4.prepared) {
+        assert_eq!(old.coordinate(), new.coordinate());
+        assert_eq!(old.heights(), new.heights());
+        assert_eq!(old.flags(), new.flags());
+        assert_eq!(old.triangles(), new.triangles());
+    }
+
+    for (extents, expected) in [
+        ("*MAX_EXTENTS 160 160 8", "missing *MIN_EXTENTS"),
+        (
+            "*MIN_EXTENTS NaN 0 -4 *MAX_EXTENTS 160 160 8",
+            "expected a finite decimal extent",
+        ),
+        (
+            "*MIN_EXTENTS NaN 0 -4 *MIN_EXTENTS -160 0 -4 *MAX_EXTENTS 160 160 8",
+            "expected a finite decimal extent",
+        ),
+        (
+            "*MIN_EXTENTS 160 0 -4 *MAX_EXTENTS -160 160 8",
+            "authored minimum exceeds maximum",
+        ),
+        (
+            "*MIN_EXTENTS -160 0 -4 *MAX_EXTENTS 159 160 8",
+            "tile envelope is outside the authored horizontal extents",
+        ),
+    ] {
+        let project = format!("{header}{extents} *VERSION 4");
+        let error = prepare_explicit_project_53rz(descriptor(project.as_bytes()), &source, &limits)
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn native_arity_consumption_and_last_effective_assignments_keep_value_offsets() {
     let project=b"EQTZP *NAME first *QUADSPERTILE 16 *UNITSPERVERT 7 *VERSION 2 *MIN_EXTENTS *NAME decoy 0 *NAME Custom *QUADSPERTILE +032 *UNITSPERVERT 005.00 *VERSION +1";
     let bytes = dat(&[]);
@@ -119,7 +167,7 @@ fn metadata_admission_precedes_dimension_dependent_dat_parsing() {
             "*UNITSPERVERT",
         ),
         (
-            b"EQTZP *NAME Custom *QUADSPERTILE 32 *UNITSPERVERT 5 *VERSION 4".as_slice(),
+            b"EQTZP *NAME Custom *QUADSPERTILE 32 *UNITSPERVERT 5 *VERSION 2".as_slice(),
             "*VERSION",
         ),
         (
