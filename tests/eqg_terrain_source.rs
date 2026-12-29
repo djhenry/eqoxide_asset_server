@@ -1786,6 +1786,111 @@ fn packed_v20_profiles_bind_the_same_material_sources_as_q16_v21() {
 }
 
 #[test]
+fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
+    use eqoxide_asset_server::{
+        eqg::terrain_source::{
+            bake_q32_archive_terrain_collision_53rz, bake_q32_v21_archive_terrain_collision_53rz,
+            build_q32_archive_visual_preview_53rz, build_q32_v21_archive_terrain_preview_53rz,
+            inspect_archive_terrain_53rz, inspect_q32_v21_archive_terrain_53rz,
+            TerrainPreviewRegion, TerrainPreviewSelection,
+        },
+        static_collision::CollisionGeometryProfile,
+    };
+
+    let project = b"EQTZP *NAME Custom *QUADSPERTILE 32 *UNITSPERVERT 5 *VERSION 4
+        *MIN_EXTENTS 0 0 -10 *MAX_EXTENTS 160 160 30";
+    let tile = [100_000, 100_000];
+    let mut v20 = dat(&[(tile, 2., 0)]);
+    let flags = 12 + b"independent-header\0".len() + 4 + 12 + 3 * 1089 * 4;
+    v20[flags + 33] = 1;
+    let layer_count = v20.len() - 5 * 4;
+    v20.splice(
+        layer_count..layer_count + 4,
+        b"\x01\0\0\0Ground\0".iter().copied(),
+    );
+    let mut v21 = v20.clone();
+    v21[..4].copy_from_slice(&21u32.to_le_bytes());
+    let mut extension = 91u32.to_le_bytes().to_vec();
+    extension.push(128);
+    for value in [0.0f32, 0., 5., 5.] {
+        extension.extend(value.to_le_bytes());
+    }
+    let extension_start = flags + 1024 + 4;
+    v21.splice(extension_start..extension_start, extension);
+    let eco = ecosystem(&[("Ground", "cover.dds")]);
+    let cover = solid_bc1(0xffff);
+    let pack = |descriptor: &[u8], bytes: &[u8]| {
+        archive(&[
+            ("Entry.zon", descriptor),
+            ("Custom.dat", bytes),
+            ("Ground.eco", eco.as_bytes()),
+            ("cover.dds", &cover),
+            ("dust.dds", &cover),
+            ("wind.dds", b"bound terrain normal"),
+        ])
+    };
+    let (_temp_v20, old) = pack(project, &v20);
+    let (temp, new) = pack(project, &v21);
+    let inspect = inspect_q32_v21_archive_terrain_53rz;
+    let old_report = inspect_archive_terrain_53rz(&old, "Entry.zon").unwrap();
+    let report = inspect(&new, "Entry.zon").unwrap();
+    assert_eq!(report.schema, "eqg-terrain-q32-v21-archive-inspection-v1");
+    assert_eq!(report.counted_tiles, 1);
+    assert_eq!(report.emitted_triangles, old_report.emitted_triangles);
+    assert_ne!(report.source_id, old_report.source_id);
+    assert!(inspect(&old, "Entry.zon").is_err());
+    assert!(inspect_archive_terrain_53rz(&new, "Entry.zon").is_err());
+    let (_temp, invalid_project) = pack(PROJECT, &v21);
+    assert!(inspect(&invalid_project, "Entry.zon").is_err());
+
+    let bounds = TerrainPreviewRegion {
+        min: tile,
+        max: tile,
+    };
+    let old_visual = build_q32_archive_visual_preview_53rz(
+        &old,
+        "Entry.zon",
+        TerrainPreviewSelection::Region(bounds),
+        33,
+        Default::default(),
+    )
+    .unwrap();
+    let visual = build_q32_v21_archive_terrain_preview_53rz(
+        &new,
+        "Entry.zon",
+        bounds,
+        33,
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        visual.scene.meshes[0].positions,
+        old_visual.scene.meshes[0].positions
+    );
+    assert_eq!(
+        visual.scene.meshes[0].primitives[0].indices,
+        old_visual.scene.meshes[0].primitives[0].indices
+    );
+    assert_ne!(visual.bake_revision, old_visual.bake_revision);
+
+    let old_collision = temp.path().join("v20.glb");
+    let collision = temp.path().join("v21.glb");
+    let profile = CollisionGeometryProfile::LocalTriangles;
+    let old = bake_q32_archive_terrain_collision_53rz(&old, "Entry.zon", &old_collision, profile)
+        .unwrap();
+    let report =
+        bake_q32_v21_archive_terrain_collision_53rz(&new, "Entry.zon", &collision, profile)
+            .unwrap();
+    assert_eq!(report.schema, "eqg-terrain-q32-v21-collision-inspection-v1");
+    assert_eq!(report.collision_triangles, 2046);
+    assert_eq!(report.collision_triangles, old.collision_triangles);
+    assert_ne!(report.bake_revision, old.bake_revision);
+    let (_, output_buffers, _) = gltf::import(&collision).unwrap();
+    let (_, control_buffers, _) = gltf::import(&old_collision).unwrap();
+    assert_eq!(output_buffers[0].0, control_buffers[0].0);
+}
+
+#[test]
 fn q32_preview_bakes_authored_height_axes_and_keeps_a_hole_open() {
     use eqoxide_asset_server::eqg::terrain_source::{
         build_q32_archive_visual_preview_53rz, TerrainPreviewRegion, TerrainPreviewSelection,

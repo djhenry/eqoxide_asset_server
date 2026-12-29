@@ -12,6 +12,7 @@ use eqoxide_asset_server::eqg::terrain_source::{
     inspect_q16_archive_shared_diffuse_boundary_53rz, inspect_q16_archive_terrain_53rz,
     inspect_q16_archive_water_catalog_53rz, inspect_q16_archive_water_sheets_53rz,
     inspect_q16_v20_archive_materials_53rz, inspect_q16_v20_archive_terrain_53rz,
+    inspect_q32_v21_archive_terrain_53rz,
 };
 use std::{io::Write, path::PathBuf};
 
@@ -72,6 +73,8 @@ struct Arguments {
 enum Profile {
     #[value(name = "q32-v20")]
     Q32V20,
+    #[value(name = "q32-v21")]
+    Q32V21,
     #[value(name = "q16-v20")]
     Q16V20,
     #[value(name = "q16-v21")]
@@ -109,6 +112,7 @@ fn main() -> Result<()> {
                 &inspect_q16_archive_group_placements_53rz(&args.archive, &args.descriptor_member)?,
             )?,
             Profile::Q16V20 => anyhow::bail!("--group-placements is unavailable for q16-v20"),
+            Profile::Q32V21 => anyhow::bail!("--group-placements is unavailable for q32-v21"),
         }
         writeln!(stdout)?;
         return Ok(());
@@ -127,6 +131,7 @@ fn main() -> Result<()> {
                 )?,
             )?,
             Profile::Q16V20 => anyhow::bail!("--direct-placements is unavailable for q16-v20"),
+            Profile::Q32V21 => anyhow::bail!("--direct-placements is unavailable for q32-v21"),
         }
         writeln!(stdout)?;
         return Ok(());
@@ -139,6 +144,16 @@ fn main() -> Result<()> {
         "normal and coverage diagnostics require --profile q16-v21"
     );
     let report = match (args.profile, args.materials, args.base_coverage_grid) {
+        (Profile::Q32V21, _, _) => {
+            anyhow::ensure!(
+                !args.materials && !args.placement_sources,
+                "q32-v21 supports terrain geometry inspection only"
+            );
+            serde_json::to_vec(&inspect_q32_v21_archive_terrain_53rz(
+                &args.archive,
+                &args.descriptor_member,
+            )?)?
+        }
         (Profile::Q32V20, false, _) if args.placement_sources => serde_json::to_vec(
             &inspect_archive_placement_sources_53rz(&args.archive, &args.descriptor_member)?,
         )?,

@@ -3,7 +3,7 @@ use clap::{Parser, ValueEnum};
 use eqoxide_asset_server::{
     eqg::terrain_source::{
         bake_q16_archive_collision_with_dat_version_53rz, bake_q32_archive_collision_53rz,
-        Q16CollisionSelection, Q16DatVersion,
+        bake_q32_v21_archive_terrain_collision_53rz, Q16CollisionSelection, Q16DatVersion,
     },
     static_collision::CollisionGeometryProfile,
 };
@@ -13,6 +13,8 @@ use std::{io::Write, path::PathBuf};
 enum Profile {
     #[value(name = "q32-v20")]
     Q32V20,
+    #[value(name = "q32-v21")]
+    Q32V21,
     #[value(name = "q16-v20")]
     Q16V20,
     #[value(name = "q16-v21")]
@@ -64,6 +66,19 @@ fn main() -> Result<()> {
                 &args.descriptor_member,
                 &args.output,
                 args.include_direct_models,
+                profile,
+            )?;
+            serde_json::to_writer(&mut stdout, &report)?;
+        }
+        Profile::Q32V21 => {
+            ensure!(
+                !args.include_direct_models && !args.include_object_groups,
+                "q32-v21 collision inspection supports terrain only"
+            );
+            let report = bake_q32_v21_archive_terrain_collision_53rz(
+                &args.archive,
+                &args.descriptor_member,
+                &args.output,
                 profile,
             )?;
             serde_json::to_writer(&mut stdout, &report)?;

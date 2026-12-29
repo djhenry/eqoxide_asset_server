@@ -1,12 +1,12 @@
 use super::{
     coverage::{build_preview_scene, PreviewTerrain},
-    inspect_q32, partitioned_preview,
+    inspect_q32, inspect_q32_v21, partitioned_preview,
     q16::{preview_material_profile, source_xy_bounds, update_model_texture_revision, PackedTiles},
     rigid_preview::{append_models, RigidPreviewOptions},
     Archive, ArchiveLimits, Q16ModelTextureProvider, SourceDiagnostic, TerrainPreviewSelection,
-    TerrainTextureOptions, TerrainVisualPreview,
+    TerrainSource, TerrainTextureOptions, TerrainVisualPreview,
 };
-use crate::eqg::pbr_visual::TiledRigidMaterialProfile;
+use crate::eqg::{pbr_visual::TiledRigidMaterialProfile, terrain_initial_load::Q32PreparedTile};
 use anyhow::ensure;
 use std::path::Path;
 
@@ -68,6 +68,32 @@ pub fn build_q32_archive_whole_visual_preview_53rz(
     )
 }
 
+/// Bake one terrain region of a q32 DAT v21 project using authored heights.
+pub fn build_q32_v21_archive_terrain_preview_53rz(
+    path: &Path,
+    descriptor_member: &str,
+    region: super::TerrainPreviewRegion,
+    side: u32,
+    textures: TerrainTextureOptions<'_>,
+) -> anyhow::Result<TerrainVisualPreview> {
+    let (_, preview) = inspect_q32_v21(path, descriptor_member, |source, archive, limits| {
+        build_preview_from_tiles(
+            source,
+            PackedTiles::V21(source.dat.tiles()),
+            archive,
+            limits,
+            TerrainPreviewSelection::Region(region),
+            side,
+            Q32PreviewOptions {
+                textures,
+                ..Default::default()
+            },
+            false,
+        )
+    })?;
+    Ok(preview)
+}
+
 fn build_preview(
     path: &Path,
     descriptor_member: &str,
@@ -99,13 +125,34 @@ pub(super) fn build_source_preview(
     options: Q32PreviewOptions<'_>,
     partitioned: bool,
 ) -> anyhow::Result<TerrainVisualPreview> {
+    build_preview_from_tiles(
+        source,
+        PackedTiles::V20(source.dat.tiles()),
+        archive,
+        limits,
+        selection,
+        side,
+        options,
+        partitioned,
+    )
+}
+
+fn build_preview_from_tiles<Dat>(
+    source: &TerrainSource<'_, Dat, Q32PreparedTile>,
+    tiles: PackedTiles<'_>,
+    archive: &mut Archive,
+    limits: &ArchiveLimits,
+    selection: TerrainPreviewSelection,
+    side: u32,
+    options: Q32PreviewOptions<'_>,
+    partitioned: bool,
+) -> anyhow::Result<TerrainVisualPreview> {
     ensure!(
         options.model_texture_provider.is_none() || options.include_direct_models,
         "model texture provider requires the direct placement option"
     );
     source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
     let region = selection.resolve(&source.prepared)?;
-    let tiles = PackedTiles::V20(source.dat.tiles());
     let terrain = PreviewTerrain {
         tiles,
         prepared: &source.prepared,
@@ -137,7 +184,10 @@ pub(super) fn build_source_preview(
     };
     let material_profile = preview_material_profile(&scene);
     let mut revision = blake3::Hasher::new();
-    revision.update(b"eqoxide/q32-v20-authored-height-terrain-preview/v1\0");
+    revision.update(match tiles {
+        PackedTiles::V20(_) => b"eqoxide/q32-v20-authored-height-terrain-preview/v1\0",
+        PackedTiles::V21(_) => b"eqoxide/q32-v21-authored-height-terrain-preview/v1\0",
+    });
     revision.update(archive.snapshot.hash.as_bytes());
     revision.update(&source.source_id);
     revision.update(&side.to_le_bytes());

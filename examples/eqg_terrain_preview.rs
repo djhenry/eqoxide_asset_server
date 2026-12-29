@@ -6,10 +6,10 @@ use eqoxide_asset_server::{
         build_q16_archive_partitioned_visual_preview_53rz,
         build_q16_archive_visual_preview_for_selection_53rz,
         build_q32_archive_visual_preview_with_options_53rz,
-        build_q32_archive_whole_visual_preview_53rz, Q16CoverMapAlias, Q16DatVersion,
-        Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions, Q16WaterNormalOptions,
-        Q16WaterNormalSource, Q32PreviewOptions, TerrainPreviewRegion, TerrainPreviewSelection,
-        TerrainTextureOptions,
+        build_q32_archive_whole_visual_preview_53rz, build_q32_v21_archive_terrain_preview_53rz,
+        Q16CoverMapAlias, Q16DatVersion, Q16ModelTextureProvider, Q16NormalMapY, Q16PreviewOptions,
+        Q16WaterNormalOptions, Q16WaterNormalSource, Q32PreviewOptions, TerrainPreviewRegion,
+        TerrainPreviewSelection, TerrainTextureOptions,
     },
     static_scene::{write_bounded_static_visual_with_pbr_bindings, StaticPbrBindings},
 };
@@ -28,6 +28,8 @@ enum NormalMapY {
 enum Profile {
     #[value(name = "q32-v20")]
     Q32V20,
+    #[value(name = "q32-v21")]
+    Q32V21,
     #[value(name = "q16-v20")]
     Q16V20,
     #[value(name = "q16-v21")]
@@ -211,10 +213,30 @@ fn main() -> Result<()> {
                 options,
             )?
         }
+    } else if matches!(args.profile, Profile::Q32V21) {
+        ensure!(
+            args.package_zone.is_none()
+                && texture_provider.is_none()
+                && !args.include_direct_models
+                && !args.include_object_groups
+                && !args.include_water_sheets
+                && !args.include_named_water_sheets,
+            "q32-v21 visual preview supports regional terrain only"
+        );
+        let TerrainPreviewSelection::Region(region) = selection else {
+            anyhow::bail!("q32-v21 visual preview requires explicit tile bounds");
+        };
+        build_q32_v21_archive_terrain_preview_53rz(
+            &args.archive,
+            &args.descriptor_member,
+            region,
+            args.texture_side,
+            textures,
+        )?
     } else {
         let options = Q16PreviewOptions {
             dat_version: match args.profile {
-                Profile::Q32V20 => unreachable!(),
+                Profile::Q32V20 | Profile::Q32V21 => unreachable!(),
                 Profile::Q16V20 => Q16DatVersion::V20,
                 Profile::Q16V21 => Q16DatVersion::V21,
             },
@@ -294,6 +316,7 @@ fn main() -> Result<()> {
         &serde_json::json!({
             "schema": match args.profile {
                 Profile::Q32V20 => "eqg-terrain-q32-v20-visual-preview-v1",
+                Profile::Q32V21 => "eqg-terrain-q32-v21-visual-preview-v1",
                 Profile::Q16V20 => "eqg-terrain-q16-v20-visual-preview-v1",
                 Profile::Q16V21 => "eqg-terrain-q16-v21-visual-preview-v1",
             },

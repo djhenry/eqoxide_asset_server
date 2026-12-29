@@ -84,6 +84,11 @@ version. The reader checks the project and DAT versions separately. The
 q16-v20 inspection reports the prepared terrain geometry and source
 identity.
 
+Use `--profile q32-v21` for a version 4 q32 project with packed DAT v21.
+The reader consumes the v21 tile extension and applies the same q32
+preparation to the common grids and quad flags. The inspector reports
+the counted and prepared tiles under a separate q32-v21 schema.
+
 The q16 source-world
 XY report covers every tile envelope, including holes and gaps. Tile width,
 the biased integer tile lattice and the horizontal extents are checked before
@@ -92,12 +97,14 @@ and geometry digest domains. Counts of marked rectangles and authored holes
 describe the source input. Tile extension words and layer records remain
 available through the borrowed source reader.
 
-`eqg_terrain_preview` accepts `q32-v20` and both q16 profiles. It
+`eqg_terrain_preview` accepts `q32-v20`, `q32-v21`, and both q16 profiles. It
 defaults to q16-v21. The q32 profile bakes terrain and its materials
 using the authored height grid and prepared triangle indices. It
 preserves holes and accepts the same region, texture and normal-map
 options. The q32 preview also accepts direct placements. Object-group
 and water-sheet flags require a q16 profile.
+The `q32-v21` preview exports terrain for explicit tile bounds, using
+authored heights and the prepared triangle stream.
 The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.
@@ -210,7 +217,9 @@ cargo run --locked --example eqg_terrain_collision -- \
 ```
 
 The command defaults to `--profile q16-v21`. For packed DAT v20, select
-`q16-v20` or `q32-v20` according to the project's tile size. All profiles
+`q16-v20`, `q32-v20`, or `q32-v21` according to the project's tile size
+and packed DAT version. The q32-v21 command covers the full prepared
+terrain. All profiles
 use the geometry-only archive binding and conditional initial-load
 preparation. The report and bake revision identify the selected input
 profile. The q32 collision profile uses working elevations for terrain
