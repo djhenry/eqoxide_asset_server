@@ -2962,28 +2962,47 @@ pub fn eqg_to_glb_model(input_eqg: &Path, output_glb: &Path) -> Result<()> {
     // second mesh named `__collision__`: positions only, never drawn, the same convention the zone
     // bake uses. The renderer must not draw it and the client collides against it instead of the
     // visual mesh, whose rails and hull are not the solid the native client used.
+    // A hull that is missing, unreadable or empty is not a reason to lose the boat: it is baked
+    // without collision (a warning says why) and the client falls back to the visual mesh.
     let collision = match collision_mesh_name(&filenames, &mesh_name) {
-        Some(name) => {
-            let bytes = pfs.get(&name).context("read collision mesh")?
-                .with_context(|| format!("empty collision mesh entry {name}"))?;
-            let (col_positions, indices) = parse_eqg_collision(&bytes)
-                .with_context(|| format!("parse {name}"))?;
-            let positions: Vec<[f32; 3]> = col_positions.iter().map(rot).collect();
-            anyhow::ensure!(!indices.is_empty(), "collision mesh {name} has no triangles");
-            Some(MeshData {
-                name: COLLISION_MESH_NAME.to_string(),
-                normals: vec![[0.0, 1.0, 0.0]; positions.len()],
-                uvs: vec![[0.0, 0.0]; positions.len()],
-                primitives: vec![PrimitiveData { indices, material_idx: 0, extras: None }],
-                positions,
-            })
+        Some(name) if materials.is_empty() => {
+            eprintln!("  warning: {name} not baked: the visual mesh has no material to reference");
+            None
         }
+        Some(name) => match read_collision_mesh(&mut pfs, &name, &rot) {
+            Ok(mesh) => Some(mesh),
+            Err(e) => {
+                eprintln!("  warning: {name} not baked: {e:#}");
+                None
+            }
+        },
         None => None,
     };
 
     let mut meshes = vec![MeshData { name: mesh_name, positions, normals, uvs: model.uvs, primitives }];
     meshes.extend(collision);
     write_glb(output_glb, &meshes, &materials, &textures)
+}
+
+/// Reads and rotates the authored collision hull `name` into the `__collision__` mesh.
+fn read_collision_mesh(
+    pfs: &mut libeq_pfs::PfsReader<std::fs::File>,
+    name: &str,
+    rot: &dyn Fn(&[f32; 3]) -> [f32; 3],
+) -> Result<MeshData> {
+    let bytes = pfs.get(name).context("read collision mesh")?
+        .with_context(|| format!("empty collision mesh entry {name}"))?;
+    let (col_positions, indices) = parse_eqg_collision(&bytes)
+        .with_context(|| format!("parse {name}"))?;
+    anyhow::ensure!(!indices.is_empty(), "collision mesh {name} has no solid triangles");
+    let positions: Vec<[f32; 3]> = col_positions.iter().map(rot).collect();
+    Ok(MeshData {
+        name: COLLISION_MESH_NAME.to_string(),
+        normals: vec![[0.0, 1.0, 0.0]; positions.len()],
+        uvs: vec![[0.0, 0.0]; positions.len()],
+        primitives: vec![PrimitiveData { indices, material_idx: 0, extras: None }],
+        positions,
+    })
 }
 
 /// Parses an EQG collision hull (`col_*.mod`) into vertex positions and triangle indices.
@@ -3009,7 +3028,14 @@ fn parse_eqg_collision(b: &[u8]) -> Result<(Vec<[f32; 3]>, Vec<u32>)> {
         let solid = crate::eqg::surface::assess(
             triangle.material_index, raw.materials.len(), triangle.flags,
         ).default_collision_query_candidate;
-        if solid {
+        let [a, b, c] = triangle.vertex_indices.map(|i| positions[i as usize]);
+        let cross = [
+            (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+            (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]),
+        ];
+        let degenerate = cross.iter().map(|v| v * v).sum::<f32>() <= 1e-12;
+        if solid && !degenerate {
             indices.extend_from_slice(&triangle.vertex_indices);
         }
     }
