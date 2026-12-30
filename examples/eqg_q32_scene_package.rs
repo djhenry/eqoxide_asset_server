@@ -28,6 +28,9 @@ struct Arguments {
     /// Include direct Section A placements in both components.
     #[arg(long)]
     include_direct_models: bool,
+    /// Include Section D group children in both components.
+    #[arg(long)]
+    include_object_groups: bool,
     archive: PathBuf,
     /// Dedicated local inspection store. The bake writes manifests and CAS objects here.
     store: PathBuf,
@@ -46,6 +49,7 @@ fn main() -> Result<()> {
         args.texture_side,
         Q32PreviewOptions {
             include_direct_models: args.include_direct_models,
+            include_object_groups: args.include_object_groups,
             ..Default::default()
         },
         &args.store,

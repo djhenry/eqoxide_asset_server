@@ -106,7 +106,7 @@ and water-sheet flags require a q16 profile.
 The `q32-v21` preview exports terrain for explicit tile bounds, using
 authored heights and the prepared triangle stream. The
 `eqg_q32_scene_package --profile q32-v21` command pairs whole-project
-visuals and collision, with optional direct placements.
+visuals and collision, with optional direct and group placements.
 The q16-v20 bake supports named Water.dat sheets and uses the shared q16
 terrain preparation, material and placement paths. The
 `--include-water-sheets` option requires the v21 tile rectangle extension.
@@ -602,10 +602,15 @@ plus basic and bump cutouts with the declared fallback and shininess
 fields accepted by their respective schemas.
 
 The q32 `Alpha_MPLBumpAT.fx` variant uses editable, single-sided glTF
-BLEND. The bake validates scaled UVs and requires opaque coverage alpha
-across stored mips. Diffuse RGBA and packed vertex alpha supply the
-standard opacity product. This approximates native alpha doubling with
-ordinary blending and uses the shared PBR lighting policy.
+BLEND. The bake validates scaled UVs. When the material supplies a
+coverage image, its alpha must be opaque across the stored mips. The
+three-property form declares diffuse, normal and coverage scale.
+Diffuse RGBA and packed vertex alpha supply the standard opacity
+product. This approximates native alpha doubling with ordinary blending
+and uses the shared PBR lighting policy.
+
+The q32 `Opaque_MPLSB2UV.fx` form with diffuse, normal, coverage and
+shininess uses the existing rough opaque UV0 approximation.
 
 The q32 static `Opaque_MaxLava.fx` profile requires both diffuse
 operands to name the same archive texture. It verifies opaque alpha

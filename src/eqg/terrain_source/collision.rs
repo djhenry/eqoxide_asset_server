@@ -39,6 +39,15 @@ pub enum Q16CollisionSelection {
 }
 
 impl Q16CollisionSelection {
+    pub(super) fn with_placements(direct: bool, groups: bool) -> Self {
+        match (direct, groups) {
+            (false, false) => Self::Terrain,
+            (true, false) => Self::TerrainAndDirectModels,
+            (false, true) => Self::TerrainAndObjectGroups,
+            (true, true) => Self::TerrainWithDirectModelsAndGroups,
+        }
+    }
+
     pub(super) fn includes_direct(self) -> bool {
         matches!(
             self,
@@ -130,7 +139,7 @@ pub fn bake_q32_v21_archive_terrain_collision_53rz(
                 archive,
                 archive_limits,
                 &limits,
-                false,
+                Q16CollisionSelection::Terrain,
             )
         },
     )?;
@@ -159,7 +168,7 @@ pub(super) fn build_q32_collision(
         archive,
         archive_limits,
         limits,
-        include_direct_models,
+        Q16CollisionSelection::with_placements(include_direct_models, false),
     )
 }
 
@@ -169,11 +178,11 @@ pub(super) fn build_q32_collision_from_tiles<Dat>(
     archive: &mut Archive,
     archive_limits: &ArchiveLimits,
     limits: &CollisionWriteLimits,
-    include_direct_models: bool,
+    selection: Q16CollisionSelection,
 ) -> Result<TerrainCandidateBake> {
     source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
     let (scene, stats) = build_candidate(&source.prepared, source.metadata.units.value, limits)?;
-    let (scene, rigid) = if include_direct_models {
+    let (scene, rigid) = if selection != Q16CollisionSelection::Terrain {
         append_rigid_models(
             scene,
             tiles,
@@ -181,7 +190,7 @@ pub(super) fn build_q32_collision_from_tiles<Dat>(
             archive,
             archive_limits,
             limits,
-            Q16CollisionSelection::TerrainAndDirectModels,
+            selection,
         )?
     } else {
         (scene, RigidCollisionReports::default())

@@ -10,11 +10,12 @@ use crate::eqg::{pbr_visual::TiledRigidMaterialProfile, terrain_initial_load::Q3
 use anyhow::ensure;
 use std::path::Path;
 
-/// Explicit options for a bounded q32/v20 visual preview.
+/// Explicit options for a bounded q32 visual bake.
 #[derive(Default)]
 pub struct Q32PreviewOptions<'a> {
     pub textures: TerrainTextureOptions<'a>,
     pub include_direct_models: bool,
+    pub include_object_groups: bool,
     pub model_texture_provider: Option<&'a Q16ModelTextureProvider>,
 }
 
@@ -39,7 +40,7 @@ pub fn build_q32_archive_visual_preview_53rz(
     )
 }
 
-/// Bake q32/v20 terrain with optional local rigid Section A model placements.
+/// Bake q32/v20 terrain with optional direct and grouped model placements.
 pub fn build_q32_archive_visual_preview_with_options_53rz(
     path: &Path,
     descriptor_member: &str,
@@ -51,7 +52,7 @@ pub fn build_q32_archive_visual_preview_with_options_53rz(
 }
 
 /// Bake all visible q32/v20 terrain in bounded batches into a single offline scene.
-/// Direct models, when enabled, are resolved once across the complete DAT.
+/// Selected direct and grouped models resolve once across the complete DAT.
 pub fn build_q32_archive_whole_visual_preview_53rz(
     path: &Path,
     descriptor_member: &str,
@@ -148,8 +149,10 @@ pub(super) fn build_preview_from_tiles<Dat>(
     partitioned: bool,
 ) -> anyhow::Result<TerrainVisualPreview> {
     ensure!(
-        options.model_texture_provider.is_none() || options.include_direct_models,
-        "model texture provider requires the direct placement option"
+        options.model_texture_provider.is_none()
+            || options.include_direct_models
+            || options.include_object_groups,
+        "model texture provider requires at least one model placement option"
     );
     source_xy_bounds(&source.prepared, source.metadata.tile_width, None)?;
     let region = selection.resolve(&source.prepared)?;
@@ -164,24 +167,25 @@ pub(super) fn build_preview_from_tiles<Dat>(
     } else {
         build_preview_scene(terrain, limits, region, side, archive, options.textures)?
     };
-    let (material_policy, emission) = if options.include_direct_models {
-        append_models(
-            tiles,
-            source.metadata.tile_width,
-            archive,
-            limits,
-            RigidPreviewOptions {
-                direct: true,
-                groups: false,
-                material_profile: TiledRigidMaterialProfile::Q32Direct,
-                texture_provider: options.model_texture_provider,
-            },
-            &mut scene,
-            &mut stats,
-        )?
-    } else {
-        Default::default()
-    };
+    let (material_policy, emission) =
+        if options.include_direct_models || options.include_object_groups {
+            append_models(
+                tiles,
+                source.metadata.tile_width,
+                archive,
+                limits,
+                RigidPreviewOptions {
+                    direct: options.include_direct_models,
+                    groups: options.include_object_groups,
+                    material_profile: TiledRigidMaterialProfile::Q32,
+                    texture_provider: options.model_texture_provider,
+                },
+                &mut scene,
+                &mut stats,
+            )?
+        } else {
+            Default::default()
+        };
     let material_profile = preview_material_profile(&scene);
     let mut revision = blake3::Hasher::new();
     revision.update(match tiles {
@@ -197,6 +201,9 @@ pub(super) fn build_preview_from_tiles<Dat>(
     options.textures.update_revision(&mut revision, &stats);
     if options.include_direct_models {
         revision.update(b"direct-rigid-models-v1\0");
+    }
+    if options.include_object_groups {
+        revision.update(b"tog-rigid-models-v1\0");
     }
     if stats
         .direct_models

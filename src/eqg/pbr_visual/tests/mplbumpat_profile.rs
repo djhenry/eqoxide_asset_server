@@ -517,10 +517,10 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
             TiledRigidMaterialProfile::Q16Groups,
             PROPERTIES,
         ),
-        (SHADER, TiledRigidMaterialProfile::Q32Direct, PROPERTIES),
+        (SHADER, TiledRigidMaterialProfile::Q32, PROPERTIES),
         (
             SHADER,
-            TiledRigidMaterialProfile::Q32Direct,
+            TiledRigidMaterialProfile::Q32,
             no_fallback.as_slice(),
         ),
     ] {
@@ -582,7 +582,7 @@ fn q32_tiled_bump_blend_checks_coverage_keeps_low_vertex_alpha_and_uses_blend() 
             0,
             &[0, 1, 3],
             &limits,
-            TiledRigidMaterialProfile::Q32Direct,
+            TiledRigidMaterialProfile::Q32,
             |role, _, opaque| {
                 assert_eq!(opaque, role == TextureRole::Coverage);
                 if opaque {
@@ -605,4 +605,32 @@ fn q32_tiled_bump_blend_checks_coverage_keeps_low_vertex_alpha_and_uses_blend() 
     let mut nonopaque = coverage;
     nonopaque[128] = 64;
     assert!(shade(&nonopaque).is_err());
+
+    let without_coverage: Vec<_> = PROPERTIES
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != COVERAGE && *name != FALLBACK)
+        .collect();
+    let bytes = object(
+        materials::ALPHA_MPL_BUMP_AT,
+        &without_coverage,
+        0.05,
+        "Asymmetric.PNG",
+        "unused.dds",
+    );
+    let source = libeq_eqg::mesh::parse(&bytes).unwrap();
+    let material = resolve_tiled_rigid_material(
+        &source,
+        0,
+        &[0, 1, 3],
+        &limits,
+        TiledRigidMaterialProfile::Q32,
+        |role, _, opaque| {
+            assert!(!opaque && role != TextureRole::Coverage);
+            Ok((role == TextureRole::Diffuse).then_some(7))
+        },
+    )
+    .unwrap();
+    assert!(material.mesh_vertex_alpha);
+    assert_eq!(material.material.alpha_mode, StaticAlphaMode::Blend);
 }

@@ -195,6 +195,7 @@ fn main() -> Result<()> {
         let options = Q32PreviewOptions {
             textures,
             include_direct_models: args.include_direct_models,
+            include_object_groups: false,
             model_texture_provider: texture_provider.as_ref(),
         };
         if args.partition_whole_project {

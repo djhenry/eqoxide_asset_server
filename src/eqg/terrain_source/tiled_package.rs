@@ -156,7 +156,10 @@ fn build_q32_components<Dat>(
     limits: &ArchiveLimits,
     collision_limits: &CollisionWriteLimits,
 ) -> Result<(TerrainVisualPreview, TerrainCandidateBake)> {
-    let models = options.include_direct_models;
+    let placements = Q16CollisionSelection::with_placements(
+        options.include_direct_models,
+        options.include_object_groups,
+    );
     let visual = build_preview_from_tiles(
         source,
         tiles,
@@ -167,8 +170,14 @@ fn build_q32_components<Dat>(
         options,
         true,
     )?;
-    let collision =
-        build_q32_collision_from_tiles(source, tiles, archive, limits, collision_limits, models)?;
+    let collision = build_q32_collision_from_tiles(
+        source,
+        tiles,
+        archive,
+        limits,
+        collision_limits,
+        placements,
+    )?;
     Ok((visual, collision))
 }
 
@@ -209,12 +218,10 @@ fn bake_q16_package(
     ensure!(token(zone), "invalid descriptor zone");
     validate_q16_preview_options(&options)?;
     let collision_limits = package_collision_limits();
-    let placement_selection = match (options.include_direct_models, options.include_object_groups) {
-        (false, false) => Q16CollisionSelection::Terrain,
-        (true, false) => Q16CollisionSelection::TerrainAndDirectModels,
-        (false, true) => Q16CollisionSelection::TerrainAndObjectGroups,
-        (true, true) => Q16CollisionSelection::TerrainWithDirectModelsAndGroups,
-    };
+    let placement_selection = Q16CollisionSelection::with_placements(
+        options.include_direct_models,
+        options.include_object_groups,
+    );
     let (terrain, (visual, collision)) = inspect_q16_by_version(
         path,
         descriptor_member,
