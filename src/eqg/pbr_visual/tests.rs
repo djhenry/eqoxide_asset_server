@@ -1742,6 +1742,11 @@ fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
             &[diffuse, fallback, shininess],
             StaticAlphaMode::Mask { cutoff: 96. / 255. },
         ),
+        (
+            materials::CHROMA_MPL_BASIC_A,
+            &[diffuse, fallback, shininess],
+            StaticAlphaMode::Mask { cutoff: 96. / 255. },
+        ),
     ];
     let limits = EqgPbrLimits::default();
     for &(shader, properties, alpha) in cases {

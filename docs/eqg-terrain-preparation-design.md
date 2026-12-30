@@ -600,6 +600,9 @@ The exact Arcstone and Nektulos variants use the same UV0 PBR. This
 includes opaque bump materials with authored coverage and no normal,
 plus basic and bump cutouts with the declared fallback and shininess
 fields accepted by their respective schemas.
+The South Ro palms use the three-property `Chroma_MPLBasicA.fx` form
+with diffuse, fallback and shininess. It uses the shared UV0 cutout
+material with packed vertex alpha and a 96/255 MASK cutoff.
 
 The q32 `Alpha_MPLBumpAT.fx` variant uses editable, single-sided glTF
 BLEND. The bake validates scaled UVs. When the material supplies a
