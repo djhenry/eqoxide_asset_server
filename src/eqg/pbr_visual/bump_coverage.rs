@@ -7,13 +7,23 @@ const HEADER_LEN: usize = 128;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::eqg) enum OpaqueAlphaFormats {
     Bc3Only,
-    Bc2OrBc3,
+    Bc1ToBc3,
 }
 
 #[derive(Clone, Copy)]
 enum AlphaEncoding {
+    Bc1,
     Bc2,
     Bc3,
+}
+
+impl AlphaEncoding {
+    fn block_size(self) -> usize {
+        match self {
+            Self::Bc1 => 8,
+            Self::Bc2 | Self::Bc3 => 16,
+        }
+    }
 }
 
 struct CoverageLayout {
@@ -33,8 +43,8 @@ impl CoverageLayout {
         })
     }
 
-    fn block_bytes(width: usize, height: usize) -> usize {
-        width.div_ceil(4) * height.div_ceil(4) * 16
+    fn level_bytes(&self, width: usize, height: usize) -> usize {
+        width.div_ceil(4) * height.div_ceil(4) * self.encoding.block_size()
     }
 }
 
@@ -45,7 +55,7 @@ fn layout(
 ) -> Result<CoverageLayout> {
     let format_name = match formats {
         OpaqueAlphaFormats::Bc3Only => "BC3",
-        OpaqueAlphaFormats::Bc2OrBc3 => "BC2 or BC3",
+        OpaqueAlphaFormats::Bc1ToBc3 => "BC1, BC2 or BC3",
     };
     ensure!(
         data.len() >= HEADER_LEN && data.starts_with(b"DDS "),
@@ -61,7 +71,8 @@ fn layout(
     );
     let encoding = match &data[84..88] {
         b"DXT5" => AlphaEncoding::Bc3,
-        b"DXT3" if formats == OpaqueAlphaFormats::Bc2OrBc3 => AlphaEncoding::Bc2,
+        b"DXT1" if formats == OpaqueAlphaFormats::Bc1ToBc3 => AlphaEncoding::Bc1,
+        b"DXT3" if formats == OpaqueAlphaFormats::Bc1ToBc3 => AlphaEncoding::Bc2,
         _ => anyhow::bail!(
             "opaque coverage texture requires legacy {format_name} DDS pixel metadata"
         ),
@@ -102,10 +113,10 @@ fn layout(
     };
     let bytes: usize = layout
         .dimensions()
-        .map(|(w, h)| CoverageLayout::block_bytes(w, h))
+        .map(|(w, h)| layout.level_bytes(w, h))
         .sum();
     ensure!(
-        word(20) as usize == CoverageLayout::block_bytes(width as usize, height as usize)
+        word(20) as usize == layout.level_bytes(width as usize, height as usize)
             && data.len() - HEADER_LEN == bytes,
         "opaque coverage texture payload length does not match the declared DDS levels"
     );
@@ -128,7 +139,7 @@ pub(in crate::eqg) fn validate_opaque_block_alpha(
     charge_alpha_samples(coverage.dimensions().map(|(w, h)| w * h).sum())?;
     let mut payload = &data[HEADER_LEN..];
     for (level, (width, height)) in coverage.dimensions().enumerate() {
-        let (blocks, remainder) = payload.split_at(CoverageLayout::block_bytes(width, height));
+        let (blocks, remainder) = payload.split_at(coverage.level_bytes(width, height));
         validate_level(blocks, width, height, coverage.encoding)
             .with_context(|| format!("opaque coverage texture mip level {level}"))?;
         payload = remainder;
@@ -143,9 +154,15 @@ fn validate_level(
     encoding: AlphaEncoding,
 ) -> Result<()> {
     let blocks_across = width.div_ceil(4);
-    for (index, block) in blocks.chunks_exact(16).enumerate() {
+    for (index, block) in blocks.chunks_exact(encoding.block_size()).enumerate() {
         let alpha = u64::from_le_bytes(block[..8].try_into().unwrap());
         let opaque: [bool; 16] = match encoding {
+            // BC1 selector 3 is transparent only in three-color mode.
+            AlphaEncoding::Bc1 => {
+                let color0 = alpha as u16;
+                let color1 = (alpha >> 16) as u16;
+                std::array::from_fn(|i| color0 > color1 || (alpha >> (32 + 2 * i)) & 3 != 3)
+            }
             // BC2 stores one four-bit alpha per texel, least significant first.
             AlphaEncoding::Bc2 => std::array::from_fn(|i| (alpha >> (4 * i)) & 15 == 15),
             AlphaEncoding::Bc3 => {

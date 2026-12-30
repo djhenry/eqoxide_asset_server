@@ -489,16 +489,55 @@ fn q32_bc2_coverage_checks_alpha_in_logical_mip_texels() {
     let last_block = bytes.len() - 16;
     // A 1-by-1 mip uses only the first nibble. Padding may have any alpha.
     bytes[last_block] = 0x0f;
-    validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc2OrBc3, |samples| {
+    validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc1ToBc3, |samples| {
         assert_eq!(samples, 43);
         Ok(())
     })
     .unwrap();
     bytes[last_block] = 0xfe;
     let error =
-        validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc2OrBc3, |_| Ok(())).unwrap_err();
+        validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc1ToBc3, |_| Ok(())).unwrap_err();
     let message = format!("{error:#}");
     assert!(message.contains("mip level 3") && message.contains("requires opaque alpha"));
+}
+
+#[test]
+fn q32_bc1_coverage_checks_mode_and_all_logical_mip_texels() {
+    let mut bytes = coverage_chain();
+    let base_blocks = (bytes.len() - 128) / 16 - 3;
+    bytes.truncate(128);
+    put(&mut bytes, 20, (base_blocks * 8) as u32);
+    bytes[84..88].copy_from_slice(b"DXT1");
+    for _ in 0..base_blocks + 2 {
+        // Selector 3 in four-color mode is opaque.
+        bytes.extend([1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    }
+    // Equal endpoints select three-color mode. Only selector 0 of this
+    // 1-by-1 level addresses a logical texel.
+    bytes.extend([0, 0, 0, 0, 0xfc, 0xff, 0xff, 0xff]);
+    let validate = |bytes: &[u8]| {
+        validate_opaque_block_alpha(bytes, OpaqueAlphaFormats::Bc1ToBc3, |samples| {
+            assert_eq!(samples, 43);
+            Ok(())
+        })
+    };
+    validate(&bytes).unwrap();
+    assert!(
+        validate_opaque_block_alpha(&bytes, OpaqueAlphaFormats::Bc3Only, |_| {
+            panic!("BC3-only profile must refuse DXT1 before charging samples")
+        })
+        .is_err()
+    );
+    assert!(validate_opaque_block_alpha(
+        &bytes[..bytes.len() - 1],
+        OpaqueAlphaFormats::Bc1ToBc3,
+        |_| panic!("truncated payload must be refused before charging samples")
+    )
+    .is_err());
+    let tail_selectors = bytes.len() - 4;
+    bytes[tail_selectors] |= 3;
+    let error = format!("{:#}", validate(&bytes).unwrap_err());
+    assert!(error.contains("mip level 3") && error.contains("requires opaque alpha"));
 }
 
 #[test]
@@ -588,7 +627,7 @@ fn q32_tiled_bump_blend_checks_coverage_keeps_low_vertex_alpha_and_uses_blend() 
                 if opaque {
                     validate_opaque_block_alpha(
                         coverage,
-                        OpaqueAlphaFormats::Bc2OrBc3,
+                        OpaqueAlphaFormats::Bc1ToBc3,
                         |_| Ok(()),
                     )?;
                     checked_coverage = true;
