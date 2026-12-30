@@ -39,7 +39,23 @@ fn native_boats_keep_geometry_textures_and_deterministic_output() {
             "{name}: repeated exports differ"
         );
         let (document, buffers, images) = gltf::import(&first).unwrap();
-        assert_eq!(document.meshes().len(), 1, "{name}");
+        // The visual mesh, then the authored `col_<name>.mod` hull as a `__collision__` mesh.
+        assert_eq!(document.meshes().len(), 2, "{name}");
+        let collision = document
+            .meshes()
+            .find(|m| m.name() == Some("__collision__"))
+            .unwrap_or_else(|| panic!("{name}: no __collision__ mesh"));
+        assert_eq!(collision.primitives().len(), 1, "{name}");
+        let col_primitive = collision.primitives().next().unwrap();
+        let col_reader = col_primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+        let col_positions: Vec<_> = col_reader.read_positions().unwrap().collect();
+        let col_indices: Vec<_> = col_reader.read_indices().unwrap().into_u32().collect();
+        assert!(!col_positions.is_empty() && col_indices.len() >= 3, "{name}");
+        assert_eq!(col_indices.len() % 3, 0, "{name}");
+        assert!(
+            col_indices.iter().all(|&i| (i as usize) < col_positions.len()),
+            "{name}"
+        );
         assert_eq!(document.materials().len(), index_counts.len(), "{name}");
         assert_eq!(images.len(), index_counts.len(), "{name}");
         assert_eq!(document.skins().len(), 0, "boat conversion remains static");
