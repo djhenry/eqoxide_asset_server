@@ -1742,7 +1742,12 @@ fn packed_v20_profiles_bind_the_same_material_sources_as_q16_v21() {
             .iter()
             .copied(),
     );
-    let base = ecosystem(&[("Sand", "Cover.DDS")]);
+    let mut base = ecosystem(&[("Sand", "Cover.DDS")]);
+    base.push_str(
+        "*OBJECTPART *LAYER rocks *OBJECT pebble \
+         *RELATIONSHIP canopy *MINDISTANCE 0 *MAXDISTANCE 2 *END_RELATIONSHIP \
+         *END_LAYER *END_OBJECTPART",
+    );
     let overlay = ecosystem(&[("Dust", "Ridge.dds")]);
     let pack = |project: &[u8], dat: &[u8]| {
         archive(&[
