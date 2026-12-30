@@ -98,6 +98,11 @@ texture sample sites and 128 MiB per GLB. Old Kithicor fits at
 `--texture-side 36` with `--profile q32-v21 --include-direct-models
 --include-object-groups`.
 
+South Ro's 796 terrain tiles fit at `--texture-side 32` with the default
+`q32-v20` profile and `--descriptor-member ro.zon`. Its ECO object
+relationship records are readable source metadata. The terrain bake uses
+the texture layers and does not run procedural object or flora placement.
+
 The package uses the existing descriptor and manifest versions. Its bake
 revision binds the zone and the visual and collision bake inputs and policies.
 Both GLB headers and the descriptor carry this revision. The immutable
