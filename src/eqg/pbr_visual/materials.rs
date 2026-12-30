@@ -146,7 +146,9 @@ pub(super) fn tiled_schema(
             (MPL_BUMP_2UV | "Opaque_MPLSB2UV.fx", 4) => return Ok(&[C, D, N, S]),
             (MPL_BUMP, 5) => return Ok(&[C, D, N, CS, S]),
             (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),
-            (ALPHA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT, 3) => return Ok(&[D, F, S]),
+            (ALPHA_MPL_BASIC_A | CHROMA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT, 3) => {
+                return Ok(&[D, F, S]);
+            }
             (ALPHA_MPL_BUMP_AT, 3) => return Ok(&[D, N, CS]),
             (ALPHA_MPL_BUMP_AT, _) => return schema(CHROMA_MPL_BUMP_AT, property_count),
             (CHROMA_MPL_BUMP_AT, 4) => return Ok(&[C, D, N, CS]),
