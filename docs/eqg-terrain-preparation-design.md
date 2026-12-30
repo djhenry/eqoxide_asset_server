@@ -101,8 +101,8 @@ available through the borrowed source reader.
 defaults to q16-v21. The q32 profile bakes terrain and its materials
 using the authored height grid and prepared triangle indices. It
 preserves holes and accepts the same region, texture and normal-map
-options. The q32 preview also accepts direct placements. Object-group
-and water-sheet flags require a q16 profile.
+options. Regional q32-v20 previews accept direct and grouped placements.
+Water-sheet flags require a q16 profile.
 The `q32-v21` preview exports terrain for explicit tile bounds, using
 authored heights and the prepared triangle stream. The
 `eqg_q32_scene_package --profile q32-v21` command pairs whole-project
@@ -603,6 +603,9 @@ fields accepted by their respective schemas.
 The South Ro palms use the three-property `Chroma_MPLBasicA.fx` form
 with diffuse, fallback and shininess. It uses the shared UV0 cutout
 material with packed vertex alpha and a 96/255 MASK cutoff.
+The South Ro caravan shutter uses `Opaque_MPLBump.fx` with diffuse,
+normal, coverage scale and shininess. The existing opaque UV0 material
+binds the authored texture references and uses diffuse color.
 
 The q32 `Alpha_MPLBumpAT.fx` variant uses editable, single-sided glTF
 BLEND. The bake validates scaled UVs. When the material supplies a
@@ -657,6 +660,9 @@ complete mip chain. Every logical texel in the stored chain must be
 opaque, including the levels smaller than one block. The q32 placement
 profile also accepts legacy BC1 (DXT1) and BC2 (DXT3) with the same
 opacity proof.
+The South Ro island tower uses the q32 six-property
+`Chroma_MPLBumpA.fx` form with diffuse, fallback, normal, coverage,
+coverage scale and shininess. It uses the same validated cutout profile.
 Coverage RGB, normal and fallback sampling stay unapplied.
 
 `Opaque_MPLBasic.fx` uses editable neutral PBR with a diffuse texture

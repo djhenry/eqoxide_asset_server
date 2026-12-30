@@ -187,15 +187,13 @@ fn main() -> Result<()> {
             "use eqg_q32_scene_package for q32-v20 packages"
         );
         ensure!(
-            !args.include_object_groups
-                && !args.include_water_sheets
-                && !args.include_named_water_sheets,
-            "q32-v20 terrain preview does not support object-group or water options"
+            !args.include_water_sheets && !args.include_named_water_sheets,
+            "q32-v20 terrain preview does not support water options"
         );
         let options = Q32PreviewOptions {
             textures,
             include_direct_models: args.include_direct_models,
-            include_object_groups: false,
+            include_object_groups: args.include_object_groups,
             model_texture_provider: texture_provider.as_ref(),
         };
         if args.partition_whole_project {

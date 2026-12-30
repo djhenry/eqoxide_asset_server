@@ -6,6 +6,7 @@ const NORMAL: &str = "e_TextureNormal0";
 const COVERAGE: &str = "e_TextureCoverage0";
 const FALLBACK: &str = "e_TextureFallback0";
 const SCALE: &str = "e_fCoverageScale0";
+const SHININESS: &str = "e_fShininess0";
 const PROPERTIES: &[(&str, u32)] = &[
     (DIFFUSE, 2),
     (NORMAL, 2),
@@ -65,9 +66,12 @@ fn object(
     put(&mut bytes, 16, 4);
     let start = start + shader_name.len();
     for (index, &(name, kind)) in props.iter().enumerate() {
-        if name == SCALE && kind == 0 {
-            put(&mut bytes, start + 16 + index * 12 + 8, scale.to_bits());
-        }
+        let value = match (name, kind) {
+            (SCALE, 0) => scale,
+            (SHININESS, 0) => 12.0,
+            _ => continue,
+        };
+        put(&mut bytes, start + 16 + index * 12 + 8, value.to_bits());
     }
     let mut neighbor = bytes[start..start + 16].to_vec();
     put(&mut neighbor, 8, len);
@@ -544,6 +548,8 @@ fn q32_bc1_coverage_checks_mode_and_all_logical_mip_texels() {
 fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
     let limits = EqgPbrLimits::default();
     let coverage = coverage_chain();
+    let mut with_shininess = PROPERTIES.to_vec();
+    with_shininess.push((SHININESS, 0));
     let no_fallback: Vec<_> = PROPERTIES
         .iter()
         .copied()
@@ -557,6 +563,11 @@ fn tiled_bump_mask_requires_coverage_and_checks_only_referenced_vertices() {
             PROPERTIES,
         ),
         (SHADER, TiledRigidMaterialProfile::Q32, PROPERTIES),
+        (
+            materials::CHROMA_MPL_BUMP_A,
+            TiledRigidMaterialProfile::Q32,
+            with_shininess.as_slice(),
+        ),
         (
             SHADER,
             TiledRigidMaterialProfile::Q32,

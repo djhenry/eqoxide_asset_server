@@ -1720,9 +1720,10 @@ fn q32_tiled_bump2uv_accepts_the_authored_shininess_variant() {
 }
 
 #[test]
-fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
+fn q32_tiled_resolves_opaque_bump_variants_and_chroma_with_fallback() {
     let diffuse = ("e_TextureDiffuse0", 2);
     let coverage = ("e_TextureCoverage0", 2);
+    let normal = ("e_TextureNormal0", 2);
     let scale = ("e_fCoverageScale0", 0);
     let shininess = ("e_fShininess0", 0);
     let fallback = ("e_TextureFallback0", 2);
@@ -1735,6 +1736,11 @@ fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
         (
             "Opaque_MPLBump.fx",
             &[coverage, diffuse, scale, shininess],
+            StaticAlphaMode::Opaque,
+        ),
+        (
+            "Opaque_MPLBump.fx",
+            &[diffuse, normal, scale, shininess],
             StaticAlphaMode::Opaque,
         ),
         (
@@ -1771,7 +1777,9 @@ fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
         assert_eq!(resolved.mesh_vertex_alpha, alpha != StaticAlphaMode::Opaque);
         assert_eq!(
             roles,
-            if alpha == StaticAlphaMode::Opaque {
+            if properties.contains(&normal) {
+                vec![TextureRole::Diffuse, TextureRole::Normal]
+            } else if alpha == StaticAlphaMode::Opaque {
                 vec![TextureRole::Coverage, TextureRole::Diffuse]
             } else {
                 vec![TextureRole::Diffuse, TextureRole::Fallback]
