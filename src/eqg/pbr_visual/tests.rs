@@ -1696,12 +1696,8 @@ fn tiled_q16_accepts_exact_opaque_model_variants() {
 
 #[test]
 fn q32_tiled_bump2uv_accepts_the_authored_shininess_variant() {
-    let schema = materials::tiled_schema(
-        "Opaque_MPLBump2UV.fx",
-        4,
-        TiledRigidMaterialProfile::Q32Direct,
-    )
-    .unwrap();
+    let schema =
+        materials::tiled_schema("Opaque_MPLBump2UV.fx", 4, TiledRigidMaterialProfile::Q32).unwrap();
     assert_eq!(
         schema,
         [
@@ -1757,7 +1753,7 @@ fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
             0,
             &[0, 1, 2],
             &limits,
-            TiledRigidMaterialProfile::Q32Direct,
+            TiledRigidMaterialProfile::Q32,
             |role, _, opaque| {
                 assert!(!opaque);
                 roles.push(role);
@@ -1786,7 +1782,7 @@ fn q32_tiled_resolves_opaque_bump_without_normals_and_chroma_with_fallback() {
             0,
             &[0, 1, 2],
             &limits,
-            TiledRigidMaterialProfile::Q32Direct,
+            TiledRigidMaterialProfile::Q32,
             |_, _, _| panic!("wrong property set must refuse before loading textures"),
         )
         .is_err());
@@ -1827,7 +1823,7 @@ fn q32_static_lava_requires_one_opaque_diffuse_provider() {
         0,
         &[0, 1, 2],
         &limits,
-        TiledRigidMaterialProfile::Q32Direct,
+        TiledRigidMaterialProfile::Q32,
         |role, name, opaque| {
             binds.push((role, name.to_owned(), opaque));
             Ok((role == TextureRole::Diffuse).then_some(7))
@@ -1852,7 +1848,7 @@ fn q32_static_lava_requires_one_opaque_diffuse_provider() {
         0,
         &[0, 1, 2],
         &limits,
-        TiledRigidMaterialProfile::Q32Direct,
+        TiledRigidMaterialProfile::Q32,
         |_, _, _| panic!("different layers must refuse before binding textures"),
     )
     .err()

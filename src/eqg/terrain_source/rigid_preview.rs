@@ -436,7 +436,7 @@ impl RigidBake<'_> {
             self.limits.max_name_bytes,
         )?;
         if require_opaque_alpha {
-            let formats = if self.material_profile == TiledRigidMaterialProfile::Q32Direct
+            let formats = if self.material_profile == TiledRigidMaterialProfile::Q32
                 && role == TextureRole::Coverage
             {
                 OpaqueAlphaFormats::Bc2OrBc3

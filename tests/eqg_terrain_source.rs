@@ -1830,9 +1830,21 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
     }
     let extension_start = flags + 1024 + 4;
     v21.splice(extension_start..extension_start, extension);
+    v21.truncate(v21.len() - 4);
+    v21.extend(1u32.to_le_bytes());
+    v21.extend(b"Scene\0");
+    for coordinate in tile {
+        v21.extend((coordinate as u32).to_le_bytes());
+    }
+    for value in [10.0f32, 5., 2., 0., 0., 90., 1., 1., 1., 0.] {
+        v21.extend(value.to_le_bytes());
+    }
     let eco = ecosystem(&[("Ground", "cover.dds")]);
     let cover = solid_bc1(0xffff);
     let model = authored_preview_cutout();
+    let group = b"*BEGIN_OBJECTGROUP
+        *BEGIN_OBJECT *NAME Ledger *POSITION 2 3 4 *ROTATION 0 0 0 *SCALE 2
+        *END_OBJECT *END_OBJECTGROUP";
     let pack = |descriptor: &[u8], bytes: &[u8]| {
         archive(&[
             ("Entry.zon", descriptor),
@@ -1842,6 +1854,7 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
             ("dust.dds", &cover),
             ("wind.dds", b"bound terrain normal"),
             ("Ledger.mod", &model),
+            ("Scene.tog", group),
             ("paint.dds", &cover),
         ])
     };
@@ -1913,6 +1926,7 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
         33,
         Q32PreviewOptions {
             include_direct_models: true,
+            include_object_groups: true,
             ..Default::default()
         },
         &store,
@@ -1922,11 +1936,21 @@ fn q32_v21_terrain_paths_consume_the_extension_and_reuse_v20_geometry() {
     assert_eq!(package.visual.emitted_tiles, 1);
     let direct = package.visual.direct_models.unwrap();
     assert_eq!((direct.models, direct.instances), (1, 2));
+    let group = package.visual.object_groups.unwrap();
+    assert_eq!(
+        (group.placements, group.instances, group.new_meshes),
+        (1, 1, 0)
+    );
     assert_eq!(
         package.collision.collision_triangles,
         report.collision_triangles
     );
     assert_eq!(package.collision.direct_models.unwrap().instances, 2);
+    let group_collision = package.collision.object_groups.unwrap();
+    assert_eq!(
+        (group_collision.groups, group_collision.children.instances),
+        (1, 1)
+    );
 }
 
 #[test]

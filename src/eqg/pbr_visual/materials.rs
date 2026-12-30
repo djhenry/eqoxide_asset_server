@@ -34,7 +34,7 @@ pub(super) const CHROMA_MPL_BUMP_AT: &str = "Chroma_MPLBumpAT.fx";
 pub(in crate::eqg) enum TiledRigidMaterialProfile {
     Q16Direct,
     Q16Groups,
-    Q32Direct,
+    Q32,
 }
 
 // The nine-field form omits the slide suffix. The twelve-field form omits
@@ -129,7 +129,7 @@ pub(super) fn tiled_schema(
     property_count: usize,
     profile: TiledRigidMaterialProfile,
 ) -> Result<&'static [(&'static str, u32)]> {
-    if profile == TiledRigidMaterialProfile::Q32Direct {
+    if profile == TiledRigidMaterialProfile::Q32 {
         // Exact property sets observed in q32 direct-placement models.
         match (shader, property_count) {
             (MAX_LAVA, _) => {
@@ -143,10 +143,11 @@ pub(super) fn tiled_schema(
                     SLIDE_2_Y,
                 ]);
             }
-            (MPL_BUMP_2UV, 4) => return Ok(&[C, D, N, S]),
+            (MPL_BUMP_2UV | "Opaque_MPLSB2UV.fx", 4) => return Ok(&[C, D, N, S]),
             (MPL_BUMP, 5) => return Ok(&[C, D, N, CS, S]),
             (ALPHA_MPL_BASIC_A, 2) => return Ok(&[D, S]),
             (ALPHA_MPL_BASIC_A | CHROMA_MPL_BASIC_AT, 3) => return Ok(&[D, F, S]),
+            (ALPHA_MPL_BUMP_AT, 3) => return Ok(&[D, N, CS]),
             (ALPHA_MPL_BUMP_AT, _) => return schema(CHROMA_MPL_BUMP_AT, property_count),
             (CHROMA_MPL_BUMP_AT, 4) => return Ok(&[C, D, N, CS]),
             (CHROMA_MPL_BUMP_AT, 5) => return Ok(&[C, D, N, CS, S]),
@@ -155,7 +156,7 @@ pub(super) fn tiled_schema(
         }
     }
     // Accept the exact opaque property sets observed in packed q16 models.
-    if profile != TiledRigidMaterialProfile::Q32Direct {
+    if profile != TiledRigidMaterialProfile::Q32 {
         match shader {
             "Opaque_MaxCB1.fx" | "Opaque_MaxCBS1.fx" | OPAQUE_MAX_CG1 => {
                 return schema(shader, property_count);
@@ -201,10 +202,8 @@ pub(super) fn validate_tiled_properties(
     let has = |name| props.iter().any(|property| property.name == name);
     let schema: &[(&str, u32)] = match (profile, shader, props.len()) {
         // These authored sets have the same length as their original forms.
-        (TiledRigidMaterialProfile::Q32Direct, MPL_BUMP, 4) if has(S.0) => &[C, D, CS, S],
-        (TiledRigidMaterialProfile::Q32Direct, CHROMA_MPL_BUMP_AT, 5) if has(F.0) => {
-            &[C, D, F, N, CS]
-        }
+        (TiledRigidMaterialProfile::Q32, MPL_BUMP, 4) if has(S.0) => &[C, D, CS, S],
+        (TiledRigidMaterialProfile::Q32, CHROMA_MPL_BUMP_AT, 5) if has(F.0) => &[C, D, F, N, CS],
         _ => schema,
     };
     validate_properties(shader, props, schema)
