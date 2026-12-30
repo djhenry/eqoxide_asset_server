@@ -153,7 +153,7 @@ pub(super) fn tiled_schema(
             (ALPHA_MPL_BUMP_AT, _) => return schema(CHROMA_MPL_BUMP_AT, property_count),
             (CHROMA_MPL_BUMP_AT, 4) => return Ok(&[C, D, N, CS]),
             (CHROMA_MPL_BUMP_AT, 5) => return Ok(&[C, D, N, CS, S]),
-            (CHROMA_MPL_BUMP_AT, 6) => return Ok(&[C, D, F, N, CS, S]),
+            (CHROMA_MPL_BUMP_A | CHROMA_MPL_BUMP_AT, 6) => return Ok(&[C, D, F, N, CS, S]),
             _ => {}
         }
     }
@@ -204,6 +204,7 @@ pub(super) fn validate_tiled_properties(
     let has = |name| props.iter().any(|property| property.name == name);
     let schema: &[(&str, u32)] = match (profile, shader, props.len()) {
         // These authored sets have the same length as their original forms.
+        (TiledRigidMaterialProfile::Q32, MPL_BUMP, 4) if has(N.0) && has(S.0) => &[D, N, CS, S],
         (TiledRigidMaterialProfile::Q32, MPL_BUMP, 4) if has(S.0) => &[C, D, CS, S],
         (TiledRigidMaterialProfile::Q32, CHROMA_MPL_BUMP_AT, 5) if has(F.0) => &[C, D, F, N, CS],
         _ => schema,
