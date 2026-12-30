@@ -439,7 +439,7 @@ impl RigidBake<'_> {
             let formats = if self.material_profile == TiledRigidMaterialProfile::Q32
                 && role == TextureRole::Coverage
             {
-                OpaqueAlphaFormats::Bc2OrBc3
+                OpaqueAlphaFormats::Bc1ToBc3
             } else {
                 OpaqueAlphaFormats::Bc3Only
             };
