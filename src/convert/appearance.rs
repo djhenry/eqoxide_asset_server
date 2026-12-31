@@ -282,6 +282,14 @@ fn copy_of(body: &Body, indices: &[u32], material_idx: usize, extras: serde_json
 /// Returns the meshes of the item model named by the prefix `actor`, posed by the bones of the
 /// item model, moved by `place` into the bind pose of the character and bound to `joint`, or an
 /// empty list if `docs` has no such model. Textures come from `pfs`.
+/// Returns `true` if the mesh `name` belongs to the item model `actor`, as in `IT1300_`.
+///
+/// The mesh of an actor may carry a suffix between the item number and `_DMSPRITEDEF`.
+fn is_item_mesh(name: &str, actor: &str) -> bool {
+    name.strip_prefix(actor.trim_end_matches('_'))
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()) && rest.ends_with("_DMSPRITEDEF"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_parts(
     pfs: &mut libeq_pfs::PfsReader<fs::File>,
@@ -294,13 +302,12 @@ fn item_parts(
     textures: &mut Vec<TextureData>,
     texture_map: &mut HashMap<String, usize>,
 ) -> Result<Vec<Part>> {
-    let mesh_name = format!("{actor}DMSPRITEDEF");
     let mut parts = Vec::new();
     for (doc, bytes) in docs {
-        let Some(frag) = doc
-            .fragment_iter::<DmSpriteDef2>()
-            .find(|f| doc.get_string(f.name_reference) == Some(mesh_name.as_str()))
-        else {
+        let Some((frag, mesh_name)) = doc.fragment_iter::<DmSpriteDef2>().find_map(|f| {
+            let name = doc.get_string(f.name_reference)?;
+            is_item_mesh(name, actor).then_some((f, name))
+        }) else {
             continue;
         };
         // each run of vertices is stored in the frame of one bone of the item model
@@ -323,7 +330,7 @@ fn item_parts(
             .collect();
 
         let wld = libeq_wld::load(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let Some(mesh) = wld.meshes().find(|m| m.name() == Some(mesh_name.as_str())) else { continue };
+        let Some(mesh) = wld.meshes().find(|m| m.name() == Some(mesh_name)) else { continue };
         let uvs = mesh.texture_coordinates();
         for primitive in mesh.primitives() {
             let indices = primitive.indices();
@@ -361,6 +368,14 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn item_mesh_name_may_carry_a_suffix() {
+        assert!(is_item_mesh("IT1300_DMSPRITEDEF", "IT1300_"));
+        assert!(is_item_mesh("IT1302IT01_DMSPRITEDEF", "IT1302_"));
+        assert!(!is_item_mesh("IT13020_DMSPRITEDEF", "IT1302_"));
+        assert!(!is_item_mesh("IT1302_ACTORDEF", "IT1302_"));
+    }
 
     #[test]
     fn player_race_reads_the_model_code() {
