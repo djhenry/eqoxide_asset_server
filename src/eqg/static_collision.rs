@@ -451,14 +451,14 @@ pub fn build_static_collision(
     o: &CollisionOwnerBindings,
     l: &CollisionBridgeLimits,
 ) -> Result<BridgedStaticCollision> {
-    build_candidates(s, o, l, false)
+    build_candidates(s, o, l, None)
 }
 
 fn build_candidates(
     s: &BinaryZoneScene,
     o: &CollisionOwnerBindings,
     l: &CollisionBridgeLimits,
-    package_preview: bool,
+    package_lod_placements: Option<&BTreeSet<usize>>,
 ) -> Result<BridgedStaticCollision> {
     let mut work = preflight(s, o, l)?;
     let terrain = validate_source(s)?;
@@ -506,9 +506,11 @@ fn build_candidates(
                 let mi = s.model_slots[p.model_index.unwrap() as usize].unwrap();
                 ensure!(
                     p.extension_data.is_empty()
-                        || (package_preview
-                            && s.version == 2
-                            && p.extension_data.len() / 4 == s.meshes[mi].vertices.len()),
+                        || (s.version == 2
+                            && package_lod_placements.is_some_and(|lod| {
+                                p.extension_data.len() / 4 == s.meshes[mi].vertices.len()
+                                    || lod.contains(&pi)
+                            })),
                     "included placement extension is unresolved"
                 );
                 ensure!(p.scale > 0., "included placement requires positive scale");
@@ -536,7 +538,7 @@ fn build_candidates(
             if surface::assess(t.material_index, m.materials.len(), t.flags)
                 .default_collision_query_candidate
             {
-                if package_preview && mi == terrain {
+                if package_lod_placements.is_some() && mi == terrain {
                     let [a, b, c] = t.vertex_indices.map(|i| m.vertices[i as usize].position);
                     if a == b || b == c || c == a {
                         omitted_coincident_terrain_faces += 1;
@@ -698,6 +700,7 @@ fn build_candidates(
 pub(super) fn build_package_collision(
     scene: &BinaryZoneScene,
     selected: &BTreeSet<usize>,
+    verified_lod_placements: &BTreeSet<usize>,
     limits: &CollisionBridgeLimits,
 ) -> Result<BridgedStaticCollision> {
     ensure!(
@@ -742,7 +745,7 @@ pub(super) fn build_package_collision(
             placements,
         },
         limits,
-        true,
+        Some(verified_lod_placements),
     )
 }
 

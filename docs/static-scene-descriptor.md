@@ -101,7 +101,10 @@ zero-based EQGZ record ordinals. Use `visual.geometry.instance_sources`
 in the bake report to identify eligible records. The package retains their source transforms
 and records the selection in its bake identity. V2 records with lighting
 words are eligible after visual validation and an exact current vertex pool
-count match. Lighting remains unapplied.
+or verified ordered LOD pool count match. For accepted LOD chains, the
+placement uses the base model's collision candidates. A verified chain
+with an authored collision model requires a dedicated hull adapter and
+refuses the selection. Lighting remains unapplied.
 
 Both available components share the package bake revision and immutable
 manifest. The standalone viewer can open this package from a dedicated
