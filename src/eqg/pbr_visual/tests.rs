@@ -407,6 +407,79 @@ fn binary_scene_package_pairs_only_requested_terrain_collision() {
 }
 
 #[test]
+fn binary_scene_package_binds_selected_placement_ordinals_to_source() {
+    use crate::eqg::scene_package::{
+        bake_binary_eqg_scene_package, bake_binary_eqg_scene_package_with_placements,
+        BinaryPlacementSelection,
+    };
+
+    let props = &[("e_TextureDiffuse0", 2)];
+    let mut object = model("Opaque_MPLBasic.fx", props, false);
+    let flags = object.len() - 24;
+    object[flags..flags + 4].fill(0);
+    let f = Fixture::members(vec![
+        (
+            "terrain.ter".into(),
+            model("Opaque_MPLBasic.fx", props, true),
+        ),
+        ("object.mod".into(), object),
+        ("Asymmetric.PNG".into(), png()),
+        ("zone.zon".into(), descriptor()),
+    ]);
+    let store = f._tmp.path().join("store");
+    let descriptor = DescriptorSource::Archive("zone.zon");
+    let visual = bake_binary_eqg_scene_package(&f.archive, descriptor, "authored", false, &store)
+        .unwrap()
+        .visual;
+    let DescriptorIdentity::ArchiveMember { content_hash, .. } = visual.descriptor else {
+        panic!("expected the archive descriptor");
+    };
+    let mut selection = BinaryPlacementSelection {
+        archive_blake3: visual.archive_blake3,
+        descriptor_blake3: content_hash,
+        placements: vec![2, 1],
+    };
+    let bake = |selection: &BinaryPlacementSelection| {
+        bake_binary_eqg_scene_package_with_placements(
+            &f.archive, descriptor, "authored", selection, &store,
+        )
+    };
+    let paired = bake(&selection).unwrap();
+    let collision = paired.selected_placement_collision.unwrap();
+    assert_eq!(collision.work.expanded_triangles, 2);
+    assert_eq!(
+        collision
+            .owners
+            .iter()
+            .filter_map(|o| o.instance_index)
+            .count(),
+        2
+    );
+    assert!(paired.terrain_collision.is_none());
+    selection.placements.reverse();
+    assert_eq!(
+        bake(&selection).unwrap().manifest_revision,
+        paired.manifest_revision
+    );
+    selection.placements = vec![1, 1];
+    assert!(bake(&selection)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate"));
+    selection.placements = vec![0];
+    assert!(bake(&selection)
+        .unwrap_err()
+        .to_string()
+        .contains("excluded"));
+    selection.placements = vec![1];
+    selection.descriptor_blake3 = "0".repeat(64);
+    assert!(bake(&selection)
+        .unwrap_err()
+        .to_string()
+        .contains("source identity mismatch"));
+}
+
+#[test]
 fn every_family_preserves_samples_source_and_repeated_placements() {
     for (shader, props) in FAMILIES {
         let f = Fixture::new(shader, props);

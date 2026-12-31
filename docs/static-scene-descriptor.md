@@ -93,6 +93,16 @@ the placements outside this scope. The retained candidates pass strict
 position and triangle validation. Omitting the flag produces the
 visual package with collision marked `not-extracted`.
 
+Use `--collision-selection FILE.json` instead of `--terrain-collision`
+to include terrain and selected placed meshes. Set `archive_blake3` and
+`descriptor_blake3` to the visual report's `archive_blake3` and
+`descriptor.content_hash`. Set `placements` to a nonempty list of unique,
+zero-based EQGZ record ordinals. Use `visual.geometry.instance_sources`
+in the bake report to identify eligible records. The package retains their source transforms
+and records the selection in its bake identity. V2 records with lighting
+words are eligible after visual validation and an exact current vertex pool
+count match. Lighting remains unapplied.
+
 Both available components share the package bake revision and immutable
 manifest. The standalone viewer can open this package from a dedicated
 local store or a staging asset server. Gameplay collision and semantic
