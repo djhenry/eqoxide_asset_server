@@ -84,58 +84,157 @@ fn glb(f: &Fixture, r: &ResolvedEqgPbrPreview) -> Vec<u8> {
     std::fs::read(output).unwrap()
 }
 
+fn package_selection(f: &Fixture) -> crate::eqg::scene_package::BinaryPlacementSelection {
+    let visual = f.load().unwrap().report;
+    let DescriptorIdentity::Loose { content_hash } = visual.descriptor else {
+        panic!("expected the loose descriptor");
+    };
+    crate::eqg::scene_package::BinaryPlacementSelection {
+        archive_blake3: visual.archive_blake3,
+        descriptor_blake3: content_hash,
+        placements: vec![1, 2],
+    }
+}
+
 #[test]
-fn lod_package_selects_verified_base_candidates_and_refuses_authored_hulls() {
-    use crate::eqg::scene_package::{
-        bake_binary_eqg_scene_package_with_placements, BinaryPlacementSelection,
+fn lod_package_selects_base_or_authored_collision_with_the_same_placement() {
+    use crate::{
+        cas::Cas, eqg::scene_package::bake_binary_eqg_scene_package_with_placements,
+        manifest::ManifestStore,
     };
 
     let mut object = model_pool(BASE);
     let first_flags = object.len() - 24;
     object[first_flags..first_flags + 4].fill(0);
+    let mut hull = object.clone();
+    let first_position_z = hull.len() - 40 - 44 * BASE + 8;
+    hull[first_position_z..first_position_z + 4].copy_from_slice(&5f32.to_le_bytes());
+    let second_flags = hull.len() - 4;
+    hull[second_flags..].copy_from_slice(&1u32.to_le_bytes());
     let base_only = b"EQLOD\nLOD,object,100\nLOD,low_a,200\nLOD,low_b,500\n";
     for (list, has_hull) in [(base_only.as_slice(), false), (LIST, true)] {
         let f = fixture(
             Some(list),
-            placed_counts(SUM, SUM),
-            &[("object.mod", object.clone())],
+            placed_counts(SUM, BASE),
+            &[
+                ("object.mod", object.clone()),
+                ("collision.mod", hull.clone()),
+            ],
         );
-        let visual = f.load().unwrap().report;
-        let DescriptorIdentity::Loose { content_hash } = visual.descriptor else {
-            panic!("expected the loose descriptor");
-        };
-        let selection = BinaryPlacementSelection {
-            archive_blake3: visual.archive_blake3,
-            descriptor_blake3: content_hash,
-            placements: vec![1, 2],
-        };
         let store = f._tmp.path().join("store");
         let result = bake_binary_eqg_scene_package_with_placements(
             &f.archive,
             DescriptorSource::Loose(&f.descriptor),
             "authored",
-            &selection,
+            &package_selection(&f),
             &store,
+        )
+        .unwrap();
+        let report = result.selected_placement_collision.unwrap();
+        assert_eq!(report.work.expanded_triangles, 2);
+        assert_eq!(
+            report.source_to_collision_mesh,
+            [None, (!has_hull).then_some(0)]
+        );
+
+        let manifest = ManifestStore::new(&store)
+            .load(&result.set, &result.manifest_revision)
+            .unwrap();
+        let read = |name| {
+            let file = manifest
+                .files
+                .iter()
+                .find(|file| file.path == name)
+                .unwrap();
+            let bytes = file
+                .chunks
+                .iter()
+                .flat_map(|hash| Cas::new(&store).get(hash).unwrap())
+                .collect::<Vec<_>>();
+            gltf::Gltf::from_slice(&bytes).unwrap()
+        };
+        let collision = read("collision.glb");
+        let visual = read("visual.glb");
+        let visual_placements = visual.nodes().skip(1).collect::<Vec<_>>();
+        assert_eq!(collision.meshes().count(), 1);
+        assert_eq!(collision.nodes().count(), 2);
+        for (node, visual_node) in collision.nodes().zip(visual_placements) {
+            assert_eq!(node.mesh().unwrap().index(), 0);
+            assert_eq!(node.transform().matrix(), visual_node.transform().matrix());
+        }
+        let primitive = collision
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let reader = primitive.reader(|_| collision.blob.as_deref());
+        assert_eq!(
+            reader
+                .read_indices()
+                .unwrap()
+                .into_u32()
+                .collect::<Vec<_>>(),
+            [0, 2, 1]
+        );
+        assert_eq!(
+            reader.read_positions().unwrap().next().unwrap(),
+            [0., if has_hull { 5. } else { 0. }, 0.]
         );
         if has_hull {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("authored EQLOD collision model"));
-            assert!(!store.exists());
+            let [binding] = &result.authored_collision_hulls[..] else {
+                panic!("expected a single shared hull");
+            };
+            assert_eq!(binding.exact_name, "collision.mod");
+            assert_eq!(binding.blake3, blake3::hash(&hull).to_hex().as_str());
+            assert_eq!(binding.placements, [1, 2]);
+            assert_eq!(binding.collision_mesh_index, Some(0));
+            assert_eq!(report.expanded_flags[&1].excluded, 2);
         } else {
-            let report = result.unwrap().selected_placement_collision.unwrap();
-            assert_eq!(report.work.expanded_triangles, 2);
-            assert_eq!(
-                report
-                    .owners
-                    .iter()
-                    .filter_map(|owner| owner.instance_index)
-                    .count(),
-                2
-            );
+            assert!(result.authored_collision_hulls.is_empty());
         }
     }
+}
+
+#[test]
+fn lod_package_rejects_an_invalid_authored_hull_without_replacing_latest() {
+    use crate::{
+        eqg::scene_package::{
+            bake_binary_eqg_scene_package, bake_binary_eqg_scene_package_with_placements,
+        },
+        manifest::ManifestStore,
+    };
+
+    let mut bad_hull = model_pool(6);
+    bad_hull[24..28].copy_from_slice(&1u32.to_le_bytes());
+    // Keep the lighting words in the current pool. Hull lookup must still
+    // inspect the companion rather than fall back to the visual mesh.
+    let f = fixture(
+        Some(LIST),
+        placed_counts(BASE, BASE),
+        &[("collision.mod", bad_hull)],
+    );
+    let descriptor = DescriptorSource::Loose(&f.descriptor);
+    let store = f._tmp.path().join("store");
+    let previous =
+        bake_binary_eqg_scene_package(&f.archive, descriptor, "authored", true, &store).unwrap();
+    let error = bake_binary_eqg_scene_package_with_placements(
+        &f.archive,
+        descriptor,
+        "authored",
+        &package_selection(&f),
+        &store,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("authored EQLOD collision model \"collision.mod\""));
+    assert!(format!("{error:#}").contains("complete rigid EQGM model"));
+    assert_eq!(
+        ManifestStore::new(&store)
+            .latest_digest(&previous.set)
+            .unwrap(),
+        previous.manifest_revision
+    );
 }
 
 #[test]

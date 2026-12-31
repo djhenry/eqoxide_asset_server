@@ -454,11 +454,17 @@ pub fn build_static_collision(
     build_candidates(s, o, l, None)
 }
 
+pub(super) struct PackagePlacementGeometry<'a> {
+    pub verified_lod_placements: &'a BTreeSet<usize>,
+    /// Map visual mesh indices to appended collision source meshes.
+    pub hull_meshes: &'a BTreeMap<usize, usize>,
+}
+
 fn build_candidates(
     s: &BinaryZoneScene,
     o: &CollisionOwnerBindings,
     l: &CollisionBridgeLimits,
-    package_lod_placements: Option<&BTreeSet<usize>>,
+    package: Option<PackagePlacementGeometry<'_>>,
 ) -> Result<BridgedStaticCollision> {
     let mut work = preflight(s, o, l)?;
     let terrain = validate_source(s)?;
@@ -507,16 +513,25 @@ fn build_candidates(
                 ensure!(
                     p.extension_data.is_empty()
                         || (s.version == 2
-                            && package_lod_placements.is_some_and(|lod| {
+                            && package.as_ref().is_some_and(|package| {
                                 p.extension_data.len() / 4 == s.meshes[mi].vertices.len()
-                                    || lod.contains(&pi)
+                                    || package.verified_lod_placements.contains(&pi)
                             })),
                     "included placement extension is unresolved"
                 );
                 ensure!(p.scale > 0., "included placement requires positive scale");
                 let matrix = placement_matrix(p);
                 validate_matrix(matrix).context("unsupported included transform")?;
-                selected.push((CollisionOwnerSource::Placement(pi), mi, matrix, owner_id));
+                let collision_mesh = package
+                    .as_ref()
+                    .and_then(|package| package.hull_meshes.get(&mi).copied())
+                    .unwrap_or(mi);
+                selected.push((
+                    CollisionOwnerSource::Placement(pi),
+                    collision_mesh,
+                    matrix,
+                    owner_id,
+                ));
             }
         }
     }
@@ -538,7 +553,7 @@ fn build_candidates(
             if surface::assess(t.material_index, m.materials.len(), t.flags)
                 .default_collision_query_candidate
             {
-                if package_lod_placements.is_some() && mi == terrain {
+                if package.is_some() && mi == terrain {
                     let [a, b, c] = t.vertex_indices.map(|i| m.vertices[i as usize].position);
                     if a == b || b == c || c == a {
                         omitted_coincident_terrain_faces += 1;
@@ -700,7 +715,7 @@ fn build_candidates(
 pub(super) fn build_package_collision(
     scene: &BinaryZoneScene,
     selected: &BTreeSet<usize>,
-    verified_lod_placements: &BTreeSet<usize>,
+    geometry: PackagePlacementGeometry<'_>,
     limits: &CollisionBridgeLimits,
 ) -> Result<BridgedStaticCollision> {
     ensure!(
@@ -745,7 +760,7 @@ pub(super) fn build_package_collision(
             placements,
         },
         limits,
-        Some(verified_lod_placements),
+        Some(geometry),
     )
 }
 
