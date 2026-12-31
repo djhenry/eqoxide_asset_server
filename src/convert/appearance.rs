@@ -290,6 +290,22 @@ fn is_item_mesh(name: &str, actor: &str) -> bool {
         .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()) && rest.ends_with("_DMSPRITEDEF"))
 }
 
+/// Returns the root rotation to add to an item model, with `points` in head space where y is the
+/// side axis and z is the up axis.
+///
+/// A hair or beard model mirrors from side to side. A model that mirrors along the up axis
+/// instead lacks the root rotation that the other item models carry. Any other model gets no
+/// turn.
+fn root_turn(points: &[Vec3]) -> Mat4 {
+    let (lo, hi) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+    let middle = (lo + hi) / 2.0;
+    if middle.y.abs() > 0.1 && middle.z.abs() < 0.05 {
+        Mat4::from_quat(Quat::from_xyzw(-0.5, -0.5, -0.5, 0.5))
+    } else {
+        Mat4::IDENTITY
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_parts(
     pfs: &mut libeq_pfs::PfsReader<fs::File>,
@@ -317,16 +333,20 @@ fn item_parts(
         for &(count, bone) in &frag.skin_assignment_groups {
             let world = item.world.get(bone as usize)
                 .with_context(|| format!("item model {actor} has no bone {bone}"))?;
-            bones.extend(std::iter::repeat_n(place * *world, count as usize));
+            bones.extend(std::iter::repeat_n(*world, count as usize));
         }
         anyhow::ensure!(bones.len() == frag.positions.len(), "item model {actor} leaves vertices without a bone");
         let scale = 1.0 / ((1u32 << frag.scale) as f32);
         let center = Vec3::new(frag.center.0, frag.center.1, frag.center.2);
-        let positions: Vec<[f32; 3]> = frag.positions.iter().zip(&bones)
-            .map(|(p, bone)| bone.transform_point3(center + Vec3::new(p.0 as f32, p.1 as f32, p.2 as f32) * scale).to_array())
+        let points: Vec<Vec3> = frag.positions.iter().zip(&bones)
+            .map(|(p, bone)| bone.transform_point3(center + Vec3::new(p.0 as f32, p.1 as f32, p.2 as f32) * scale))
+            .collect();
+        let turn = root_turn(&points);
+        let positions: Vec<[f32; 3]> = points.iter()
+            .map(|&p| (place * turn).transform_point3(p).to_array())
             .collect();
         let normals: Vec<[f32; 3]> = frag.vertex_normals.iter().zip(&bones)
-            .map(|(n, bone)| bone.transform_vector3(Vec3::new(n.0 as f32, n.1 as f32, n.2 as f32) / 127.0).normalize_or_zero().to_array())
+            .map(|(n, bone)| (turn * *bone).transform_vector3(Vec3::new(n.0 as f32, n.1 as f32, n.2 as f32) / 127.0).normalize_or_zero().to_array())
             .collect();
 
         let wld = libeq_wld::load(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -375,6 +395,21 @@ mod tests {
         assert!(is_item_mesh("IT1302IT01_DMSPRITEDEF", "IT1302_"));
         assert!(!is_item_mesh("IT13020_DMSPRITEDEF", "IT1302_"));
         assert!(!is_item_mesh("IT1302_ACTORDEF", "IT1302_"));
+    }
+
+    #[test]
+    fn root_turn_stands_up_a_model_without_a_root_rotation() {
+        // mirrored along z and offset along y, the shape of a gnome beard
+        let lying = [Vec3::new(0.0, 0.2, -0.3), Vec3::new(0.4, 0.9, 0.3)];
+        let turned: Vec<Vec3> = lying.iter().map(|&p| root_turn(&lying).transform_point3(p)).collect();
+        assert!((turned[0] - Vec3::new(0.2, -0.3, 0.0)).length() < 1e-5, "{turned:?}");
+        assert!((turned[1] - Vec3::new(0.9, 0.3, 0.4)).length() < 1e-5, "{turned:?}");
+
+        let upright = [Vec3::new(0.0, -0.3, -0.1), Vec3::new(0.5, 0.3, 0.4)];
+        assert_eq!(root_turn(&upright), Mat4::IDENTITY);
+        // offset along both axes, so no mirror axis
+        let lopsided = [Vec3::new(0.0, 0.2, 0.2), Vec3::new(0.5, 0.8, 0.8)];
+        assert_eq!(root_turn(&lopsided), Mat4::IDENTITY);
     }
 
     #[test]
@@ -494,6 +529,19 @@ mod tests {
         for [x, y, z] in centres(&glb, "hair_model") {
             assert!((-0.4..0.4).contains(&x) && (2.2..3.0).contains(&y) && z.abs() < 0.3,
                 "hair mesh at {x} {y} {z}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ~/eq_assets/everquest_rof2"]
+    fn gnome_and_halfling_beards_are_on_the_chin() {
+        for code in ["gnm", "hom"] {
+            let beards = centres(&bake(code), "beard_model");
+            assert!(!beards.is_empty(), "{code} has no beard meshes");
+            for [x, y, z] in beards {
+                // on the face side of the head, below the eyes
+                assert!(z.abs() < 0.1 && x > -0.1 && y < 3.15, "{code} beard mesh at {x} {y} {z}");
+            }
         }
     }
 
