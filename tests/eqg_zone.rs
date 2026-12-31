@@ -1,4 +1,4 @@
-use eqoxide_asset_server::eqg::{DescriptorSource, load_binary_zone};
+use eqoxide_asset_server::eqg::{load_binary_zone, DescriptorSource};
 use libeq_pfs::PfsWriter;
 use std::{io::Cursor, path::Path};
 
@@ -283,4 +283,71 @@ fn retains_material_strings_and_unknown_properties() {
         ),
         (11, 77, 0x7fc01234)
     );
+}
+
+#[test]
+fn reports_signed_region_boxes_and_preserves_unresolved_records() {
+    let rotation = 128.75;
+    let transform: [f32; 9] = [10., 20., 30., rotation, -rotation, rotation, 2., -3., 4.];
+    let mut nonfinite = transform.map(f32::to_bits);
+    nonfinite[2] = 0x7fc0_1234;
+    let mut zero_half_extent = transform.map(f32::to_bits);
+    zero_half_extent[7] = (-0.0f32).to_bits();
+    let mut large_rotation = transform.map(f32::to_bits);
+    large_rotation[3] = f32::MAX.to_bits();
+    let names = b"AWT_water\0ATP\0AFG_fog\0";
+    let cases = [
+        (0, transform.map(f32::to_bits), "oriented_box"),
+        (10, transform.map(f32::to_bits), "oriented_box"),
+        (14, transform.map(f32::to_bits), "unsupported_name"),
+        (0, nonfinite, "nonfinite_transform"),
+        (0, zero_half_extent, "zero_half_extent"),
+        (0, large_rotation, "rotation_out_of_range"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("zone.eqg");
+
+    for version in [1, 2] {
+        let mut zon = b"EQGZ".to_vec();
+        words(
+            &mut zon,
+            &[version, names.len() as u32, 0, 0, cases.len() as u32, 0],
+        );
+        zon.extend(names);
+        for (offset, data, _) in cases {
+            words(&mut zon, &[offset]);
+            words(&mut zon, &data);
+        }
+        archive(&path, &[("zone.zon", &zon)]);
+        let scene = load_binary_zone(&path, DescriptorSource::Archive("zone.zon")).unwrap();
+        let report = eqoxide_asset_server::eqg::report::summary(&scene);
+        let records = report["region_records"].as_array().unwrap();
+        assert_eq!(report["regions"], cases.len());
+        for (ordinal, (record, (offset, data, status))) in records.iter().zip(cases).enumerate() {
+            assert_eq!(record["ordinal"], ordinal);
+            assert_eq!(record["name_offset"], offset);
+            assert_eq!(record["data_words"], serde_json::json!(data));
+            assert_eq!(record["geometry"]["status"], status);
+        }
+
+        assert_eq!(records[0]["name"]["utf8"], "AWT_water");
+        assert_eq!(records[1]["name"]["utf8"], "ATP");
+        let expected = [
+            [0., 0., -2., 0.],
+            [0., -3., 0., 0.],
+            [4., 0., 0., 0.],
+            [10., 20., 30., 1.],
+        ];
+        let matrix = &records[0]["geometry"]["source_from_normalized_box"];
+        for (column, expected_column) in matrix.as_array().unwrap().iter().zip(expected) {
+            for (coordinate, expected) in column.as_array().unwrap().iter().zip(expected_column) {
+                assert!((coordinate.as_f64().unwrap() - expected).abs() < 1e-6);
+            }
+        }
+        for record in &records[2..] {
+            assert!(record["geometry"]
+                .get("source_from_normalized_box")
+                .is_none());
+        }
+    }
 }
