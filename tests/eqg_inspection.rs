@@ -72,6 +72,7 @@ fn inspection_resolves_explicit_providers_and_reports_source_scope() {
     assert_eq!(report["model_dependencies"][0]["member"], "thing.mod");
     assert_eq!(report["model_slots"], serde_json::json!([0]));
     assert_eq!(report["placement_records"], 1);
+    assert_eq!(report["region_records"], serde_json::json!([]));
     assert_eq!(report["meshes"][0]["member"], "thing.mod");
     assert_eq!(report["meshes"][0]["triangles_without_table_material"], 1);
     assert_eq!(report["limitations"].as_array().unwrap().len(), 4);

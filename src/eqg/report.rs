@@ -1,15 +1,16 @@
 //! Deterministic source-assembly diagnostics. These are not bake-readiness results.
-use super::BinaryZoneScene;
+use super::{regions, BinaryZoneScene};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 // Raw bytes are authoritative; UTF-8 is only a convenience for readable names.
-fn string_details(table: &[u8], offset: u32) -> Value {
-    let bytes = table.get(offset as usize..).and_then(|tail| {
-        tail.iter()
-            .position(|&byte| byte == 0)
-            .map(|end| &tail[..end])
-    });
+fn string_bytes(table: &[u8], offset: u32) -> Option<&[u8]> {
+    let tail = table.get(offset as usize..)?;
+    let end = tail.iter().position(|&byte| byte == 0)?;
+    Some(&tail[..end])
+}
+
+fn string_details(bytes: Option<&[u8]>) -> Value {
     json!({
         "bytes": bytes,
         "utf8": bytes.and_then(|bytes| std::str::from_utf8(bytes).ok()),
@@ -20,21 +21,21 @@ pub fn summary(scene: &BinaryZoneScene) -> Value {
     let meshes: Vec<_> = scene.meshes.iter().map(|mesh| {
         let material_details: Vec<_> = mesh.materials.iter().enumerate().map(|(ordinal, material)| {
             let shader = material.shader_offset
-                .map(|offset| string_details(&mesh.string_table, offset))
+                .map(|offset| string_details(string_bytes(&mesh.string_table, offset)))
                 .unwrap_or_else(|| json!({"bytes": null, "utf8": null}));
             let properties: Vec<_> = material.properties.iter().map(|property| {
                 json!({
-                    "name": string_details(&mesh.string_table, property.name_offset),
+                    "name": string_details(string_bytes(&mesh.string_table, property.name_offset)),
                     "kind": property.kind,
                     "value_bits": property.value,
                     "string_value": (property.kind == 2)
-                        .then(|| string_details(&mesh.string_table, property.value)),
+                        .then(|| string_details(string_bytes(&mesh.string_table, property.value))),
                 })
             }).collect();
             json!({
                 "ordinal": ordinal,
                 "index": material.index,
-                "name": string_details(&mesh.string_table, material.name_offset),
+                "name": string_details(string_bytes(&mesh.string_table, material.name_offset)),
                 "shader_offset_word": material.shader_offset.unwrap_or(u32::MAX),
                 "shader_string_resolved": shader["bytes"].is_array(),
                 "shader": shader,
@@ -85,6 +86,21 @@ pub fn summary(scene: &BinaryZoneScene) -> Value {
         let member = mesh_index.and_then(|index| scene.meshes.get(index)).map(|mesh| &mesh.source_name);
         json!({"slot": slot, "requested": requested, "mesh_index": mesh_index, "member": member})
     }).collect();
+    let region_records: Vec<_> = scene
+        .regions
+        .iter()
+        .enumerate()
+        .map(|(ordinal, region)| {
+            let name = string_bytes(&scene.string_table, region.name_offset);
+            json!({
+                "ordinal": ordinal,
+                "name": string_details(name),
+                "name_offset": region.name_offset,
+                "data_words": region.data,
+                "geometry": regions::inspect(name.unwrap_or_default(), region.data),
+            })
+        })
+        .collect();
     json!({
         "archive": scene.archive_path.to_string_lossy(),
         "descriptor": {"name": scene.descriptor_name, "location": scene.descriptor_location},
@@ -97,6 +113,7 @@ pub fn summary(scene: &BinaryZoneScene) -> Value {
         "placement_extension_words": scene.placements.iter()
             .map(|p| p.extension_data.len() / 4).sum::<usize>(),
         "regions": scene.regions.len(),
+        "region_records": region_records,
         "lights": scene.lights.len(),
         "descriptor_trailing_bytes": scene.trailing_data.len(),
         "meshes": meshes,

@@ -101,10 +101,14 @@ zero-based EQGZ record ordinals. Use `visual.geometry.instance_sources`
 in the bake report to identify eligible records. The package retains their source transforms
 and records the selection in its bake identity. V2 records with lighting
 words are eligible after visual validation and an exact current vertex pool
-or verified ordered LOD pool count match. For accepted LOD chains, the
-placement uses the base model's collision candidates. A verified chain
-with an authored collision model requires a dedicated hull adapter and
-refuses the selection. Lighting remains unapplied.
+or verified ordered LOD pool count match. For a selected static model with
+an EQLOD companion, a `COL` row supplies the collision geometry. The hull
+replaces the base model's candidates and uses the placement's original
+transform. Repeated placements share the same hull mesh. The bake report
+lists the exact archive member, its hash, the selected ordinals, and its
+collision mesh index when it has candidates. A missing or invalid authored
+hull fails the bake before publication. Models without a `COL` row use
+their base geometry. Lighting remains unapplied.
 
 Both available components share the package bake revision and immutable
 manifest. The standalone viewer can open this package from a dedicated
