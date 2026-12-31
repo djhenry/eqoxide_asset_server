@@ -119,6 +119,7 @@ pub(crate) fn collect(
     skel: &Skel,
     body: &Body,
     eyes: &[Eye],
+    layers: &[Layer],
     materials: &mut Vec<MaterialData>,
     textures: &mut Vec<TextureData>,
     texture_map: &mut HashMap<String, usize>,
@@ -169,6 +170,13 @@ pub(crate) fn collect(
         }
     }
 
+    for layer in layers {
+        let extras = serde_json::json!({
+            "eq_head_part": "detail", "eq_detail": layer.detail, "eq_default_hidden": true,
+        });
+        parts.push(copy_of(body, &layer.indices, layer.material_idx, extras, false));
+    }
+
     for eye in eyes {
         for color in 1..EYE_COLORS {
             let name = format!("chr_eye{:03}", eye_offset(race) + color);
@@ -198,6 +206,58 @@ pub(crate) fn collect(
         }
     }
     Ok(parts)
+}
+
+/// An overlay texture of a face detail on one head primitive.
+pub(crate) struct Layer {
+    pub detail: u8,
+    pub material_idx: usize,
+    pub indices: Vec<u32>,
+}
+
+/// Returns the overlay of each face detail for the head primitive with the material
+/// `material_name` and the triangles `indices`.
+///
+/// The material of a detail has a texture with the suffix `_layer`. A material without one
+/// gives no overlay.
+pub(crate) fn layers(
+    wld: &libeq_wld::Wld,
+    pfs: &mut libeq_pfs::PfsReader<fs::File>,
+    material_name: &str,
+    indices: &[u32],
+    materials: &mut Vec<MaterialData>,
+    textures: &mut Vec<TextureData>,
+    texture_map: &mut HashMap<String, usize>,
+) -> Result<Vec<Layer>> {
+    let mut layers = Vec::new();
+    // a head material is named {CODE}HE{detail}{face}{piece}_MDF
+    let Some((prefix, piece)) = material_name.split_once("HE000") else { return Ok(layers) };
+    for detail in 1..=9u8 {
+        let name = format!("{prefix}HE{detail:02}0{piece}");
+        let Some(source) = wld.materials()
+            .find(|m| m.name() == Some(name.as_str()))
+            .and_then(|m| {
+                let texture = m.base_color_texture()?;
+                let layer = texture.iter_sources()
+                    .find_map(|s| s.strip_suffix("_layer").map(str::to_owned));
+                layer
+            })
+        else {
+            continue;
+        };
+        let alpha_mode = AlphaMode::Blend(1000);
+        let texture = load_or_cache_texture(pfs, &source, alpha_mode, textures, texture_map)?
+            .with_context(|| format!("material {name} has no texture {source}"))?;
+        materials.push(MaterialData {
+            name: source,
+            texture_idx: Some(texture),
+            base_color: [1.0; 4],
+            alpha_mode,
+            anim: None,
+        });
+        layers.push(Layer { detail, material_idx: materials.len() - 1, indices: indices.to_vec() });
+    }
+    Ok(layers)
 }
 
 /// Copies the triangles at `indices` out of `body` into a [`Part`], flipping V if `flip_v`.
@@ -314,10 +374,15 @@ mod tests {
 
     /// Bakes `globalhum_chr.s3d` and returns the GLB JSON.
     fn human_male() -> (Value, Vec<u8>) {
+        bake("hum")
+    }
+
+    /// Bakes `global{code}_chr.s3d` and returns the GLB JSON and binary chunk.
+    fn bake(code: &str) -> (Value, Vec<u8>) {
         let home = std::env::var("HOME").unwrap();
-        let input = PathBuf::from(format!("{home}/eq_assets/everquest_rof2/globalhum_chr.s3d"));
+        let input = PathBuf::from(format!("{home}/eq_assets/everquest_rof2/global{code}_chr.s3d"));
         let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("race_hum.glb");
+        let out = dir.path().join("race.glb");
         convert_s3d_to_glb_skinned(&input, &out, None).unwrap();
         let bytes = fs::read(&out).unwrap();
         let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
@@ -414,6 +479,39 @@ mod tests {
         for [x, y, z] in centres(&glb, "hair_model") {
             assert!((-0.4..0.4).contains(&x) && (2.2..3.0).contains(&y) && z.abs() < 0.3,
                 "hair mesh at {x} {y} {z}");
+        }
+    }
+
+    /// Returns the detail numbers of the overlays of a GLB.
+    fn details(doc: &Value) -> BTreeSet<u64> {
+        appearance_prims(doc).iter()
+            .filter(|p| p["extras"]["eq_head_part"] == "detail")
+            .map(|p| p["extras"]["eq_detail"].as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "requires ~/eq_assets/everquest_rof2"]
+    fn each_race_has_an_overlay_for_each_of_its_details() {
+        for (code, last) in [("baf", 8), ("bam", 8), ("erf", 8), ("erm", 5), ("dwf", 1), ("him", 3)] {
+            assert_eq!(details(&bake(code).0), (1..=last).collect(), "{code}");
+        }
+        assert_eq!(details(&bake("elm").0), BTreeSet::new(), "wood elf male");
+    }
+
+    #[test]
+    #[ignore = "requires ~/eq_assets/everquest_rof2"]
+    fn detail_overlays_blend_over_the_head() {
+        let doc = bake("dwf").0;
+        let overlays: Vec<&Value> = appearance_prims(&doc).iter()
+            .filter(|p| p["extras"]["eq_head_part"] == "detail")
+            .collect();
+        // head pieces 1 and 3
+        assert_eq!(overlays.len(), 2);
+        for prim in overlays {
+            assert_eq!(prim["extras"]["eq_default_hidden"], true);
+            let material = prim["material"].as_u64().unwrap() as usize;
+            assert_eq!(doc["materials"][material]["alphaMode"], "BLEND");
         }
     }
 }

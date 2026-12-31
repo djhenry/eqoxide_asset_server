@@ -1537,6 +1537,7 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
         let bones = head_bones(&skel, &race_code);
         let player = appearance::player_race(&race_code).is_some();
         let mut eyes: Vec<appearance::Eye> = Vec::new();
+        let mut layers: Vec<appearance::Layer> = Vec::new();
 
         for mesh in wld.meshes() {
             let name = mesh.name().unwrap_or("").to_string();
@@ -1605,6 +1606,12 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                 //
                 // All other groups (body/eye): emit normally from the WLD material.
                 const SWAPPABLE: [u8; 3] = [1, 4, 5];
+                if player {
+                    layers.extend(appearance::layers(
+                        &wld, &mut pfs, mat_name_str, &idxs,
+                        &mut materials, &mut textures, &mut texture_map,
+                    )?);
+                }
                 match (!race_code.is_empty()).then(|| head_region_from_material_name(mat_name_str)).flatten() {
                     Some(n) if SWAPPABLE.contains(&n) => {
                         let (hair_idxs, face_idxs) = split_hair_face(&idxs, &joints, &bones);
@@ -1759,7 +1766,7 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
             joints: &joints,
         };
         let parts = appearance::collect(
-            input, &race_code, &skel, &body, &eyes, &mut materials, &mut textures, &mut texture_map,
+            input, &race_code, &skel, &body, &eyes, &layers, &mut materials, &mut textures, &mut texture_map,
         )?;
         return write_glb_skinned(
             output, &positions, &normals, &uvs, &joints, &prims, &parts, &materials, &textures,
