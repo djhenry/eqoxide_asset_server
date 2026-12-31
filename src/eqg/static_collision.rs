@@ -101,6 +101,9 @@ pub struct CollisionBridgeReport {
     pub automatic_exclusions: Vec<AutomaticExclusion>,
     pub source_flags: BTreeMap<u32, CandidateFlagCounts>,
     pub expanded_flags: BTreeMap<u32, CandidateFlagCounts>,
+    /// Counted by the source flags and omitted from the emitted terrain candidates.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub omitted_coincident_terrain_faces: usize,
     pub region_count: usize,
     pub light_count: usize,
     pub work: CollisionBridgeWork,
@@ -108,6 +111,10 @@ pub struct CollisionBridgeReport {
     pub ownership_verified: bool,
     /// Always false: static candidates do not certify regions, actors or world coverage.
     pub world_complete: bool,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 #[derive(Debug)]
 pub struct BridgedStaticCollision {
@@ -400,7 +407,11 @@ fn role(s: &BinaryZoneScene, pi: usize, terrain: usize) -> Result<Option<Automat
     let Some(slot) = p.model_index else {
         return Ok(Some(AutomaticExclusionRole::Unassigned));
     };
-    let mi = s.model_slots[slot as usize].context("actual placement references null slot")?;
+    let mi = s
+        .model_slots
+        .get(slot as usize)
+        .context("actual placement model slot out of range")?
+        .context("actual placement references null slot")?;
     Ok((mi == terrain).then_some(AutomaticExclusionRole::RepeatedTerrain))
 }
 fn merge_flags(
@@ -439,6 +450,15 @@ pub fn build_static_collision(
     s: &BinaryZoneScene,
     o: &CollisionOwnerBindings,
     l: &CollisionBridgeLimits,
+) -> Result<BridgedStaticCollision> {
+    build_candidates(s, o, l, false)
+}
+
+fn build_candidates(
+    s: &BinaryZoneScene,
+    o: &CollisionOwnerBindings,
+    l: &CollisionBridgeLimits,
+    omit_coincident_terrain: bool,
 ) -> Result<BridgedStaticCollision> {
     let mut work = preflight(s, o, l)?;
     let terrain = validate_source(s)?;
@@ -500,6 +520,7 @@ pub fn build_static_collision(
         "extraneous owner binding"
     );
     let mut candidate_handles = vec![Vec::new(); s.meshes.len()];
+    let mut omitted_coincident_terrain_faces = 0;
     let mut histograms: Vec<BTreeMap<u32, CandidateFlagCounts>> =
         (0..s.meshes.len()).map(|_| BTreeMap::new()).collect();
     for (mi, m) in s.meshes.iter().enumerate() {
@@ -512,6 +533,13 @@ pub fn build_static_collision(
             if surface::assess(t.material_index, m.materials.len(), t.flags)
                 .default_collision_query_candidate
             {
+                if omit_coincident_terrain && mi == terrain {
+                    let [a, b, c] = t.vertex_indices.map(|i| m.vertices[i as usize].position);
+                    if a == b || b == c || c == a {
+                        omitted_coincident_terrain_faces += 1;
+                        continue;
+                    }
+                }
                 candidate_handles[mi].push(ti);
             }
         }
@@ -591,19 +619,11 @@ pub fn build_static_collision(
             continue;
         }
         mapping[mi] = Some(meshes.len());
-        let indices = m
-            .triangles
+        let indices = candidate_handles[mi]
             .iter()
-            .filter(|t| {
-                surface::assess(t.material_index, m.materials.len(), t.flags)
-                    .default_collision_query_candidate
-            })
-            .flat_map(|t| {
-                [
-                    t.vertex_indices[0],
-                    t.vertex_indices[2],
-                    t.vertex_indices[1],
-                ]
+            .flat_map(|&index| {
+                let [a, b, c] = m.triangles[index].vertex_indices;
+                [a, c, b]
             })
             .collect();
         meshes.push(StaticCollisionMesh {
@@ -661,6 +681,7 @@ pub fn build_static_collision(
             automatic_exclusions,
             source_flags,
             expanded_flags,
+            omitted_coincident_terrain_faces,
             region_count: s.regions.len(),
             light_count: s.lights.len(),
             work,
@@ -668,6 +689,42 @@ pub fn build_static_collision(
             world_complete: false,
         },
     })
+}
+
+/// Account for every placement while selecting only the binary terrain mesh.
+pub(super) fn build_terrain_static_collision(
+    scene: &BinaryZoneScene,
+    limits: &CollisionBridgeLimits,
+) -> Result<BridgedStaticCollision> {
+    ensure!(
+        scene.placements.len() <= limits.max_resources,
+        "resource budget exceeded"
+    );
+    let terrain = scene
+        .meshes
+        .iter()
+        .position(|mesh| mesh.kind == MeshKind::Terrain)
+        .context("missing terrain mesh")?;
+    let mut placements = BTreeMap::new();
+    for (index, _) in scene.placements.iter().enumerate() {
+        if role(scene, index, terrain)?.is_none() {
+            placements.insert(
+                index,
+                PlacementOwner::Exclude {
+                    reason: "outside-terrain-inspection-scope".to_owned(),
+                },
+            );
+        }
+    }
+    build_candidates(
+        scene,
+        &CollisionOwnerBindings {
+            terrain_owner_id: "terrain".to_owned(),
+            placements,
+        },
+        limits,
+        true,
+    )
 }
 
 #[cfg(test)]
