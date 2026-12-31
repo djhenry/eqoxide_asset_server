@@ -287,7 +287,7 @@ pub fn read_placements(main_s3d: &Path) -> anyhow::Result<Vec<(String, [[f32; 4]
 /// candidates that exist but don't decode (so the verdict matches the image the
 /// embed step actually picks). `None` when nothing is found/decodable anywhere
 /// (caller leaves UVs unchanged; the material decode will fail the same way).
-fn texture_decodes_upright(
+pub(crate) fn texture_decodes_upright(
     pfs_list: &mut [libeq_pfs::PfsReader<std::fs::File>],
     name: &str,
 ) -> Option<bool> {

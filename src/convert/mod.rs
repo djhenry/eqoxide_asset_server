@@ -1,4 +1,5 @@
 #![allow(dead_code, unused_imports)]
+mod appearance;
 mod dds;
 mod texture;
 pub use texture::TextureDecodePolicy;
@@ -1427,46 +1428,6 @@ fn gather_skinned_geo(frag: &DmSpriteDef2, skel: &Skel) -> Option<SkinnedGeo> {
     })
 }
 
-/// Per-bone classification of a Luclin character skeleton for hair/face splitting.
-/// `head[b]` — bone `b` is the head bone (`{RACE}HEHEAD`); scalp/skull vertices
-/// bind ONLY to it. `face[b]` — bone `b` is a facial-animation bone (`{RACE}FA*`:
-/// eyelids, brows, nose, jaw, lips); facial-skin vertices bind to these.
-/// Identified from each bone's base track name (e.g. `HUFHEHEAD_TRACK`).
-struct HeadBones {
-    head: Vec<bool>,
-    face: Vec<bool>,
-}
-
-fn head_bones(skel: &Skel, race_code: &str) -> HeadBones {
-    let uc = race_code.to_uppercase();
-    let head_pat = format!("{uc}HEHEAD");
-    let face_pat = format!("{uc}FA");
-    HeadBones {
-        head: skel.base_track.iter().map(|t| t.contains(&head_pat)).collect(),
-        face: skel.base_track.iter().map(|t| t.contains(&face_pat)).collect(),
-    }
-}
-
-/// Split a head region's triangles into painted-hair scalp vs facial skin.
-/// A triangle whose three vertices all bind to the head bone is scalp — the part
-/// of the region the artists painted hair onto, tinted by haircolor at runtime.
-/// Any triangle touching a facial bone (brows, lids, nose, jaw, lips) is skin.
-/// Returns `(hair_idxs, face_idxs)`.
-fn split_hair_face(idxs: &[u32], joints: &[u16], bones: &HeadBones) -> (Vec<u32>, Vec<u32>) {
-    let mut hair = Vec::new();
-    let mut face = Vec::new();
-    for tri in idxs.chunks_exact(3) {
-        let all_head = tri.iter().all(|&gi| {
-            bones.head.get(joints[gi as usize] as usize).copied().unwrap_or(false)
-        });
-        if all_head {
-            hair.extend_from_slice(tri);
-        } else {
-            face.extend_from_slice(tri);
-        }
-    }
-    (hair, face)
-}
 
 fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&str>) -> Result<()> {
     let file = fs::File::open(input)
@@ -1509,40 +1470,6 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
             None => true,
         };
 
-        // ── WHY HAIR/BEARD MESHES ARE ABSENT (investigation: task-4-report.md) ───────────────
-        // Luclin character WLDs (e.g. globalelf_chr.wld, 30,460 fragments) contain exactly 3
-        // DmSpriteDef2 (0x36) mesh fragments: the body mesh (ELF_DMSPRITEDEF, 52 skin groups,
-        // 25 face_material_groups), left eye, and right eye.  The body mesh's 25 face_material_groups
-        // cover body parts + 8 face texture variants (HE0001–HE0008) — ZERO hair groups.
-        //
-        // Hair-related WLD content that IS present:
-        //   • ELFHEHAIR1–9_DAG / ELFHAIR_POINT_DAG bones in the HierarchicalSpriteDef skeleton,
-        //     all with mesh_or_sprite_reference = 0 (animation-only, no mesh attached)
-        //   • 210+ orphaned MaterialDef (0x30) fragments for hair material variants
-        //     (ELFHE0011_MDF, ELFHE0911_MDF … pieces 11/14/15, colors 0–9, styles 1–7) that
-        //     are NOT referenced by the single MaterialPalette "ELF_MP" (27 materials, body+eyes)
-        //   • elfhesk11.dds – elfhesk75.dds hair skin textures in the PFS archive
-        //
-        // Hair-related WLD content that is ABSENT:
-        //   • No DmSpriteDef2 fragments with HAIR/BEARD names (confirmed via fragment_iter +
-        //     raw type_id scan of all 30,460 fragments)
-        //   • No face_material_groups in ELF_DMSPRITEDEF referencing any hair material
-        //   • No dag mesh references (all dag.mesh_or_sprite_reference == 0)
-        //
-        // The EQ client selects hair at runtime via vtable 0xec("ELF_HS%2d_HEAD_HAIR", style)
-        // which attaches a named sub-model to slot 8 (ELFHAIR_POINT_DAG).  The geometry for
-        // those sub-models is NOT stored in the main WLD; the client loads them via a separate
-        // mechanism (possibly per-style sub-actor archives or DAG-attached DmSpriteDef2 fragments
-        // that libeq_wld currently fails to decode).
-        //
-        // TASK 5 FIX: Before emitting primitives here, gather the HierarchicalSpriteDef's full
-        // dag list; for each hair-bone dag (name contains "HEHAIR"), follow its
-        // mesh_or_sprite_reference (0x2D DmSprite → 0x36 DmSpriteDef2) when non-zero.  This
-        // emits each hair style as a separate named glTF mesh node tagged with its style index
-        // in glTF extras {"hair_style": N}, mirroring the face-variant approach.  If dag
-        // mesh_ref remains 0 for all hair dags (as seen for elf), a deeper investigation into
-        // the sub-model loading path is required before geometry can be emitted.
-        // ─────────────────────────────────────────────────────────────────────────────────────
         let mut geo_map: HashMap<String, SkinnedGeo> = HashMap::new();
         for frag in doc.fragment_iter::<DmSpriteDef2>() {
             let name = doc.get_string(frag.name_reference).unwrap_or("").to_string();
@@ -1567,7 +1494,9 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
         // Race code from archive path (e.g. "elf" from "globalelf_chr.s3d");
         // used to construct head-region texture filenames like elfhesk01.dds.
         let race_code = race_code_from_archive(input).unwrap_or_default();
-        let bones = head_bones(&skel, &race_code);
+        let player = appearance::player_race(&race_code).is_some();
+        let mut eyes: Vec<appearance::Eye> = Vec::new();
+        let mut layers: Vec<appearance::Layer> = Vec::new();
 
         for mesh in wld.meshes() {
             let name = mesh.name().unwrap_or("").to_string();
@@ -1575,17 +1504,6 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                 Some(g) => g,
                 None => continue,
             };
-            // Hairline height (EQ-native z-up): the topmost vertex bound to a facial
-            // bone (the brow line). Fixed head regions fully on the head bone that sit
-            // ABOVE this line (e.g. huf region 2, the sculpted part-line strip across
-            // the skull top) are painted hair; ones at/below it (ears) are skin.
-            let hairline_up: Option<f32> = geo
-                .joints
-                .iter()
-                .zip(geo.positions.iter())
-                .filter(|(j, _)| bones.face.get(**j as usize).copied().unwrap_or(false))
-                .map(|(_, p)| p[2])
-                .fold(None, |acc: Option<f32>, z| Some(acc.map_or(z, |a| a.max(z))));
             let mesh_uvs = mesh.texture_coordinates();
             let offset = positions.len() as u32;
             for i in 0..geo.positions.len() {
@@ -1623,22 +1541,22 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                 //   selection logic, which resolves the "%sHE%02d%d1_MDF" pattern by
                 //   face index — NOT by hairstyle (hairstyle is a
                 //   dead actor-attach path for S3D races; no "*_HEAD_HAIR" actor ships).
-                //   Emit 8 variants (F=0..7) with texture {race}hesk{F}{N}.dds, each
-                //   split into a facial-skin prim ({"eq_face": F}) and a painted-hair
-                //   scalp prim ({"eq_face": F, "eq_head_part": "hair"}, runtime-tinted
-                //   by haircolor). F=0 is default-visible; F≥1 default-hidden.
+                //   Emit 8 variants (F=0..7) with texture {race}hesk{F}{N}.dds as
+                //   {"eq_face": F}. F=0 is default-visible; F≥1 default-hidden.
                 //
                 // N ∈ {2, 3, 6, 7, 8}: fixed regions, emitted once with
-                //   {race}hesk0{N}.dds. Ones fully on the head bone above the brow
-                //   line (huf N=2, the sculpted part-line strip across the skull top)
-                //   are painted hair → tagged {"eq_head_part": "hair"} (no eq_face,
-                //   always visible, tinted). Ears/teeth/mouth stay untagged skin.
+                //   {race}hesk0{N}.dds.
                 //
                 // All other groups (body/eye): emit normally from the WLD material.
                 const SWAPPABLE: [u8; 3] = [1, 4, 5];
+                if player {
+                    layers.extend(appearance::layers(
+                        &wld, &mut pfs, mat_name_str, &idxs,
+                        &mut materials, &mut textures, &mut texture_map,
+                    )?);
+                }
                 match (!race_code.is_empty()).then(|| head_region_from_material_name(mat_name_str)).flatten() {
                     Some(n) if SWAPPABLE.contains(&n) => {
-                        let (hair_idxs, face_idxs) = split_hair_face(&idxs, &joints, &bones);
                         let mat_tex = material.base_color_texture().and_then(|t| t.source());
                         let mut emitted = 0u8;
                         for f in 0u8..=7 {
@@ -1670,29 +1588,18 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                                 alpha_mode: AlphaMode::Opaque,
                                 anim: None,
                             });
-                            if !face_idxs.is_empty() {
-                                let mut extras = serde_json::json!({ "eq_face": f });
-                                if f > 0 { extras["eq_default_hidden"] = serde_json::json!(true); }
-                                prims.push(PrimitiveData {
-                                    indices: face_idxs.clone(),
-                                    material_idx: mat_idx,
-                                    extras: Some(extras),
-                                });
-                            }
-                            if !hair_idxs.is_empty() {
-                                let mut extras = serde_json::json!({ "eq_face": f, "eq_head_part": "hair" });
-                                if f > 0 { extras["eq_default_hidden"] = serde_json::json!(true); }
-                                prims.push(PrimitiveData {
-                                    indices: hair_idxs.clone(),
-                                    material_idx: mat_idx,
-                                    extras: Some(extras),
-                                });
-                            }
+                            let mut extras = serde_json::json!({ "eq_face": f });
+                            if f > 0 { extras["eq_default_hidden"] = serde_json::json!(true); }
+                            prims.push(PrimitiveData {
+                                indices: idxs.clone(),
+                                material_idx: mat_idx,
+                                extras: Some(extras),
+                            });
                             emitted += 1;
                         }
                         eprintln!(
-                            "  head region N={} (face-variant): {}/8 faces, {} hair tris + {} skin tris",
-                            n, emitted, hair_idxs.len() / 3, face_idxs.len() / 3
+                            "  head region N={} (face-variant): {}/8 faces, {} tris",
+                            n, emitted, idxs.len() / 3
                         );
                     }
                     Some(n) => {
@@ -1726,20 +1633,12 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                             alpha_mode: AlphaMode::Opaque,
                             anim: None,
                         });
-                        // Painted-hair crown strips: fully head-bone-bound and above the
-                        // brow line → tint by haircolor (always visible, no face variants).
-                        let pure_head = idxs.iter().all(|&gi| {
-                            bones.head.get(joints[gi as usize] as usize).copied().unwrap_or(false)
-                        });
-                        let centroid_up = idxs.iter().map(|&gi| positions[gi as usize][2]).sum::<f32>()
-                            / idxs.len().max(1) as f32;
-                        let is_crown = pure_head && hairline_up.is_some_and(|h| centroid_up > h);
                         prims.push(PrimitiveData {
                             indices: idxs,
                             material_idx: mat_idx,
-                            extras: is_crown.then(|| serde_json::json!({ "eq_head_part": "hair" })),
+                            extras: None,
                         });
-                        eprintln!("  head region N={} (fixed{}): texture '{}'", n, if is_crown { ", crown hair" } else { "" }, tex_name);
+                        eprintln!("  head region N={} (fixed): texture '{}'", n, tex_name);
                     }
                     None => {
                         // Body or eye group: emit normally from the WLD material.
@@ -1752,10 +1651,19 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                             tex.as_deref(),
                             &mut pfs,
                         )?;
+                        let side = if name.contains("EYE_L") {
+                            Some("l")
+                        } else {
+                            name.contains("EYE_R").then_some("r")
+                        };
+                        let extras = side.filter(|_| player).map(|side| {
+                            eyes.push(appearance::Eye { side, indices: idxs.clone() });
+                            serde_json::json!({ "eq_eye": side, "eq_color": 0 })
+                        });
                         prims.push(PrimitiveData {
                             indices: idxs,
                             material_idx: midx,
-                            extras: None,
+                            extras,
                         });
                     }
                 }
@@ -1774,9 +1682,18 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
             anims.len(),
             anims.iter().map(|a| a.code.as_str()).collect::<Vec<_>>().join(",")
         );
+        let body = appearance::Body {
+            positions: &positions,
+            normals: &normals,
+            uvs: &uvs,
+            joints: &joints,
+        };
+        let parts = appearance::collect(
+            input, &race_code, &skel, &body, &eyes, &layers, &mut materials, &mut textures, &mut texture_map,
+        )?;
         return write_glb_skinned(
-            output, &positions, &normals, &uvs, &joints, &prims, &materials, &textures, &skel,
-            &anims,
+            output, &positions, &normals, &uvs, &joints, &prims, &parts, &materials, &textures,
+            &skel, &anims,
         );
     }
     anyhow::bail!("no skeleton found in {}", input.display());
@@ -1851,6 +1768,7 @@ fn write_glb_skinned(
     uvs: &[[f32; 2]],
     joints: &[u16],
     prims: &[PrimitiveData],
+    parts: &[appearance::Part],
     materials: &[MaterialData],
     textures: &[TextureData],
     skel: &Skel,
@@ -1983,6 +1901,48 @@ fn write_glb_skinned(
         gltf_prims.push(prim_json);
     }
 
+    // appearance choices, each with a vertex buffer of its own
+    let mut part_prims = Vec::new();
+    for part in parts {
+        let positions: Vec<[f32; 3]> = part.positions.iter().map(rot_p).collect();
+        let normals: Vec<[f32; 3]> = part.normals.iter().map(rot_p).collect();
+        let (pmin, pmax) = compute_bounds_f32x3(&positions);
+        let view = add_view(&mut buf, &mut views, &f32x3_bytes(&positions), Some(34962));
+        let position = add_accessor(
+            &mut accessors, view, 5126, positions.len(), "VEC3",
+            Some((serde_json::json!(pmin), serde_json::json!(pmax))),
+        );
+        let view = add_view(&mut buf, &mut views, &f32x3_bytes(&normals), Some(34962));
+        let normal = add_accessor(&mut accessors, view, 5126, normals.len(), "VEC3", None);
+        let uv: Vec<u8> = part.uvs.iter().flatten().flat_map(|c| c.to_le_bytes()).collect();
+        let view = add_view(&mut buf, &mut views, &uv, Some(34962));
+        let texcoord = add_accessor(&mut accessors, view, 5126, part.uvs.len(), "VEC2", None);
+        let joint_bytes: Vec<u8> = part.joints.iter()
+            .flat_map(|&j| [j, 0, 0, 0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let view = add_view(&mut buf, &mut views, &joint_bytes, Some(34962));
+        let joint = add_accessor(&mut accessors, view, 5123, part.joints.len(), "VEC4", None);
+        let weight_bytes: Vec<u8> = part.joints.iter()
+            .flat_map(|_| [1.0f32, 0.0, 0.0, 0.0])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let view = add_view(&mut buf, &mut views, &weight_bytes, Some(34962));
+        let weight = add_accessor(&mut accessors, view, 5126, part.joints.len(), "VEC4", None);
+        let index_bytes: Vec<u8> = part.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let view = add_view(&mut buf, &mut views, &index_bytes, Some(34963));
+        let index = add_accessor(&mut accessors, view, 5125, part.indices.len(), "SCALAR", None);
+        part_prims.push(serde_json::json!({
+            "attributes": {
+                "POSITION": position, "NORMAL": normal, "TEXCOORD_0": texcoord,
+                "JOINTS_0": joint, "WEIGHTS_0": weight,
+            },
+            "indices": index,
+            "material": part.material_idx,
+            "extras": part.extras,
+        }));
+    }
+
     // Inverse bind matrices in the rotated (Y-up) space, column-major.
     // world' = rmat * world_EQ * rmat^-1; invBind = (world')^-1.
     let n = skel.world.len();
@@ -2029,6 +1989,22 @@ fn write_glb_skinned(
     nodes[0]["extras"] = serde_json::json!({ "eq_height": eq_height });
     let mesh_idx = n;
     nodes.push(serde_json::json!({ "name": "mesh", "mesh": 0, "skin": 0 }));
+    let appearance_idx = (!part_prims.is_empty()).then(|| {
+        nodes.push(serde_json::json!({
+            "name": appearance::MESH_NAME,
+            "mesh": 1,
+            "skin": 0,
+            "scale": [appearance::NODE_SCALE, appearance::NODE_SCALE, appearance::NODE_SCALE],
+        }));
+        nodes.len() - 1
+    });
+
+    let mut gltf_meshes = vec![serde_json::json!({ "name": "combined", "primitives": gltf_prims })];
+    let mut scene_nodes = vec![0, mesh_idx];
+    if let Some(index) = appearance_idx {
+        gltf_meshes.push(serde_json::json!({ "name": appearance::MESH_NAME, "primitives": part_prims }));
+        scene_nodes.push(index);
+    }
 
     let skin = serde_json::json!({
         "joints": (0..n).collect::<Vec<_>>(),
@@ -2104,9 +2080,9 @@ fn write_glb_skinned(
     let mut gltf = serde_json::json!({
         "asset": { "version": "2.0", "generator": "s3d_to_gltf (skinned)" },
         "scene": 0,
-        "scenes": [{ "nodes": [0usize, mesh_idx] }],
+        "scenes": [{ "nodes": scene_nodes }],
         "nodes": nodes,
-        "meshes": [{ "name": "combined", "primitives": gltf_prims }],
+        "meshes": gltf_meshes,
         "skins": [skin],
         "accessors": accessors,
         "bufferViews": views,
@@ -3223,26 +3199,6 @@ mod tests {
     }
 
     #[test]
-    fn split_hair_face_by_head_bone_binding() {
-        // Bones: 7 = head, 25 = a facial bone (nose). A triangle fully on the head
-        // bone is painted-hair scalp; a triangle touching the facial bone is skin.
-        let mut head = vec![false; 30];
-        head[7] = true;
-        let mut face = vec![false; 30];
-        face[25] = true;
-        let bones = HeadBones { head, face };
-        // verts 0,1,2 on head bone; vert 3 on the nose bone.
-        let joints = vec![7u16, 7, 7, 25];
-        // tri A (0,1,2) pure head → hair; tri B (1,2,3) touches nose → face.
-        let idxs = vec![0u32, 1, 2, 1, 2, 3];
-
-        let (hair, facial) = split_hair_face(&idxs, &joints, &bones);
-
-        assert_eq!(hair, vec![0, 1, 2], "pure head-bone tri is scalp hair");
-        assert_eq!(facial, vec![1, 2, 3], "facial-bone tri is skin");
-    }
-
-    #[test]
     fn masked_material_emits_mask_alphamode() {
         let mat = MaterialData {
             name: "leaf".into(), texture_idx: Some(0),
@@ -3398,62 +3354,37 @@ mod tests {
 
     #[test]
     #[ignore = "requires ~/eq_assets/everquest_rof2/globalhuf_chr.s3d"]
-    fn face_variants_split_into_tinted_hair_and_untinted_skin() {
-        // The RoF2 client swaps head regions 1/4/5 by spawn.face (hesk{F}{N}),
-        // and hair is the painted scalp portion tinted by haircolor. Each face
-        // variant must emit a scalp prim tagged eq_head_part:"hair" plus a facial
-        // skin prim, both keyed by eq_face; the crown strip (fixed region 2 on the
-        // huf model) must be tagged as always-visible hair.
+    fn each_face_variant_is_one_untagged_head() {
+        // the RoF2 client swaps head regions 1, 4 and 5 by the face of the spawn
         let home = std::env::var("HOME").unwrap();
         let inp = std::path::PathBuf::from(format!("{home}/eq_assets/everquest_rof2/globalhuf_chr.s3d"));
         if !inp.exists() { eprintln!("skip: {inp:?} missing"); return; }
-        let out = std::env::temp_dir().join("eqoxide_test_huf_face_hair.glb");
+        let out = std::env::temp_dir().join("eqoxide_test_huf_faces.glb");
         convert_s3d_to_glb_skinned(&inp, &out, None).unwrap();
 
         let (gdoc, _buffers, _imgs) = gltf::import(&out).unwrap();
         let mesh = gdoc.meshes().next().unwrap();
         let mats: Vec<_> = gdoc.materials().collect();
 
-        let mut hair_faces = std::collections::BTreeSet::new();
-        let mut skin_faces = std::collections::BTreeSet::new();
-        let mut crown_hair_prims = 0;
+        let mut faces = std::collections::BTreeSet::new();
         for p in mesh.primitives() {
             let ex: serde_json::Value = match p.extras().as_ref() {
                 Some(e) => serde_json::from_str(e.get()).unwrap(),
                 None => continue,
             };
-            let is_hair = ex["eq_head_part"].as_str() == Some("hair");
-            match ex["eq_face"].as_u64() {
-                Some(f) => {
-                    if f == 0 {
-                        assert!(ex["eq_default_hidden"].is_null(), "face 0 is default-visible");
-                    } else {
-                        assert_eq!(ex["eq_default_hidden"].as_bool(), Some(true),
-                            "face {f} variants are default-hidden");
-                    }
-                    if is_hair { hair_faces.insert(f as u8); } else { skin_faces.insert(f as u8); }
-                }
-                None => {
-                    assert!(is_hair, "untagged extras only appear on always-visible crown hair");
-                    assert!(ex["eq_default_hidden"].is_null(), "crown hair is always visible");
-                    crown_hair_prims += 1;
-                }
-            }
+            if !ex["eq_eye"].is_null() { continue; }
+            assert!(ex["eq_head_part"].is_null(), "a head triangle is skin: {ex}");
+            let f = ex["eq_face"].as_u64().expect("a tagged head prim names a face");
+            assert_eq!(ex["eq_default_hidden"].as_bool(), (f > 0).then_some(true), "face {f}");
+            faces.insert(f as u8);
         }
-        assert_eq!(hair_faces, (0u8..=7).collect(), "8 face variants of scalp hair");
-        assert_eq!(skin_faces, (0u8..=7).collect(), "8 face variants of facial skin");
-        assert!(crown_hair_prims >= 1, "huf region 2 (crown strip) tagged as hair");
+        assert_eq!(faces, (0u8..=7).collect(), "8 face variants");
 
-        // No synthetic geometry: hair prims must not reference vertices beyond the
-        // base mesh (the old shell hack duplicated + offset scalp verts).
-        // Ear region (hesk06) stays untinted skin: its prim carries no extras.
+        // the fixed ear region (hesk06) carries no face tag
         let ear_mat = mats.iter().position(|m| m.name() == Some("hufhesk06"))
             .expect("ear material hufhesk06 present");
         for p in mesh.primitives().filter(|p| p.material().index() == Some(ear_mat)) {
-            assert!(p.extras().is_none() || {
-                let v: serde_json::Value = serde_json::from_str(p.extras().as_ref().unwrap().get()).unwrap();
-                v["eq_head_part"].is_null() && v["eq_face"].is_null()
-            }, "ear region must stay untagged skin");
+            assert!(p.extras().is_none(), "the ear region is untagged");
         }
     }
 
