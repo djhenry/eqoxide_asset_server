@@ -458,7 +458,7 @@ fn build_candidates(
     s: &BinaryZoneScene,
     o: &CollisionOwnerBindings,
     l: &CollisionBridgeLimits,
-    omit_coincident_terrain: bool,
+    package_preview: bool,
 ) -> Result<BridgedStaticCollision> {
     let mut work = preflight(s, o, l)?;
     let terrain = validate_source(s)?;
@@ -503,14 +503,17 @@ fn build_candidates(
                     identities.insert(owner_id.as_str()),
                     "duplicate owner identity"
                 );
+                let mi = s.model_slots[p.model_index.unwrap() as usize].unwrap();
                 ensure!(
-                    p.extension_data.is_empty(),
+                    p.extension_data.is_empty()
+                        || (package_preview
+                            && s.version == 2
+                            && p.extension_data.len() / 4 == s.meshes[mi].vertices.len()),
                     "included placement extension is unresolved"
                 );
                 ensure!(p.scale > 0., "included placement requires positive scale");
                 let matrix = placement_matrix(p);
                 validate_matrix(matrix).context("unsupported included transform")?;
-                let mi = s.model_slots[p.model_index.unwrap() as usize].unwrap();
                 selected.push((CollisionOwnerSource::Placement(pi), mi, matrix, owner_id));
             }
         }
@@ -533,7 +536,7 @@ fn build_candidates(
             if surface::assess(t.material_index, m.materials.len(), t.flags)
                 .default_collision_query_candidate
             {
-                if omit_coincident_terrain && mi == terrain {
+                if package_preview && mi == terrain {
                     let [a, b, c] = t.vertex_indices.map(|i| m.vertices[i as usize].position);
                     if a == b || b == c || c == a {
                         omitted_coincident_terrain_faces += 1;
@@ -691,9 +694,10 @@ fn build_candidates(
     })
 }
 
-/// Account for every placement while selecting only the binary terrain mesh.
-pub(super) fn build_terrain_static_collision(
+/// Build package candidates after the visual adapter has validated the source.
+pub(super) fn build_package_collision(
     scene: &BinaryZoneScene,
+    selected: &BTreeSet<usize>,
     limits: &CollisionBridgeLimits,
 ) -> Result<BridgedStaticCollision> {
     ensure!(
@@ -706,16 +710,31 @@ pub(super) fn build_terrain_static_collision(
         .position(|mesh| mesh.kind == MeshKind::Terrain)
         .context("missing terrain mesh")?;
     let mut placements = BTreeMap::new();
+    let mut included = 0;
     for (index, _) in scene.placements.iter().enumerate() {
         if role(scene, index, terrain)?.is_none() {
-            placements.insert(
-                index,
+            let owner = if selected.contains(&index) {
+                included += 1;
+                PlacementOwner::Include {
+                    owner_id: format!("placement-{index}"),
+                }
+            } else {
                 PlacementOwner::Exclude {
-                    reason: "outside-terrain-inspection-scope".to_owned(),
-                },
-            );
+                    reason: if selected.is_empty() {
+                        "outside-terrain-inspection-scope"
+                    } else {
+                        "outside-selected-inspection-scope"
+                    }
+                    .to_owned(),
+                }
+            };
+            placements.insert(index, owner);
         }
     }
+    ensure!(
+        included == selected.len(),
+        "selection includes a missing or automatically excluded placement"
+    );
     build_candidates(
         scene,
         &CollisionOwnerBindings {
