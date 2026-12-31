@@ -1,4 +1,5 @@
 #![allow(dead_code, unused_imports)]
+mod appearance;
 mod dds;
 mod texture;
 pub use texture::TextureDecodePolicy;
@@ -1509,40 +1510,6 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
             None => true,
         };
 
-        // ── WHY HAIR/BEARD MESHES ARE ABSENT (investigation: task-4-report.md) ───────────────
-        // Luclin character WLDs (e.g. globalelf_chr.wld, 30,460 fragments) contain exactly 3
-        // DmSpriteDef2 (0x36) mesh fragments: the body mesh (ELF_DMSPRITEDEF, 52 skin groups,
-        // 25 face_material_groups), left eye, and right eye.  The body mesh's 25 face_material_groups
-        // cover body parts + 8 face texture variants (HE0001–HE0008) — ZERO hair groups.
-        //
-        // Hair-related WLD content that IS present:
-        //   • ELFHEHAIR1–9_DAG / ELFHAIR_POINT_DAG bones in the HierarchicalSpriteDef skeleton,
-        //     all with mesh_or_sprite_reference = 0 (animation-only, no mesh attached)
-        //   • 210+ orphaned MaterialDef (0x30) fragments for hair material variants
-        //     (ELFHE0011_MDF, ELFHE0911_MDF … pieces 11/14/15, colors 0–9, styles 1–7) that
-        //     are NOT referenced by the single MaterialPalette "ELF_MP" (27 materials, body+eyes)
-        //   • elfhesk11.dds – elfhesk75.dds hair skin textures in the PFS archive
-        //
-        // Hair-related WLD content that is ABSENT:
-        //   • No DmSpriteDef2 fragments with HAIR/BEARD names (confirmed via fragment_iter +
-        //     raw type_id scan of all 30,460 fragments)
-        //   • No face_material_groups in ELF_DMSPRITEDEF referencing any hair material
-        //   • No dag mesh references (all dag.mesh_or_sprite_reference == 0)
-        //
-        // The EQ client selects hair at runtime via vtable 0xec("ELF_HS%2d_HEAD_HAIR", style)
-        // which attaches a named sub-model to slot 8 (ELFHAIR_POINT_DAG).  The geometry for
-        // those sub-models is NOT stored in the main WLD; the client loads them via a separate
-        // mechanism (possibly per-style sub-actor archives or DAG-attached DmSpriteDef2 fragments
-        // that libeq_wld currently fails to decode).
-        //
-        // TASK 5 FIX: Before emitting primitives here, gather the HierarchicalSpriteDef's full
-        // dag list; for each hair-bone dag (name contains "HEHAIR"), follow its
-        // mesh_or_sprite_reference (0x2D DmSprite → 0x36 DmSpriteDef2) when non-zero.  This
-        // emits each hair style as a separate named glTF mesh node tagged with its style index
-        // in glTF extras {"hair_style": N}, mirroring the face-variant approach.  If dag
-        // mesh_ref remains 0 for all hair dags (as seen for elf), a deeper investigation into
-        // the sub-model loading path is required before geometry can be emitted.
-        // ─────────────────────────────────────────────────────────────────────────────────────
         let mut geo_map: HashMap<String, SkinnedGeo> = HashMap::new();
         for frag in doc.fragment_iter::<DmSpriteDef2>() {
             let name = doc.get_string(frag.name_reference).unwrap_or("").to_string();
@@ -1568,6 +1535,8 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
         // used to construct head-region texture filenames like elfhesk01.dds.
         let race_code = race_code_from_archive(input).unwrap_or_default();
         let bones = head_bones(&skel, &race_code);
+        let player = appearance::player_race(&race_code).is_some();
+        let mut eyes: Vec<appearance::Eye> = Vec::new();
 
         for mesh in wld.meshes() {
             let name = mesh.name().unwrap_or("").to_string();
@@ -1752,10 +1721,19 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
                             tex.as_deref(),
                             &mut pfs,
                         )?;
+                        let side = if name.contains("EYE_L") {
+                            Some("l")
+                        } else {
+                            name.contains("EYE_R").then_some("r")
+                        };
+                        let extras = side.filter(|_| player).map(|side| {
+                            eyes.push(appearance::Eye { side, indices: idxs.clone() });
+                            serde_json::json!({ "eq_eye": side, "eq_color": 0 })
+                        });
                         prims.push(PrimitiveData {
                             indices: idxs,
                             material_idx: midx,
-                            extras: None,
+                            extras,
                         });
                     }
                 }
@@ -1774,9 +1752,18 @@ fn convert_s3d_to_glb_skinned(input: &Path, output: &Path, model_code: Option<&s
             anims.len(),
             anims.iter().map(|a| a.code.as_str()).collect::<Vec<_>>().join(",")
         );
+        let body = appearance::Body {
+            positions: &positions,
+            normals: &normals,
+            uvs: &uvs,
+            joints: &joints,
+        };
+        let parts = appearance::collect(
+            input, &race_code, &skel, &body, &eyes, &mut materials, &mut textures, &mut texture_map,
+        )?;
         return write_glb_skinned(
-            output, &positions, &normals, &uvs, &joints, &prims, &materials, &textures, &skel,
-            &anims,
+            output, &positions, &normals, &uvs, &joints, &prims, &parts, &materials, &textures,
+            &skel, &anims,
         );
     }
     anyhow::bail!("no skeleton found in {}", input.display());
@@ -1851,6 +1838,7 @@ fn write_glb_skinned(
     uvs: &[[f32; 2]],
     joints: &[u16],
     prims: &[PrimitiveData],
+    parts: &[appearance::Part],
     materials: &[MaterialData],
     textures: &[TextureData],
     skel: &Skel,
@@ -1983,6 +1971,48 @@ fn write_glb_skinned(
         gltf_prims.push(prim_json);
     }
 
+    // appearance choices, each with a vertex buffer of its own
+    let mut part_prims = Vec::new();
+    for part in parts {
+        let positions: Vec<[f32; 3]> = part.positions.iter().map(rot_p).collect();
+        let normals: Vec<[f32; 3]> = part.normals.iter().map(rot_p).collect();
+        let (pmin, pmax) = compute_bounds_f32x3(&positions);
+        let view = add_view(&mut buf, &mut views, &f32x3_bytes(&positions), Some(34962));
+        let position = add_accessor(
+            &mut accessors, view, 5126, positions.len(), "VEC3",
+            Some((serde_json::json!(pmin), serde_json::json!(pmax))),
+        );
+        let view = add_view(&mut buf, &mut views, &f32x3_bytes(&normals), Some(34962));
+        let normal = add_accessor(&mut accessors, view, 5126, normals.len(), "VEC3", None);
+        let uv: Vec<u8> = part.uvs.iter().flatten().flat_map(|c| c.to_le_bytes()).collect();
+        let view = add_view(&mut buf, &mut views, &uv, Some(34962));
+        let texcoord = add_accessor(&mut accessors, view, 5126, part.uvs.len(), "VEC2", None);
+        let joint_bytes: Vec<u8> = part.joints.iter()
+            .flat_map(|&j| [j, 0, 0, 0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let view = add_view(&mut buf, &mut views, &joint_bytes, Some(34962));
+        let joint = add_accessor(&mut accessors, view, 5123, part.joints.len(), "VEC4", None);
+        let weight_bytes: Vec<u8> = part.joints.iter()
+            .flat_map(|_| [1.0f32, 0.0, 0.0, 0.0])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let view = add_view(&mut buf, &mut views, &weight_bytes, Some(34962));
+        let weight = add_accessor(&mut accessors, view, 5126, part.joints.len(), "VEC4", None);
+        let index_bytes: Vec<u8> = part.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let view = add_view(&mut buf, &mut views, &index_bytes, Some(34963));
+        let index = add_accessor(&mut accessors, view, 5125, part.indices.len(), "SCALAR", None);
+        part_prims.push(serde_json::json!({
+            "attributes": {
+                "POSITION": position, "NORMAL": normal, "TEXCOORD_0": texcoord,
+                "JOINTS_0": joint, "WEIGHTS_0": weight,
+            },
+            "indices": index,
+            "material": part.material_idx,
+            "extras": part.extras,
+        }));
+    }
+
     // Inverse bind matrices in the rotated (Y-up) space, column-major.
     // world' = rmat * world_EQ * rmat^-1; invBind = (world')^-1.
     let n = skel.world.len();
@@ -2029,6 +2059,22 @@ fn write_glb_skinned(
     nodes[0]["extras"] = serde_json::json!({ "eq_height": eq_height });
     let mesh_idx = n;
     nodes.push(serde_json::json!({ "name": "mesh", "mesh": 0, "skin": 0 }));
+    let appearance_idx = (!part_prims.is_empty()).then(|| {
+        nodes.push(serde_json::json!({
+            "name": appearance::MESH_NAME,
+            "mesh": 1,
+            "skin": 0,
+            "scale": [appearance::NODE_SCALE, appearance::NODE_SCALE, appearance::NODE_SCALE],
+        }));
+        nodes.len() - 1
+    });
+
+    let mut gltf_meshes = vec![serde_json::json!({ "name": "combined", "primitives": gltf_prims })];
+    let mut scene_nodes = vec![0, mesh_idx];
+    if let Some(index) = appearance_idx {
+        gltf_meshes.push(serde_json::json!({ "name": appearance::MESH_NAME, "primitives": part_prims }));
+        scene_nodes.push(index);
+    }
 
     let skin = serde_json::json!({
         "joints": (0..n).collect::<Vec<_>>(),
@@ -2104,9 +2150,9 @@ fn write_glb_skinned(
     let mut gltf = serde_json::json!({
         "asset": { "version": "2.0", "generator": "s3d_to_gltf (skinned)" },
         "scene": 0,
-        "scenes": [{ "nodes": [0usize, mesh_idx] }],
+        "scenes": [{ "nodes": scene_nodes }],
         "nodes": nodes,
-        "meshes": [{ "name": "combined", "primitives": gltf_prims }],
+        "meshes": gltf_meshes,
         "skins": [skin],
         "accessors": accessors,
         "bufferViews": views,
