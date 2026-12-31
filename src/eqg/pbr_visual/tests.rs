@@ -337,6 +337,76 @@ impl Fixture {
     }
 }
 #[test]
+fn binary_scene_package_pairs_only_requested_terrain_collision() {
+    use crate::{
+        cas::Cas, eqg::scene_package::bake_binary_eqg_scene_package, manifest::ManifestStore,
+    };
+
+    let properties = &[("e_TextureDiffuse0", 2)];
+    let mut terrain = model("Opaque_MPLBasic.fx", properties, true);
+    let first_triangle_flags = terrain.len() - 24;
+    terrain[first_triangle_flags..first_triangle_flags + 4].fill(0);
+    let second_triangle_start = terrain.len() - 20;
+    terrain[second_triangle_start + 4..second_triangle_start + 8].fill(0);
+    terrain[second_triangle_start + 16..].fill(0);
+    let f = Fixture::members(vec![
+        ("terrain.ter".into(), terrain),
+        (
+            "object.mod".into(),
+            model("Opaque_MPLBasic.fx", properties, false),
+        ),
+        ("Asymmetric.PNG".into(), png()),
+        ("zone.zon".into(), descriptor()),
+    ]);
+    let store = f._tmp.path().join("store");
+    let descriptor = DescriptorSource::Archive("zone.zon");
+    let bake = |terrain| {
+        bake_binary_eqg_scene_package(&f.archive, descriptor, "authored", terrain, &store).unwrap()
+    };
+    let visual_only = bake(false);
+    assert!(visual_only.terrain_collision.is_none());
+    let paired = bake(true);
+    assert_ne!(visual_only.bake_revision, paired.bake_revision);
+    assert_ne!(visual_only.manifest_revision, paired.manifest_revision);
+    assert_eq!(bake(true).manifest_revision, paired.manifest_revision);
+
+    let candidates = paired.terrain_collision.unwrap();
+    assert_eq!(candidates.work.expanded_triangles, 1);
+    assert_eq!(candidates.omitted_coincident_terrain_faces, 1);
+    assert_eq!(
+        candidates
+            .owners
+            .iter()
+            .filter_map(|o| o.instance_index)
+            .count(),
+        1
+    );
+    let manifests = ManifestStore::new(&store);
+    let manifest = manifests
+        .load(&paired.set, &paired.manifest_revision)
+        .unwrap();
+    assert_eq!(manifest.files.len(), 3);
+    assert!(manifest.files.iter().any(|file| file.path == "visual.glb"));
+    assert!(manifest
+        .files
+        .iter()
+        .any(|file| file.path == "collision.glb"));
+    let descriptor_file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "scene.json")
+        .unwrap();
+    let cas = Cas::new(&store);
+    let descriptor_bytes: Vec<_> = descriptor_file
+        .chunks
+        .iter()
+        .flat_map(|hash| cas.get(hash).unwrap())
+        .collect();
+    let descriptor: serde_json::Value = serde_json::from_slice(&descriptor_bytes).unwrap();
+    assert_eq!(descriptor["bakeRevision"], paired.bake_revision);
+}
+
+#[test]
 fn every_family_preserves_samples_source_and_repeated_placements() {
     for (shader, props) in FAMILIES {
         let f = Fixture::new(shader, props);

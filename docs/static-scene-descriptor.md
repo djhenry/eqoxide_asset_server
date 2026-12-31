@@ -76,6 +76,28 @@ For an authored producer example, run `cargo run --locked --example static_scene
 The authored `static_scene_descriptor_fixture OUTPUT_DIRECTORY [--declare-preserved-source-query-frames]` tool binds actual generated components through the producer APIs. The selected declaration contributes to its bake revision; default mode remains unspecified. Its report keeps segment queries and runtime activation false. The retired `static-collision-query-unit-frames-v1` capability is refused on components and at the root even with matching references or hashes; `--canonical-query-units` is also refused. The example hashes its own source bytes, so the naming update intentionally changes default-mode bake revisions and generated component/package bytes, including its visual GLB. This is separate from the unchanged unspecified declaration behavior and geometry.
 
 
+## Binary EQG inspection package
+
+```sh
+cargo run --locked --example eqg_binary_scene_package -- \
+  --zone ZONE --descriptor-file ZONE.zon --terrain-collision \
+  ARCHIVE.eqg LOCAL_INSPECTION_STORE
+```
+
+Use `--descriptor-member MEMBER.zon` for a binary descriptor inside the
+archive. The common PBR adapter loads binary EQGZ version 1 or 2 and
+writes the standard visual GLB. With `--terrain-collision`, the same
+decoded source supplies default terrain candidates. The collision
+report counts faces omitted for coincident source positions and records
+the placements outside this scope. The retained candidates pass strict
+position and triangle validation. Omitting the flag produces the
+visual package with collision marked `not-extracted`.
+
+Both available components share the package bake revision and immutable
+manifest. The standalone viewer can open this package from a dedicated
+local store or a staging asset server. Gameplay collision and semantic
+region data are separate milestones.
+
 ## Packed q32 inspection package
 
 ```sh

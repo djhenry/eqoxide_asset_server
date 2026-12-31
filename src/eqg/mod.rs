@@ -16,6 +16,8 @@ pub mod lighting;
 
 pub mod static_collision;
 
+pub mod scene_package;
+
 pub mod terrain_hierarchy;
 
 pub mod terrain_neighbors;
