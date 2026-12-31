@@ -120,8 +120,7 @@ pub fn summary(scene: &BinaryZoneScene) -> Value {
         "limitations": [
             "Transforms and placement roles remain in source form; no world-space scene is emitted.",
             "Material properties are retained; texture dependencies and rendering effects are not resolved.",
-            "Region boxes are source-frame geometry for selected area prefixes. Gameplay region queries and destination resolution remain unverified.",
-            "Collision, light, skeletal, and extension semantics are not applied.",
+            "Collision, region, light, skeletal, and extension semantics are not applied.",
             "This report does not establish bake readiness or publish assets."
         ]
     })
