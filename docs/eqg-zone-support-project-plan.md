@@ -323,6 +323,20 @@ complete-static-collision contract and establish coordinate conversion, instance
 selection, collision hulls, and dynamic-door exclusions. No collision geometry or
 new manifests are emitted by this assessment slice.
 
+`eqoxide-assets inspect-eqg-zone` reports the inline binary EQGZ region records
+for the selected v1 or v2 descriptor. Each record carries its exact name bytes,
+name offset and nine payload words. Water (`AWT`) and teleport (`ATP`)
+markers with usable transforms expose a column-major
+`source_from_normalized_box` matrix. It maps the centered box spanning
+`[-1, 1]` on each axis into source X/Y/Z. The matrix scales by the signed
+half-extents, applies roll, negated pitch and yaw in that order, then
+translates to the region center. Region rotations truncate to integer
+steps and wrap every 512 steps. The report evaluates those angles in
+double precision. Unsupported names, nonfinite transforms, zero
+half-extents and out-of-range rotations have distinct diagnostics. An empty list means the chosen descriptor has zero inline
+records. External providers, query precedence, water behavior and teleport
+destinations remain separate verification tasks.
+
 - [x] Establish and test default-query triangle flag filtering independently of material visibility; retain special-query and unknown flags explicitly.
 - [ ] Establish collision-hull selection, query options, and object-level exclusions before assigning complete gameplay collision roles.
 - [ ] Define versioned complete-static-collision metadata and preserve legacy terrain-plus-object fallback only for legacy assets.

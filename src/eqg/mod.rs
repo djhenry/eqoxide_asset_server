@@ -1,5 +1,6 @@
 //! EQG source assembly, terrain prerequisites and explicit staging exports.
 mod archive;
+mod regions;
 pub mod report;
 mod zon;
 pub use zon::{load_binary_zone, BinaryZoneScene, DescriptorSource, ZoneMesh, ZonePlacement};
