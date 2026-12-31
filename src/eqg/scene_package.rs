@@ -107,6 +107,7 @@ fn bake_package(
 
     let collision_limits = CollisionBridgeLimits::default();
     let mut selected = BTreeSet::new();
+    let mut verified_lod_placements = BTreeSet::new();
     if let CollisionSelection::Placements(selection) = selection {
         let (DescriptorIdentity::Loose { content_hash }
         | DescriptorIdentity::ArchiveMember { content_hash, .. }) = &report.descriptor;
@@ -133,9 +134,36 @@ fn bake_package(
                 .all(|p| !selected.contains(&p.placement_index)),
             "collision selection includes a placement excluded from the visual scene"
         );
+        for lighting in &report.lighting {
+            let (Some(ordinal), Some(chain)) = (lighting.record_ordinal, lighting.lod_chain_index)
+            else {
+                continue;
+            };
+            if !selected.contains(&ordinal) {
+                continue;
+            }
+            let chain = report
+                .lod_lighting
+                .get(chain)
+                .context("missing validated LOD chain")?;
+            if let Some(hull) = &chain.excluded_collision {
+                anyhow::bail!(
+                    "collision placement {ordinal} has an authored EQLOD collision model {:?}",
+                    hull.exact_name
+                );
+            }
+            verified_lod_placements.insert(ordinal);
+        }
     }
     let collision = (!matches!(selection, CollisionSelection::None))
-        .then(|| build_package_collision(&source, &selected, &collision_limits))
+        .then(|| {
+            build_package_collision(
+                &source,
+                &selected,
+                &verified_lod_placements,
+                &collision_limits,
+            )
+        })
         .transpose()
         .context("build binary collision candidates")?;
     drop(source);

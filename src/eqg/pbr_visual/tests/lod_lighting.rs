@@ -85,6 +85,60 @@ fn glb(f: &Fixture, r: &ResolvedEqgPbrPreview) -> Vec<u8> {
 }
 
 #[test]
+fn lod_package_selects_verified_base_candidates_and_refuses_authored_hulls() {
+    use crate::eqg::scene_package::{
+        bake_binary_eqg_scene_package_with_placements, BinaryPlacementSelection,
+    };
+
+    let mut object = model_pool(BASE);
+    let first_flags = object.len() - 24;
+    object[first_flags..first_flags + 4].fill(0);
+    let base_only = b"EQLOD\nLOD,object,100\nLOD,low_a,200\nLOD,low_b,500\n";
+    for (list, has_hull) in [(base_only.as_slice(), false), (LIST, true)] {
+        let f = fixture(
+            Some(list),
+            placed_counts(SUM, SUM),
+            &[("object.mod", object.clone())],
+        );
+        let visual = f.load().unwrap().report;
+        let DescriptorIdentity::Loose { content_hash } = visual.descriptor else {
+            panic!("expected the loose descriptor");
+        };
+        let selection = BinaryPlacementSelection {
+            archive_blake3: visual.archive_blake3,
+            descriptor_blake3: content_hash,
+            placements: vec![1, 2],
+        };
+        let store = f._tmp.path().join("store");
+        let result = bake_binary_eqg_scene_package_with_placements(
+            &f.archive,
+            DescriptorSource::Loose(&f.descriptor),
+            "authored",
+            &selection,
+            &store,
+        );
+        if has_hull {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("authored EQLOD collision model"));
+            assert!(!store.exists());
+        } else {
+            let report = result.unwrap().selected_placement_collision.unwrap();
+            assert_eq!(report.work.expanded_triangles, 2);
+            assert_eq!(
+                report
+                    .owners
+                    .iter()
+                    .filter_map(|owner| owner.instance_index)
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[test]
 fn lod_preview_validates_each_owner_and_keeps_base_geometry_and_raw_lighting() {
     let f = fixture(Some(LIST), placed_counts(SUM, SUM), &[]);
     let r = f
